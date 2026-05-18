@@ -1,0 +1,1 @@
+from app.modules.config.router import router as config_router

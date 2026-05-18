@@ -1,0 +1,140 @@
+from sqlalchemy.orm import Session
+import bcrypt
+from app.core.database import Base, engine
+from app.modules.auth.models import Permiso, Rol, Usuario
+from app.modules.inventory.models import Sucursal, Almacen
+from app.modules.auth.crud import get_rol_by_nombre, get_usuario_by_username
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+def verify_password(password: str, hashed: str) -> bool:
+    return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
+
+# Simplified permission model: page access + actions
+PERMISOS_BASE = [
+    # Páginas
+    {"codigo": "dashboard", "nombre": "Dashboard", "descripcion": "Acceso al Dashboard"},
+    {"codigo": "ventas", "nombre": "Ventas", "descripcion": "Acceso a Ventas y POS"},
+    {"codigo": "inventario", "nombre": "Inventario", "descripcion": "Acceso a Inventario y Productos"},
+    {"codigo": "personas", "nombre": "Personas", "descripcion": "Acceso a Usuarios, Roles y Clientes"},
+    {"codigo": "sucursales", "nombre": "Sucursales", "descripcion": "Acceso a Sucursales"},
+    {"codigo": "caja", "nombre": "Caja", "descripcion": "Acceso a Caja"},
+    {"codigo": "operaciones", "nombre": "Operaciones", "descripcion": "Acceso a Operaciones"},
+    {"codigo": "configuracion", "nombre": "Configuración", "descripcion": "Acceso a Configuración"},
+    {"codigo": "reportes", "nombre": "Reportes", "descripcion": "Acceso a Reportes"},
+    # Acciones
+    {"codigo": "editar", "nombre": "Editar", "descripcion": "Permite editar productos, usuarios, roles, clientes, sucursales"},
+    {"codigo": "eliminar", "nombre": "Eliminar", "descripcion": "Permite eliminar productos, usuarios, roles, clientes, sucursales"},
+    {"codigo": "stock_ajustar", "nombre": "Ajustar Stock", "descripcion": "Permite ajustar inventario"},
+    {"codigo": "caja_abrir", "nombre": "Abrir Caja", "descripcion": "Permite abrir sesión de caja"},
+    {"codigo": "caja_cerrar", "nombre": "Cerrar Caja", "descripcion": "Permite cerrar sesión de caja"},
+    {"codigo": "ventas_anular", "nombre": "Anular Ventas", "descripcion": "Permite anular ventas"},
+]
+
+ROLES_BASE = [
+    {"nombre": "admin", "descripcion": "Administrador del sistema", "permisos": [
+        "dashboard", "ventas", "inventario", "personas", "sucursales",
+        "caja", "operaciones", "configuracion", "reportes",
+        "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular",
+    ]},
+    {"nombre": "vendedor", "descripcion": "Vendedor de piso", "permisos": [
+        "dashboard", "ventas", "inventario", "caja", "caja_abrir", "caja_cerrar",
+    ]},
+    {"nombre": "almacenista", "descripcion": "Encargado de bodega", "permisos": [
+        "dashboard", "inventario", "operaciones", "stock_ajustar",
+    ]},
+]
+
+USUARIO_ADMIN = {
+    "nombre_usuario": "admin",
+    "correo": "admin@saavedracolors.com",
+    "password": "admin",
+    "rol": "admin"
+}
+
+SUCURSAL_DEFAULT = {
+    "nombre": "Tienda Principal",
+    "direccion": "Central San José",
+    "telefono": "2222-1111"
+}
+
+ALMACEN_DEFAULT = {
+    "nombre": "Bodega Principal"
+}
+
+def seed_permisos(db: Session):
+    for p in PERMISOS_BASE:
+        existe = db.query(Permiso).filter(Permiso.codigo == p["codigo"]).first()
+        if not existe:
+            db_permiso = Permiso(**p)
+            db.add(db_permiso)
+    db.commit()
+
+def seed_roles(db: Session):
+    seed_permisos(db)
+
+    for r in ROLES_BASE:
+        existe = get_rol_by_nombre(db, r["nombre"])
+        if not existe:
+            permisos = db.query(Permiso).filter(Permiso.codigo.in_(r["permisos"])).all()
+            db_rol = Rol(nombre=r["nombre"], descripcion=r["descripcion"])
+            db_rol.permisos = permisos
+            db.add(db_rol)
+    db.commit()
+
+def seed_usuarios(db: Session):
+    seed_roles(db)
+
+    admin_rol = get_rol_by_nombre(db, USUARIO_ADMIN["rol"])
+    if admin_rol and not get_usuario_by_username(db, USUARIO_ADMIN["nombre_usuario"]):
+        db_admin = Usuario(
+            nombre_usuario=USUARIO_ADMIN["nombre_usuario"],
+            correo=USUARIO_ADMIN["correo"],
+            password_hash=hash_password(USUARIO_ADMIN["password"]),
+            rol_id=admin_rol.id,
+            esta_activo=True
+        )
+        db.add(db_admin)
+    db.commit()
+
+def seed_sucursales(db: Session):
+    existe = db.query(Sucursal).filter(Sucursal.nombre == SUCURSAL_DEFAULT["nombre"]).first()
+    if not existe:
+        db_sucursal = Sucursal(**SUCURSAL_DEFAULT)
+        db.add(db_sucursal)
+        db.commit()
+        db.refresh(db_sucursal)
+
+        db_almacen = Almacen(sucursal_id=db_sucursal.id, nombre=ALMACEN_DEFAULT["nombre"])
+        db.add(db_almacen)
+        db.commit()
+    else:
+        existe_almacen = db.query(Almacen).filter(Almacen.sucursal_id == existe.id).first()
+        if not existe_almacen:
+            db_almacen = Almacen(sucursal_id=existe.id, nombre=ALMACEN_DEFAULT["nombre"])
+            db.add(db_almacen)
+            db.commit()
+
+def run_seed():
+    from app.core.database import SessionLocal
+    from sqlalchemy.exc import IntegrityError
+    db = SessionLocal()
+    try:
+        seed_permisos(db)
+        seed_roles(db)
+        try:
+            seed_usuarios(db)
+        except IntegrityError:
+            db.rollback()
+            print("Admin ya existe, continuando...")
+        seed_sucursales(db)
+        print("Seed completado exitosamente")
+    except Exception as e:
+        print(f"Error en seed: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    run_seed()

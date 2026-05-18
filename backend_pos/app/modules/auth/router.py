@@ -1,0 +1,363 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+from typing import List
+from uuid import UUID
+
+from app.core.database import get_db
+from app.core.security import verify_password, create_access_token
+from app.core.deps import get_current_user
+from app.modules.auth import models, schemas
+from app.modules.inventory.models import Sucursal
+
+router = APIRouter(prefix="/auth", tags=["Auth"])
+
+
+def _has_any_perm(user: models.Usuario, required: list[str]) -> bool:
+    # Admin bypass
+    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+        return True
+    if not user.rol or not getattr(user.rol, 'permisos', None):
+        return False
+    codes = {p.codigo for p in user.rol.permisos}
+    return any(c in codes for c in required)
+
+
+def _require_any_perm(user: models.Usuario, required: list[str], detail: str = "No autorizado"):
+    if not _has_any_perm(user, required):
+        raise HTTPException(status_code=403, detail=detail)
+
+@router.post("/login")
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    # Primero buscar el usuario
+    user = db.query(models.Usuario).filter(
+        (models.Usuario.correo == form_data.username) | 
+        (models.Usuario.nombre_usuario == form_data.username)
+    ).first()
+    
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciales incorrectas")
+    
+    if not verify_password(form_data.password, str(user.password_hash)):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciales incorrectas")
+    
+    if not user.esta_activo:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Usuario inactivo")
+    
+    # Obtener el nombre del rol y permisos
+    rol_nombre = "vendedor"
+    rol_id = user.rol_id
+    user_permissions = []
+    if rol_id:
+        from sqlalchemy.orm import selectinload
+        rol = db.query(models.Rol).options(
+            selectinload(models.Rol.permisos)
+        ).filter(models.Rol.id == rol_id).first()
+        if rol:
+            rol_nombre = rol.nombre
+            user_permissions = [p.codigo for p in rol.permisos]
+    
+    # Obtener sucursal
+    sucursal_nombre = None
+    sucursal_id = user.sucursal_id
+    if sucursal_id:
+        suc = db.query(Sucursal).filter(Sucursal.id == sucursal_id).first()
+        if suc:
+            sucursal_nombre = suc.nombre
+    
+    access_token = create_access_token(data={"sub": str(user.id)})
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user.id),
+            "username": user.nombre_usuario,
+            "nombre_completo": user.nombre_completo or user.nombre_usuario,
+            "rol": rol_nombre,
+        },
+        "debe_cambiar_password": user.debe_cambiar_password,
+        "userRole": rol_nombre,
+        "userPermissions": user_permissions,
+        "sucursal_id": str(sucursal_id) if sucursal_id else None,
+        "sucursal_nombre": sucursal_nombre
+    }
+
+@router.get("/me", response_model=schemas.Usuario)
+def get_me(current_user: models.Usuario = Depends(get_current_user)):
+    return current_user
+
+@router.post("/usuarios", response_model=schemas.Usuario, status_code=status.HTTP_201_CREATED)
+def crear_usuario(usuario: schemas.UsuarioCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas", "editar"], "No autorizado: crear usuarios")
+    from app.core.security import get_password_hash
+    existente = db.query(models.Usuario).filter(
+        (models.Usuario.nombre_usuario == usuario.nombre_usuario) | 
+        (models.Usuario.correo == usuario.correo)
+    ).first()
+    if existente:
+        raise HTTPException(status_code=400, detail="Usuario o correo ya existe")
+    
+    # Solo forzar cambio de contraseña si el rol es admin
+    debe_cambiar = False
+    rol = db.query(models.Rol).filter(models.Rol.id == usuario.rol_id).first()
+    if rol and rol.nombre == "admin":
+        debe_cambiar = True
+    
+    db_usuario = models.Usuario(
+        nombre_usuario=usuario.nombre_usuario,
+        nombre_completo=usuario.nombre_completo,
+        correo=usuario.correo,
+        telefono=usuario.telefono,
+        direccion=usuario.direccion,
+        password_hash=get_password_hash(usuario.password),
+        rol_id=usuario.rol_id,
+        sucursal_id=usuario.sucursal_id,
+        debe_cambiar_password=debe_cambiar
+    )
+    db.add(db_usuario)
+    db.commit()
+    db.refresh(db_usuario)
+    return db_usuario
+
+@router.get("/usuarios", response_model=List[schemas.Usuario])
+def listar_usuarios(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas"], "No autorizado: personas")
+    return db.query(models.Usuario).offset(0).limit(100).all()
+
+@router.get("/usuarios/con-rol", response_model=List[schemas.UsuarioConRol])
+def listar_usuarios_con_rol(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas"], "No autorizado: personas")
+    from sqlalchemy.orm import selectinload
+    usuarios = db.query(models.Usuario).options(
+        selectinload(models.Usuario.rol).selectinload(models.Rol.permisos),
+        selectinload(models.Usuario.sucursal)
+    ).offset(0).limit(100).all()
+
+    # Convert to schema-compatible format
+    result = []
+    for u in usuarios:
+        user_dict = {
+            "id": str(u.id),
+            "nombre_usuario": u.nombre_usuario,
+            "nombre_completo": u.nombre_completo,
+            "correo": u.correo,
+            "telefono": u.telefono,
+            "direccion": u.direccion,
+            "rol_id": str(u.rol_id),
+            "sucursal_id": str(u.sucursal_id) if u.sucursal_id else None,
+            "esta_activo": u.esta_activo,
+            "debe_cambiar_password": u.debe_cambiar_password,
+            "creado_en": u.creado_en,
+            "actualizado_en": u.actualizado_en,
+            "rol": None,
+            "sucursal": None
+        }
+        if u.rol:
+            user_dict["rol"] = {
+                "id": str(u.rol.id),
+                "nombre": u.rol.nombre,
+                "descripcion": u.rol.descripcion,
+                "creado_en": u.rol.creado_en,
+                "permisos": [{"id": str(p.id), "codigo": p.codigo, "nombre": p.nombre, "descripcion": p.descripcion} for p in u.rol.permisos]
+            }
+        if u.sucursal:
+            user_dict["sucursal"] = {
+                "id": str(u.sucursal.id),
+                "nombre": u.sucursal.nombre,
+                "direccion": u.sucursal.direccion
+            }
+        result.append(user_dict)
+
+    return result
+
+@router.get("/sucursales", response_model=List[dict])
+def listar_sucursales(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    sucursales = db.query(Sucursal).all()
+    return [{"id": str(s.id), "nombre": s.nombre, "direccion": s.direccion} for s in sucursales]
+
+@router.get("/usuarios/{usuario_id}", response_model=schemas.Usuario)
+def obtener_usuario(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    return usuario
+
+@router.put("/usuarios/{usuario_id}", response_model=schemas.Usuario)
+def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    from sqlalchemy.orm import selectinload
+    db_usuario = db.query(models.Usuario).options(selectinload(models.Usuario.rol)).filter(models.Usuario.id == usuario_id).first()
+    if not db_usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    # Verificar si el usuario objetivo es admin (proteger edición)
+    if db_usuario.rol and db_usuario.rol.nombre == "admin":
+        # Solo permitir si el usuario actual también es admin
+        if not (current_user.rol and current_user.rol.nombre == "admin"):
+            raise HTTPException(status_code=403, detail="Solo un administrador puede modificar a otro administrador")
+    
+    # Debug logging
+    print(f"Updating user {usuario_id} with data: {usuario.model_dump(exclude_unset=True)}")
+    
+    for key, value in usuario.model_dump(exclude_unset=True).items():
+        print(f"Setting {key} = {value} (type: {type(value)})")
+        setattr(db_usuario, key, value)
+    
+    db.commit()
+    db.refresh(db_usuario)
+    print(f"After update: sucursal_id = {db_usuario.sucursal_id}")
+    return db_usuario
+
+@router.delete("/usuarios/{usuario_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_usuario(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["eliminar"], "No autorizado: eliminar")
+    db_usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    if not db_usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    # Verificar si el usuario objetivo es admin
+    usuario_es_admin = db_usuario.rol and db_usuario.rol.nombre == "admin"
+    current_es_admin = current_user.rol and current_user.rol.nombre == "admin"
+    
+    if usuario_es_admin and not current_es_admin:
+        raise HTTPException(status_code=403, detail="Solo un administrador puede eliminar a otro administrador")
+    
+    # No permitir auto-eliminación
+    if db_usuario.id == current_user.id:
+        raise HTTPException(status_code=400, detail="No puedes eliminar tu propia cuenta")
+    
+    db.delete(db_usuario)
+    db.commit()
+    return None
+
+@router.patch("/usuarios/{usuario_id}/toggle-activo", response_model=schemas.Usuario)
+def toggle_activo(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    if usuario.id == current_user.id:
+        raise HTTPException(status_code=400, detail="No puedes desactivar tu propia cuenta")
+    
+    # Verificar si el usuario objetivo es admin
+    usuario_es_admin = usuario.rol and usuario.rol.nombre == "admin"
+    current_es_admin = current_user.rol and current_user.rol.nombre == "admin"
+    
+    if usuario_es_admin and not current_es_admin:
+        raise HTTPException(status_code=403, detail="Solo un administrador puede cambiar el estado de otro administrador")
+    
+    usuario.esta_activo = not usuario.esta_activo
+    db.commit()
+    db.refresh(usuario)
+    return usuario
+
+@router.get("/roles", response_model=List[schemas.Rol])
+def listar_roles(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas"], "No autorizado: personas")
+    from sqlalchemy.orm import selectinload
+    return db.query(models.Rol).options(selectinload(models.Rol.permisos)).all()
+
+@router.post("/roles", response_model=schemas.Rol, status_code=status.HTTP_201_CREATED)
+def crear_rol(rol: schemas.RolCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas", "editar"], "No autorizado: crear roles")
+    existente = db.query(models.Rol).filter(models.Rol.nombre == rol.nombre).first()
+    if existente:
+        raise HTTPException(status_code=400, detail="Rol ya existe")
+    
+    db_rol = models.Rol(nombre=rol.nombre, descripcion=rol.descripcion)
+    if rol.permisos:
+        db_rol.permisos = db.query(models.Permiso).filter(models.Permiso.id.in_(rol.permisos)).all()
+    
+    db.add(db_rol)
+    db.commit()
+    # Ensure permisos relationship is loaded for response
+    from sqlalchemy.orm import selectinload
+    return db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.id == db_rol.id).first()
+
+@router.delete("/roles/{rol_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_rol(rol_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["eliminar"], "No autorizado: eliminar")
+    db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
+    if not db_rol:
+        raise HTTPException(status_code=404, detail="Rol no encontrado")
+    if db_rol.nombre == "admin":
+        raise HTTPException(status_code=400, detail="No se puede eliminar el rol de administrador")
+    # Check if any user uses this role
+    usuarios_con_rol = db.query(models.Usuario).filter(models.Usuario.rol_id == rol_id).first()
+    if usuarios_con_rol:
+        raise HTTPException(status_code=400, detail="No se puede eliminar un rol que tiene usuarios asignados")
+    db.delete(db_rol)
+    db.commit()
+    return None
+
+@router.put("/roles/{rol_id}", response_model=schemas.Rol)
+def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
+    if not db_rol:
+        raise HTTPException(status_code=404, detail="Rol no encontrado")
+    if db_rol.nombre == "admin" and rol.nombre and rol.nombre != "admin":
+        raise HTTPException(status_code=400, detail="No se puede cambiar el nombre del rol admin")
+    if rol.nombre:
+        db_rol.nombre = rol.nombre
+    if rol.descripcion is not None:
+        db_rol.descripcion = rol.descripcion
+    if rol.permisos is not None:
+        db_rol.permisos = db.query(models.Permiso).filter(models.Permiso.id.in_(rol.permisos)).all()
+    db.commit()
+    # Ensure permisos relationship is loaded for response
+    from sqlalchemy.orm import selectinload
+    return db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.id == rol_id).first()
+
+@router.get("/permisos", response_model=List[schemas.Permiso])
+def listar_permisos(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas"], "No autorizado: personas")
+    return db.query(models.Permiso).all()
+
+@router.post("/permisos", response_model=schemas.Permiso, status_code=status.HTTP_201_CREATED)
+def crear_permiso(permiso: schemas.PermisoCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas", "editar"], "No autorizado: crear permisos")
+    
+    # Verificar si ya existe
+    existe = db.query(models.Permiso).filter(models.Permiso.codigo == permiso.codigo).first()
+    if existe:
+        raise HTTPException(status_code=400, detail="El código de permiso ya existe")
+    
+    db_permiso = models.Permiso(**permiso.model_dump())
+    db.add(db_permiso)
+    db.commit()
+    db.refresh(db_permiso)
+    return db_permiso
+
+@router.post("/usuarios/{usuario_id}/reset-password", response_model=schemas.PasswordResetResponse)
+def reset_password(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    from app.core.security import get_password_hash
+    
+    usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    temp_password = "saavedra2025"
+    usuario.password_hash = get_password_hash(temp_password)
+    usuario.debe_cambiar_password = True
+    db.commit()
+    
+    return {"temp_password": temp_password, "mensaje": "Contraseña reseteada correctamente"}
+
+@router.post("/usuarios/{usuario_id}/cambiar-password")
+def cambiar_password(usuario_id: UUID, body: schemas.CambiarPasswordRequest, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    from app.core.security import get_password_hash
+    
+    usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    if usuario.id != current_user.id:
+        raise HTTPException(status_code=403, detail="No puedes cambiar la contraseña de otro usuario")
+    
+    usuario.password_hash = get_password_hash(body.new_password)
+    usuario.debe_cambiar_password = False
+    db.commit()
+    
+    return {"mensaje": "Contraseña cambiada correctamente"}
