@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+
+cd /opt/saavedra-pos
+bash /opt/saavedra-pos/ensure-docker.sh
+docker compose -f docker-compose.prod.yml exec backend python -m app.core.seed

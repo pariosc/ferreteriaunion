@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: pos_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data_pos:/var/lib/postgresql/data
+    command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - pos_network
+
+  backend:
+    image: ${BACKEND_IMAGE:-saavedra-pos-backend:latest}
+    container_name: pos_backend
+    restart: always
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      SECRET_KEY: ${SECRET_KEY}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - pos_network
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-saavedra-pos-frontend:latest}
+    container_name: pos_frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - pos_network
+
+volumes:
+  postgres_data_pos:
+
+networks:
+  pos_network:
+    driver: bridge

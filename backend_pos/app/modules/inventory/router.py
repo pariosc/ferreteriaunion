@@ -51,8 +51,22 @@ def _has_any_perm(user: Usuario, required: list[str]) -> bool:
     return any(c in codes for c in required)
 
 
+def _has_perm(user: Usuario, required: str) -> bool:
+    return _has_any_perm(user, [required])
+
+
 def _require_any_perm(user: Usuario, required: list[str], detail: str):
     if not _has_any_perm(user, required):
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def _require_perm(user: Usuario, required: str, detail: str):
+    if not _has_perm(user, required):
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def _require_module_action(user: Usuario, modules: list[str], action: str, detail: str):
+    if not _has_any_perm(user, modules) or not _has_perm(user, action):
         raise HTTPException(status_code=403, detail=detail)
 
 # --- Utilidades de precios (costo promedio ponderado + trazabilidad) ---
@@ -91,7 +105,7 @@ def _registrar_historial_precio_si_cambia(db: Session, producto: models.Producto
 
 @router.post("/sucursales", response_model=schemas.Sucursal, status_code=status.HTTP_201_CREATED)
 def crear_sucursal(sucursal: schemas.SucursalCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["sucursales"], "No autorizado: sucursales")
+    _require_module_action(current_user, ["sucursales"], "editar", "No autorizado: sucursales")
     db_sucursal = models.Sucursal(**sucursal.model_dump())
     db.add(db_sucursal)
     db.commit()
@@ -108,7 +122,7 @@ def listar_sucursales(incluir_inactivos: bool = False, db: Session = Depends(get
 
 @router.get("/sucursales/{sucursal_id}", response_model=schemas.Sucursal)
 def obtener_sucursal(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["sucursales", "inventario", "ventas"], "No autorizado: sucursales")
+    _require_any_perm(current_user, ["sucursales", "inventario"], "No autorizado: sucursales")
     sucursal = db.query(models.Sucursal).filter(models.Sucursal.id == sucursal_id).first()
     if not sucursal:
         raise HTTPException(status_code=404, detail="Sucursal no encontrada")
@@ -116,7 +130,7 @@ def obtener_sucursal(sucursal_id: UUID, db: Session = Depends(get_db), current_u
 
 @router.put("/sucursales/{sucursal_id}", response_model=schemas.Sucursal)
 def actualizar_sucursal(sucursal_id: UUID, sucursal: schemas.SucursalUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["sucursales"], "editar", "No autorizado: editar")
     db_sucursal = db.query(models.Sucursal).filter(models.Sucursal.id == sucursal_id).first()
     if not db_sucursal:
         raise HTTPException(status_code=404, detail="Sucursal no encontrada")
@@ -128,7 +142,7 @@ def actualizar_sucursal(sucursal_id: UUID, sucursal: schemas.SucursalUpdate, db:
 
 @router.delete("/sucursales/{sucursal_id}", status_code=status.HTTP_204_NO_CONTENT)
 def desactivar_sucursal(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["eliminar"], "No autorizado: eliminar")
+    _require_module_action(current_user, ["sucursales"], "eliminar", "No autorizado: eliminar")
     db_sucursal = db.query(models.Sucursal).filter(models.Sucursal.id == sucursal_id).first()
     if not db_sucursal:
         raise HTTPException(status_code=404, detail="Sucursal no encontrada")
@@ -138,7 +152,7 @@ def desactivar_sucursal(sucursal_id: UUID, db: Session = Depends(get_db), curren
 
 @router.post("/almacenes", response_model=schemas.Almacen, status_code=status.HTTP_201_CREATED)
 def crear_almacen(almacen: schemas.AlmacenCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["sucursales"], "No autorizado: sucursales")
+    _require_module_action(current_user, ["sucursales"], "editar", "No autorizado: sucursales")
     # Validar que la sucursal esté activa
     sucursal = db.query(models.Sucursal).filter(
         models.Sucursal.id == almacen.sucursal_id,
@@ -164,7 +178,7 @@ def listar_almacenes(incluir_inactivos: bool = False, db: Session = Depends(get_
 
 @router.get("/almacenes/{almacen_id}", response_model=schemas.Almacen)
 def obtener_almacen(almacen_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["sucursales", "inventario", "ventas"], "No autorizado: sucursales")
+    _require_any_perm(current_user, ["sucursales", "inventario"], "No autorizado: sucursales")
     almacen = db.query(models.Almacen).filter(models.Almacen.id == almacen_id).first()
     if not almacen:
         raise HTTPException(status_code=404, detail="Almacén no encontrado")
@@ -172,7 +186,7 @@ def obtener_almacen(almacen_id: UUID, db: Session = Depends(get_db), current_use
 
 @router.delete("/almacenes/{almacen_id}", status_code=status.HTTP_204_NO_CONTENT)
 def desactivar_almacen(almacen_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["eliminar"], "No autorizado: eliminar")
+    _require_module_action(current_user, ["sucursales"], "eliminar", "No autorizado: eliminar")
     db_almacen = db.query(models.Almacen).filter(models.Almacen.id == almacen_id).first()
     if not db_almacen:
         raise HTTPException(status_code=404, detail="Almacén no encontrado")
@@ -182,7 +196,7 @@ def desactivar_almacen(almacen_id: UUID, db: Session = Depends(get_db), current_
 
 @router.put("/almacenes/{almacen_id}", response_model=schemas.Almacen)
 def actualizar_almacen(almacen_id: UUID, almacen: schemas.AlmacenUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["sucursales"], "editar", "No autorizado: editar")
     db_almacen = db.query(models.Almacen).filter(models.Almacen.id == almacen_id).first()
     if not db_almacen:
         raise HTTPException(status_code=404, detail="Almacén no encontrado")
@@ -205,7 +219,7 @@ def actualizar_almacen(almacen_id: UUID, almacen: schemas.AlmacenUpdate, db: Ses
 
 @router.post("/categorias", response_model=schemas.Categoria, status_code=status.HTTP_201_CREATED)
 def crear_categoria(categoria: schemas.CategoriaCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
     db_categoria = models.Categoria(**categoria.model_dump())
     db.add(db_categoria)
     db.commit()
@@ -214,7 +228,7 @@ def crear_categoria(categoria: schemas.CategoriaCreate, db: Session = Depends(ge
 
 @router.delete("/categorias/{categoria_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_categoria(categoria_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["inventario"], "eliminar", "No autorizado: eliminar")
     db_categoria = db.query(models.Categoria).filter(models.Categoria.id == categoria_id).first()
     if not db_categoria:
         raise HTTPException(status_code=404, detail="Categoría no encontrada")
@@ -235,7 +249,7 @@ def eliminar_categoria(categoria_id: UUID, db: Session = Depends(get_db), curren
 
 @router.get("/categorias", response_model=List[schemas.Categoria])
 def listar_categorias(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     return db.query(models.Categoria).all()
 
 @router.get("/categorias/{categoria_id}", response_model=schemas.Categoria)
@@ -248,7 +262,7 @@ def obtener_categoria(categoria_id: UUID, db: Session = Depends(get_db), current
 
 @router.put("/categorias/{categoria_id}", response_model=schemas.Categoria)
 def actualizar_categoria(categoria_id: UUID, categoria: schemas.CategoriaBase, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
     db_categoria = db.query(models.Categoria).filter(models.Categoria.id == categoria_id).first()
     if not db_categoria:
         raise HTTPException(status_code=404, detail="Categoría no encontrada")
@@ -266,7 +280,7 @@ def actualizar_categoria(categoria_id: UUID, categoria: schemas.CategoriaBase, d
 
 @router.post("/proveedores", response_model=schemas.Proveedor, status_code=status.HTTP_201_CREATED)
 def crear_proveedor(proveedor: schemas.ProveedorCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["personas", "inventario"], "editar", "No autorizado: editar")
     db_proveedor = models.Proveedor(**proveedor.model_dump())
     db.add(db_proveedor)
     db.commit()
@@ -274,21 +288,77 @@ def crear_proveedor(proveedor: schemas.ProveedorCreate, db: Session = Depends(ge
     return db_proveedor
 
 @router.get("/proveedores", response_model=List[schemas.Proveedor])
-def listar_proveedores(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
-    return db.query(models.Proveedor).all()
+def listar_proveedores(incluir_inactivos: bool = False, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["personas", "inventario"], "No autorizado: inventario")
+    query = db.query(models.Proveedor)
+    if not incluir_inactivos:
+        query = query.filter(models.Proveedor.esta_activo == True)
+    return query.all()
 
 @router.get("/proveedores/{proveedor_id}", response_model=schemas.Proveedor)
 def obtener_proveedor(proveedor_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["personas", "inventario"], "No autorizado: inventario")
     proveedor = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
     if not proveedor:
         raise HTTPException(status_code=404, detail="Proveedor no encontrado")
     return proveedor
 
+@router.put("/proveedores/{proveedor_id}", response_model=schemas.Proveedor)
+def actualizar_proveedor(proveedor_id: UUID, proveedor: schemas.ProveedorUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["personas", "inventario"], "editar", "No autorizado: editar")
+    db_proveedor = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
+    if not db_proveedor:
+        raise HTTPException(status_code=404, detail="Proveedor no encontrado")
+
+    for key, value in proveedor.model_dump(exclude_unset=True).items():
+        setattr(db_proveedor, key, value)
+
+    db.commit()
+    db.refresh(db_proveedor)
+    return db_proveedor
+
+@router.delete("/proveedores/{proveedor_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_proveedor(proveedor_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["personas", "inventario"], "eliminar", "No autorizado: eliminar")
+    db_proveedor = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
+    if not db_proveedor:
+        raise HTTPException(status_code=404, detail="Proveedor no encontrado")
+
+    tiene_productos = db.query(models.Producto).filter(
+        models.Producto.proveedor_id == proveedor_id,
+        models.Producto.esta_activo == True
+    ).first()
+    if tiene_productos:
+        raise HTTPException(status_code=400, detail="No se puede eliminar un proveedor con productos activos asociados")
+
+    db_proveedor.esta_activo = False
+    db.commit()
+    return None
+
+
+@router.patch("/proveedores/{proveedor_id}/toggle-activo", response_model=schemas.Proveedor)
+def toggle_activo_proveedor(proveedor_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["personas", "inventario"], "editar", "No autorizado: editar")
+    db_proveedor = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
+    if not db_proveedor:
+        raise HTTPException(status_code=404, detail="Proveedor no encontrado")
+
+    if db_proveedor.esta_activo:
+        tiene_productos = db.query(models.Producto).filter(
+            models.Producto.proveedor_id == proveedor_id,
+            models.Producto.esta_activo == True
+        ).first()
+        if tiene_productos:
+            raise HTTPException(status_code=400, detail="No se puede desactivar un proveedor con productos activos asociados")
+
+    db_proveedor.esta_activo = not db_proveedor.esta_activo
+    db.commit()
+    db.refresh(db_proveedor)
+    return db_proveedor
+
 @router.post("/productos", response_model=schemas.Producto, status_code=status.HTTP_201_CREATED)
 def crear_producto(producto: schemas.ProductoCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: inventario")
     existente = db.query(models.Producto).filter(models.Producto.codigo == producto.codigo).first()
     if existente:
         raise HTTPException(status_code=400, detail="Código de producto ya existe")
@@ -313,7 +383,7 @@ def importar_productos_excel(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
     
     if not file.filename.endswith('.xlsx'):
         raise HTTPException(status_code=400, detail="El archivo debe ser .xlsx")
@@ -446,7 +516,7 @@ def importar_productos_excel(
 
 @router.get("/productos/plantilla")
 def descargar_plantilla(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     wb = Workbook()
     ws = wb.active
     ws.title = "Productos"
@@ -485,11 +555,11 @@ def descargar_plantilla(db: Session = Depends(get_db), current_user: Usuario = D
     )
 
 @router.get("/productos", response_model=List[schemas.Producto])
-def listar_productos(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+def listar_productos(skip: int = 0, limit: int = 500, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     return db.query(models.Producto).options(joinedload(models.Producto.categoria)).filter(
         models.Producto.esta_activo == True
-    ).offset(skip).limit(limit).all()
+    ).order_by(models.Producto.creado_en.desc()).offset(skip).limit(limit).all()
 
 @router.get("/productos/{producto_id}", response_model=schemas.Producto)
 def obtener_producto(producto_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
@@ -506,7 +576,7 @@ def subir_imagen_producto(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
     producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
     if not producto:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
@@ -531,13 +601,19 @@ def subir_imagen_producto(
 
 @router.put("/productos/{producto_id}", response_model=schemas.Producto)
 def actualizar_producto(producto_id: UUID, producto: schemas.ProductoUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["editar"], "No autorizado: editar")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
     db_producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
     if not db_producto:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
     
     # Guardar en historial si cambia precio
     data = producto.model_dump(exclude_unset=True)
+
+    # Si cambian de categoría y no mandan controlar_stock explícito, heredar default de la categoría
+    if 'categoria_id' in data and 'controlar_stock' not in data and data.get('categoria_id'):
+        categoria = db.query(models.Categoria).filter(models.Categoria.id == data['categoria_id']).first()
+        if categoria:
+            data['controlar_stock'] = categoria.controlar_stock_default
     if 'precio_venta' in data and data['precio_venta'] != db_producto.precio_venta:
         historial = models.HistorialPrecio(
             producto_id=producto_id,
@@ -563,7 +639,7 @@ def actualizar_producto(producto_id: UUID, producto: schemas.ProductoUpdate, db:
 
 @router.delete("/productos/{producto_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_producto(producto_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["eliminar"], "No autorizado: eliminar")
+    _require_module_action(current_user, ["inventario"], "eliminar", "No autorizado: eliminar")
     db_producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
     if not db_producto:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
@@ -605,7 +681,7 @@ def listar_stock(almacen_id: UUID = None, db: Session = Depends(get_db), current
 
 @router.get("/stock/detallado")
 def listar_stock_detallado(almacen_id: UUID = None, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     q = (
         db.query(models.Stock, models.Producto, models.Almacen, models.Sucursal, models.Categoria)
         .join(models.Producto, models.Producto.id == models.Stock.producto_id)
@@ -641,7 +717,7 @@ def listar_stock_detallado(almacen_id: UUID = None, db: Session = Depends(get_db
 
 @router.get("/stock/exportar")
 def exportar_stock_excel(almacen_id: UUID = None, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     # Usa el endpoint /stock/detallado para obtener datos enriquecidos
     data = listar_stock_detallado(almacen_id=almacen_id, db=db, current_user=current_user)
 
@@ -693,6 +769,7 @@ def exportar_stock_excel(almacen_id: UUID = None, db: Session = Depends(get_db),
 
 @router.post("/stock", response_model=schemas.Stock, status_code=status.HTTP_201_CREATED)
 def crear_actualizar_stock(stock: schemas.StockBase, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock")
     existente = db.query(models.Stock).filter(
         models.Stock.producto_id == stock.producto_id,
         models.Stock.almacen_id == stock.almacen_id
@@ -710,6 +787,7 @@ def crear_actualizar_stock(stock: schemas.StockBase, db: Session = Depends(get_d
 
 @router.put("/stock/{stock_id}", response_model=schemas.Stock)
 def actualizar_stock(stock_id: UUID, stock: schemas.StockUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock")
     db_stock = db.query(models.Stock).filter(models.Stock.id == stock_id).first()
     if not db_stock:
         raise HTTPException(status_code=404, detail="Stock no encontrado")
@@ -720,6 +798,7 @@ def actualizar_stock(stock_id: UUID, stock: schemas.StockUpdate, db: Session = D
 
 @router.post("/compras", response_model=schemas.Compra, status_code=status.HTTP_201_CREATED)
 def crear_compra(compra: schemas.CompraCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: compras")
     db_compra = models.Compra(
         usuario_id=current_user.id,
         proveedor_id=compra.proveedor_id,
@@ -778,7 +857,7 @@ def crear_compra(compra: schemas.CompraCreate, background_tasks: BackgroundTasks
 
 @router.get("/compras", response_model=list[schemas.Compra])
 def listar_compras(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     return db.query(models.Compra).offset(skip).limit(limit).all()
 
 # === REGISTRAR ENTRADAS BULK ===
@@ -789,7 +868,7 @@ def registrar_entradas_bulk(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
 
     exitosos = 0
     fallidos = 0
@@ -917,7 +996,7 @@ def registrar_salidas_bulk(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     
     exitosos = 0
     fallidos = 0
@@ -1015,6 +1094,7 @@ def registrar_salidas_bulk(
 
 @router.get("/productos/{producto_id}/historial-precios", response_model=list[schemas.HistorialPrecio])
 def ver_historial_precios(producto_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_perm(current_user, "inventario", "No autorizado: historial de precios")
     return db.query(models.HistorialPrecio).filter(
         models.HistorialPrecio.producto_id == producto_id
     ).order_by(models.HistorialPrecio.creado_en.desc()).all()
@@ -1033,6 +1113,7 @@ def listar_movimientos(
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
     query = db.query(models.MovimientoStock)
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
@@ -1088,6 +1169,7 @@ def listar_movimientos_all(
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
     query = db.query(models.MovimientoStock)
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
@@ -1136,9 +1218,10 @@ def listar_movimientos_flat(
     ordenar_por: str = 'fecha',
     orden: str = 'desc',
     skip: int = 0,
-    limit: int = 100,
+    limit: int = 100000,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
     query = db.query(models.MovimientoStock)
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
@@ -1190,6 +1273,7 @@ def listar_movimientos(
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
     query = db.query(models.MovimientoStock)
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
@@ -1233,7 +1317,7 @@ def anular_movimiento(
     body: schemas.AnularMovimientoRequest,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     mov = crud.anular_movimiento(db, movimiento_id, current_user.id, body.motivo)
     if not mov:
         raise HTTPException(status_code=404, detail="Movimiento no encontrado o ya anulado")
@@ -1244,17 +1328,15 @@ def anular_grupo_movimientos(
     body: schemas.AnularOperacionRequest,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     operacion_id = body.operacion_id
     movimientos = db.query(models.MovimientoStock).filter(
-        models.MovimientoStock.operacion_id == operacion_id
+        models.MovimientoStock.operacion_id == operacion_id,
+        models.MovimientoStock.anulado == False
     ).all()
     
     if not movimientos:
         raise HTTPException(status_code=404, detail="No se encontraron movimientos para esta operación")
-    
-    if any(m.anulado for m in movimientos):
-        raise HTTPException(status_code=400, detail="Algunos movimientos ya fueron anulados")
     
     from datetime import datetime
     anulados = []
@@ -1272,23 +1354,27 @@ def editar_operacion(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     
     movimientos = db.query(models.MovimientoStock).filter(
-        models.MovimientoStock.operacion_id == operacion_id
+        models.MovimientoStock.operacion_id == operacion_id,
+        models.MovimientoStock.anulado == False
     ).all()
-    
+
+    if not movimientos:
+        movimientos = db.query(models.MovimientoStock).filter(
+            models.MovimientoStock.ref_id == operacion_id,
+            models.MovimientoStock.anulado == False
+        ).all()
+
     if not movimientos:
         raise HTTPException(status_code=404, detail="No se encontraron movimientos para esta operación")
-    
-    if any(m.anulado for m in movimientos):
-        raise HTTPException(status_code=400, detail="No se puede editar una operación anulada")
     
     primer = movimientos[0]
     tipo_op = primer.tipo
     
     # Revertir stock original
-    if tipo_op == 'entrada':
+    if tipo_op in ('entrada', 'transferencia_in'):
         for m in movimientos:
             stock = db.query(models.Stock).filter(
                 models.Stock.producto_id == m.producto_id,
@@ -1300,7 +1386,7 @@ def editar_operacion(
             m.anulado_en = datetime.utcnow()
             m.anulado_por = current_user.id
             m.anulado_motivo = f"Editado - original"
-    elif tipo_op == 'salida':
+    elif tipo_op in ('salida', 'transferencia_out'):
         for m in movimientos:
             stock = db.query(models.Stock).filter(
                 models.Stock.producto_id == m.producto_id,
@@ -1315,48 +1401,97 @@ def editar_operacion(
     
     db.commit()
     
+    es_transferencia = tipo_op in ('transferencia_out', 'transferencia_in')
+    almacenes = {}
+    if es_transferencia:
+        for m in movimientos:
+            almacenes[m.tipo] = m.almacen_id
+    
     # Crear nuevos movimientos con datos actualizados
     if body.items:
         for item_data in body.items:
-            nuevo_mov = models.MovimientoStock(
-                producto_id=item_data['producto_id'],
-                almacen_id=primer.almacen_id,
-                cantidad=item_data['cantidad'],
-                precio_compra=item_data.get('precio_compra'),
-                precio_venta=item_data.get('precio_venta'),
-                tipo=tipo_op,
-                operacion_id=operacion_id,
-                numero_operacion=primer.numero_operacion,
-                nota=item_data.get('nota') or body.nota,
-                usuario_id=current_user.id,
-                proveedor_id=body.proveedor_id,
-                numero_factura=body.numero_factura,
-                stock_antes=0,
-                stock_despues=0,
-                anulado=False,
-                creado_en=datetime.utcnow()
-            )
-            db.add(nuevo_mov)
-            db.flush()
-            
-            # Ajustar stock
-            stock = db.query(models.Stock).filter(
-                models.Stock.producto_id == item_data['producto_id'],
-                models.Stock.almacen_id == primer.almacen_id
-            ).first()
-            
-            if stock:
-                if tipo_op == 'entrada':
-                    stock.cantidad = Decimal(str(float(stock.cantidad) + float(item_data['cantidad'])))
-                    nuevo_mov.stock_antes = Decimal(str(float(stock.cantidad) - float(item_data['cantidad'])))
-                    nuevo_mov.stock_despues = stock.cantidad
-                elif tipo_op == 'salida':
-                    stock.cantidad = Decimal(str(float(stock.cantidad) - float(item_data['cantidad'])))
-                    nuevo_mov.stock_antes = Decimal(str(float(stock.cantidad) + float(item_data['cantidad'])))
-                    nuevo_mov.stock_despues = stock.cantidad
+            cantidad = Decimal(str(item_data['cantidad']))
+            if es_transferencia:
+                almacen_origen = almacenes.get('transferencia_out')
+                almacen_destino = almacenes.get('transferencia_in')
+                for mov_tipo, alm_id in [('transferencia_out', almacen_origen), ('transferencia_in', almacen_destino)]:
+                    if not alm_id:
+                        continue
+                    cant = -cantidad if mov_tipo == 'transferencia_out' else cantidad
+                    nuevo_mov = models.MovimientoStock(
+                        producto_id=item_data['producto_id'],
+                        almacen_id=alm_id,
+                        cantidad=cant,
+                        precio_compra=item_data.get('precio_compra'),
+                        precio_venta=item_data.get('precio_venta'),
+                        tipo=mov_tipo,
+                        ref_id=operacion_id,
+                        numero_operacion=primer.numero_operacion,
+                        nota=item_data.get('nota') or body.nota,
+                        usuario_id=current_user.id,
+                        stock_antes=0,
+                        stock_despues=0,
+                        anulado=False,
+                        creado_en=datetime.utcnow()
+                    )
+                    db.add(nuevo_mov)
+                    db.flush()
+                    stock = db.query(models.Stock).filter(
+                        models.Stock.producto_id == item_data['producto_id'],
+                        models.Stock.almacen_id == alm_id
+                    ).first()
+                    if stock:
+                        stock.cantidad = Decimal(str(float(stock.cantidad) + float(cant)))
+                        nuevo_mov.stock_antes = Decimal(str(float(stock.cantidad) - float(cant)))
+                        nuevo_mov.stock_despues = stock.cantidad
+                    else:
+                        stock = models.Stock(
+                            producto_id=item_data['producto_id'],
+                            almacen_id=alm_id,
+                            cantidad=cant
+                        )
+                        db.add(stock)
+                        nuevo_mov.stock_antes = 0
+                        nuevo_mov.stock_despues = cant
             else:
-                nuevo_mov.stock_antes = 0
-                nuevo_mov.stock_despues = float(item_data['cantidad'])
+                nuevo_mov = models.MovimientoStock(
+                    producto_id=item_data['producto_id'],
+                    almacen_id=primer.almacen_id,
+                    cantidad=cantidad,
+                    precio_compra=item_data.get('precio_compra'),
+                    precio_venta=item_data.get('precio_venta'),
+                    tipo=tipo_op,
+                    operacion_id=operacion_id,
+                    numero_operacion=primer.numero_operacion,
+                    nota=item_data.get('nota') or body.nota,
+                    usuario_id=current_user.id,
+                    proveedor_id=body.proveedor_id,
+                    numero_factura=body.numero_factura,
+                    stock_antes=0,
+                    stock_despues=0,
+                    anulado=False,
+                    creado_en=datetime.utcnow()
+                )
+                db.add(nuevo_mov)
+                db.flush()
+                
+                stock = db.query(models.Stock).filter(
+                    models.Stock.producto_id == item_data['producto_id'],
+                    models.Stock.almacen_id == primer.almacen_id
+                ).first()
+                
+                if stock:
+                    if tipo_op == 'entrada':
+                        stock.cantidad = Decimal(str(float(stock.cantidad) + float(item_data['cantidad'])))
+                        nuevo_mov.stock_antes = Decimal(str(float(stock.cantidad) - float(item_data['cantidad'])))
+                        nuevo_mov.stock_despues = stock.cantidad
+                    elif tipo_op == 'salida':
+                        stock.cantidad = Decimal(str(float(stock.cantidad) - float(item_data['cantidad'])))
+                        nuevo_mov.stock_antes = Decimal(str(float(stock.cantidad) + float(item_data['cantidad'])))
+                        nuevo_mov.stock_despues = stock.cantidad
+                else:
+                    nuevo_mov.stock_antes = 0
+                    nuevo_mov.stock_despues = float(item_data['cantidad'])
     
     # Actualizar metadata de movimientos originales (ya anulados)
     for m in movimientos:
@@ -1378,10 +1513,11 @@ def obtener_movimientos_agrupados(
     fecha_desde: str = None,
     fecha_hasta: str = None,
     skip: int = 0,
-    limit: int = 50,
+    limit: int = 100000,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
     
+    _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: operaciones")
     start_filter = None
     end_filter = None
     if fecha_desde:
@@ -1397,9 +1533,10 @@ def obtener_movimientos_agrupados(
     
     if not tipo_operacion or tipo_operacion == 'entrada':
         query = db.query(models.MovimientoStock).filter(
-            models.MovimientoStock.tipo == 'entrada',
-            models.MovimientoStock.anulado == False
+            models.MovimientoStock.tipo == 'entrada'
         )
+        if estado != 'anulado':
+            query = query.filter(models.MovimientoStock.anulado == False)
         if start_filter: query = query.filter(models.MovimientoStock.creado_en >= start_filter)
         if end_filter: query = query.filter(models.MovimientoStock.creado_en < end_filter)
         movs = query.order_by(models.MovimientoStock.creado_en.desc()).all()
@@ -1423,6 +1560,7 @@ def obtener_movimientos_agrupados(
             prov = None
             if hasattr(primer, 'proveedor_id') and primer.proveedor_id:
                 prov = db.query(models.Proveedor).filter(models.Proveedor.id == primer.proveedor_id).first()
+            anulado = any(getattr(i, 'anulado', False) for i in items)
             total = sum(float(i.precio_compra or 0) * float(i.cantidad) for i in items)
             operaciones.append(schemas.OperacionAgrupada(
                 operacion_id=primer.operacion_id,
@@ -1438,6 +1576,7 @@ def obtener_movimientos_agrupados(
                 proveedor_nombre=prov.nombre if prov else None,
                 total=Decimal(str(total)),
                 cantidad_total=sum(i.cantidad for i in items),
+                anulado=anulado,
                 detalles=[{
                     'producto_id': i.producto_id,
                     'cantidad': float(i.cantidad),
@@ -1449,8 +1588,7 @@ def obtener_movimientos_agrupados(
     
     if not tipo_operacion or tipo_operacion == 'salida':
         query = db.query(models.MovimientoStock).filter(
-            models.MovimientoStock.tipo == 'salida',
-            models.MovimientoStock.anulado == False
+            models.MovimientoStock.tipo == 'salida'
         )
         if start_filter: query = query.filter(models.MovimientoStock.creado_en >= start_filter)
         if end_filter: query = query.filter(models.MovimientoStock.creado_en < end_filter)
@@ -1472,6 +1610,7 @@ def obtener_movimientos_agrupados(
             primer = items[0]
             alm = db.query(models.Almacen).filter(models.Almacen.id == primer.almacen_id).first()
             usr = db.query(Usuario).filter(Usuario.id == primer.usuario_id).first()
+            anulado = any(getattr(i, 'anulado', False) for i in items)
             operaciones.append(schemas.OperacionAgrupada(
                 operacion_id=primer.operacion_id,
                 numero_operacion=num_op,
@@ -1486,6 +1625,7 @@ def obtener_movimientos_agrupados(
                 proveedor_nombre=None,
                 numero_factura=primer.numero_factura if hasattr(primer, 'numero_factura') else None,
                 cantidad_total=sum(i.cantidad for i in items),
+                anulado=anulado,
                 detalles=[{
                     'producto_id': i.producto_id,
                     'cantidad': float(i.cantidad),
@@ -1497,9 +1637,9 @@ def obtener_movimientos_agrupados(
             ))
     
     if not tipo_operacion or tipo_operacion == 'transferencia':
-        query = db.query(models.Transferencia).filter(
-            models.Transferencia.estado.in_(['completada'])
-        )
+        query = db.query(models.Transferencia)
+        if estado != 'anulado':
+            query = query.filter(models.Transferencia.estado.in_(['completada', 'anulada']))
         if start_filter: query = query.filter(models.Transferencia.creado_en >= start_filter)
         if end_filter: query = query.filter(models.Transferencia.creado_en < end_filter)
         transferencias = query.order_by(models.Transferencia.creado_en.desc()).all()
@@ -1512,6 +1652,7 @@ def obtener_movimientos_agrupados(
             alm_dest = db.query(models.Almacen).filter(models.Almacen.id == t.almacen_destino_id).first()
             usr = db.query(Usuario).filter(Usuario.id == t.usuario_id).first()
             
+            anulado_t = t.estado in ('cancelada', 'anulada')
             operaciones.append(schemas.OperacionAgrupada(
                 operacion_id=t.id,
                 numero_operacion=t.numero_operacion or f"TRF-{t.id}",
@@ -1527,6 +1668,7 @@ def obtener_movimientos_agrupados(
                 usuario_nombre=usr.nombre_usuario if usr else None,
                 cantidad_total=sum(d.cantidad for d in detalles),
                 estado=t.estado,
+                anulado=anulado_t,
                 detalles=[{
                     'producto_id': d.producto_id,
                     'cantidad': float(d.cantidad),
@@ -1545,6 +1687,7 @@ def exportar_movimientos(
     fecha_hasta: str = None,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
     from io import BytesIO
     from openpyxl import Workbook
     from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -1634,7 +1777,7 @@ def registrar_entrada(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
 
     try:
         producto = db.query(models.Producto).filter(models.Producto.id == movimiento.producto_id).with_for_update().first()
@@ -1715,7 +1858,7 @@ def registrar_salida(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     
     producto = db.query(models.Producto).filter(models.Producto.id == movimiento.producto_id).first()
     if not producto:
@@ -1765,7 +1908,7 @@ def crear_transferencias(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
 
-    _require_any_perm(current_user, ["operaciones"], "No autorizado: operaciones")
+    _require_perm(current_user, "operaciones", "No autorizado: operaciones")
     db_transferencia = models.Transferencia(
         usuario_id=current_user.id,
         almacen_origen_id=transferencia.almacen_origen_id,
@@ -1807,7 +1950,7 @@ def listar_transferencias(
     limit: int = 100,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["operaciones"], "No autorizado: operaciones")
+    _require_perm(current_user, "operaciones", "No autorizado: operaciones")
     query = db.query(models.Transferencia)
     if estado:
         query = query.filter(models.Transferencia.estado == estado)
@@ -1818,7 +1961,7 @@ def obtener_transferencias(
     transferencia_id: UUID,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["operaciones"], "No autorizado: operaciones")
+    _require_perm(current_user, "operaciones", "No autorizado: operaciones")
     transferencia = db.query(models.Transferencia).filter(models.Transferencia.id == transferencia_id).first()
     if not transferencia:
         raise HTTPException(status_code=404, detail="Transferencia no encontrada")
@@ -1829,7 +1972,7 @@ def obtener_detalle_transferencia(
     transferencia_id: UUID,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["operaciones"], "No autorizado: operaciones")
+    _require_perm(current_user, "operaciones", "No autorizado: operaciones")
     detalles = db.query(models.DetalleTransferencia).filter(
         models.DetalleTransferencia.transferencia_id == transferencia_id
     ).all()
@@ -1840,7 +1983,7 @@ def confirmar_transferencias(
     transferencia_id: UUID,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     transferencia = db.query(models.Transferencia).filter(models.Transferencia.id == transferencia_id).first()
     if not transferencia:
         raise HTTPException(status_code=404, detail="Transferencia no encontrada")
@@ -1928,7 +2071,7 @@ def cancelar_transferencias(
     transferencia_id: UUID,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["stock_ajustar"], "No autorizado: stock_ajustar")
+    _require_module_action(current_user, ["operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     transferencia = db.query(models.Transferencia).filter(models.Transferencia.id == transferencia_id).first()
     if not transferencia:
         raise HTTPException(status_code=404, detail="Transferencia no encontrada")
@@ -1936,6 +2079,90 @@ def cancelar_transferencias(
         raise HTTPException(status_code=400, detail="Solo se pueden cancelar transferencias pendientes")
     
     transferencia.estado = 'cancelada'
+    db.commit()
+    db.refresh(transferencia)
+    return transferencia
+
+@router.put("/transferencias/{transferencia_id}/anular")
+def anular_transferencia(
+    transferencia_id: UUID,
+    body: schemas.AnularTransferenciaRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
+    transferencia = db.query(models.Transferencia).filter(models.Transferencia.id == transferencia_id).first()
+    if not transferencia:
+        raise HTTPException(status_code=404, detail="Transferencia no encontrada")
+    if transferencia.estado != 'completada':
+        raise HTTPException(status_code=400, detail="Solo se pueden anular transferencias completadas")
+
+    movimientos = db.query(models.MovimientoStock).filter(
+        models.MovimientoStock.ref_id == transferencia_id,
+        models.MovimientoStock.anulado == False
+    ).all()
+
+    if not movimientos:
+        raise HTTPException(status_code=404, detail="No se encontraron movimientos para esta transferencia")
+
+    for mov in movimientos:
+        mov.anulado = True
+        mov.nota_anulacion = body.motivo
+        mov.motivo_anulacion = body.motivo
+
+        producto_id = mov.producto_id
+        cantidad = abs(mov.cantidad)
+
+        if mov.tipo == "transferencia_in":
+            stock = db.query(models.Stock).filter(
+                models.Stock.producto_id == producto_id,
+                models.Stock.almacen_id == mov.almacen_id
+            ).first()
+            if stock:
+                stock.cantidad -= cantidad
+
+            mov_reverso = models.MovimientoStock(
+                tipo="transferencia_out",
+                ref_id=transferencia_id,
+                producto_id=producto_id,
+                almacen_id=mov.almacen_id,
+                cantidad=-cantidad,
+                stock_antes=stock.cantidad if stock else 0,
+                stock_despues=(stock.cantidad - cantidad) if stock else -cantidad,
+                usuario_id=current_user.id,
+                nota=f"Anulación: {body.motivo}"
+            )
+            db.add(mov_reverso)
+
+        elif mov.tipo == "transferencia_out":
+            stock = db.query(models.Stock).filter(
+                models.Stock.producto_id == producto_id,
+                models.Stock.almacen_id == mov.almacen_id
+            ).first()
+            if stock:
+                stock.cantidad += cantidad
+            else:
+                stock = models.Stock(
+                    producto_id=producto_id,
+                    almacen_id=mov.almacen_id,
+                    cantidad=cantidad
+                )
+                db.add(stock)
+
+            stock_antes = stock.cantidad - cantidad if stock else 0
+            mov_reverso = models.MovimientoStock(
+                tipo="transferencia_in",
+                ref_id=transferencia_id,
+                producto_id=producto_id,
+                almacen_id=mov.almacen_id,
+                cantidad=cantidad,
+                stock_antes=stock_antes,
+                stock_despues=stock.cantidad,
+                usuario_id=current_user.id,
+                nota=f"Anulación: {body.motivo}"
+            )
+            db.add(mov_reverso)
+
+    transferencia.estado = 'anulada'
     db.commit()
     db.refresh(transferencia)
     return transferencia

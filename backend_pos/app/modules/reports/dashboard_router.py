@@ -73,11 +73,6 @@ def _get_prev_period_range(period: str) -> tuple[datetime, datetime]:
 
 DASHBOARD_QUERY = """
 WITH
-preparados_cat AS (
-    SELECT id FROM categorias
-    WHERE LOWER(nombre) LIKE '%preparado%' OR LOWER(nombre) LIKE '%matizado%'
-    LIMIT 1
-),
 current_sales AS (
     SELECT
         COALESCE(SUM(v.total), 0) AS total,
@@ -110,7 +105,7 @@ current_profit AS (
 estante_profit AS (
     SELECT COALESCE(SUM(
         CASE
-            WHEN (SELECT id FROM preparados_cat) IS NOT NULL AND p.categoria_id = (SELECT id FROM preparados_cat)
+            WHEN p.controlar_stock = FALSE
                 THEN 0
             ELSE (dv.precio_unitario - dv.costo_unitario) * dv.cantidad
         END
@@ -141,8 +136,7 @@ preparados_count AS (
       AND v.creado_en >= :start
       AND v.creado_en <= :end
       AND v.almacen_id = ANY(:almacen_ids)
-      AND (SELECT id FROM preparados_cat) IS NOT NULL
-      AND p.categoria_id = (SELECT id FROM preparados_cat)
+      AND p.controlar_stock = FALSE
 ),
 trend AS (
     SELECT
@@ -160,8 +154,8 @@ trend AS (
 ),
 doughnut AS (
     SELECT
-        COALESCE(SUM(CASE WHEN (SELECT id FROM preparados_cat) IS NOT NULL AND p.categoria_id = (SELECT id FROM preparados_cat) THEN dv.subtotal ELSE 0 END), 0) AS preparados_total,
-        COALESCE(SUM(CASE WHEN (SELECT id FROM preparados_cat) IS NULL OR p.categoria_id IS DISTINCT FROM (SELECT id FROM preparados_cat) THEN dv.subtotal ELSE 0 END), 0) AS estante_total
+        COALESCE(SUM(CASE WHEN p.controlar_stock = FALSE THEN dv.subtotal ELSE 0 END), 0) AS preparados_total,
+        COALESCE(SUM(CASE WHEN p.controlar_stock = TRUE THEN dv.subtotal ELSE 0 END), 0) AS estante_total
     FROM detalle_ventas dv
     JOIN ventas v ON dv.venta_id = v.id
     JOIN productos p ON dv.producto_id = p.id
@@ -235,7 +229,6 @@ SELECT json_build_object(
     'estante_profit', (SELECT profit FROM estante_profit),
     'prev_profit', (SELECT profit FROM prev_profit),
     'preparados_count', (SELECT count FROM preparados_count),
-    'has_preparados_cat', (SELECT EXISTS (SELECT 1 FROM preparados_cat)),
     'trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit) ORDER BY period) FROM trend), '[]'::json),
     'doughnut_preparados', (SELECT preparados_total FROM doughnut),
     'doughnut_estante', (SELECT estante_total FROM doughnut),
@@ -313,7 +306,6 @@ def get_dashboard(
     estante_profit = float(data.get("estante_profit") or 0)
     prev_profit = float(data["prev_profit"])
     preparados_count = data["preparados_count"]
-    has_preparados_cat = data["has_preparados_cat"]
 
     variation_percent = round(((current_sales - prev_sales) / prev_sales * 100) if prev_sales else 0, 1)
     ticket_change = round(((current_tickets - prev_tickets) / prev_tickets * 100), 1) if prev_tickets else 0
@@ -329,7 +321,7 @@ def get_dashboard(
     doughnut_estante = float(data["doughnut_estante"])
     doughnut_preparados = float(data["doughnut_preparados"])
 
-    if not has_preparados_cat:
+    if doughnut_preparados <= 0:
         doughnut_estante = current_sales
         doughnut_preparados = 0
 

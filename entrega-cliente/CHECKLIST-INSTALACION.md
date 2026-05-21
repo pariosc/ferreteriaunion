@@ -1,0 +1,28 @@
+# Checklist Final de Instalacion - Cliente Windows + WSL
+
+- [ ] Ejecutar `wsl --install` en Windows 10 Pro
+- [ ] Instalar Ubuntu si no quedó automático
+- [ ] Abrir Ubuntu y crear usuario Linux
+- [ ] Editar `.bat` y reemplazar `Ubuntu` / `TU_USUARIO`
+- [ ] Activar systemd en `/etc/wsl.conf`
+- [ ] Ejecutar `wsl --shutdown`
+- [ ] Ejecutar `sudo systemctl enable docker`
+- [ ] Ejecutar `sudo systemctl start docker`
+- [ ] Verificar `docker info`
+- [ ] Corregir `iptables` a `iptables-legacy` si Docker falla en red
+- [ ] Copiar esta carpeta a `/opt/saavedra-pos`
+- [ ] Copiar `saavedra-pos-images.tar`
+- [ ] Ejecutar `bash import-images.sh`
+- [ ] Crear `.env` desde `.env.cliente-ejemplo`
+- [ ] Ejecutar `bash start.sh`
+- [ ] Ejecutar `bash migrate.sh`
+- [ ] Ejecutar `bash seed.sh`
+- [ ] Probar `http://localhost`
+- [ ] Probar login con `admin / admin`
+- [ ] Cambiar contraseña del admin
+- [ ] Probar POS / inventario / caja
+- [ ] Probar backup manual y automático
+- [ ] Crear tarea programada para `start-pos.bat`
+- [ ] Crear tarea programada para `run-backup-to-windows.bat`
+- [ ] Ejecutar `start-pos.bat` como Administrador
+- [ ] Reiniciar Windows y confirmar autoarranque

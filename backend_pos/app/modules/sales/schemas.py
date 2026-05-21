@@ -12,8 +12,15 @@ class ClienteBase(BaseModel):
 class ClienteCreate(ClienteBase):
     pass
 
+
+class ClienteUpdate(BaseModel):
+    nombre_completo: Optional[str] = None
+    nit: Optional[str] = None
+    telefono: Optional[str] = None
+
 class Cliente(ClienteBase):
     id: UUID
+    esta_activo: bool
     class Config:
         from_attributes = True
 
@@ -208,6 +215,28 @@ class VentaDetallada(BaseModel):
     metodo_pago: str
     total: Decimal
     productos: List[ProductoVentaDetalle] = []
+
+
+class OrdenEnEsperaBase(BaseModel):
+    cliente: Optional[dict] = None
+    items: List[dict]
+    total: Decimal
+    descuento: Optional[Decimal] = None
+    descuento_tipo: str = "bs"
+    metodo_pago: str = "efectivo"
+    sucursal_id: Optional[UUID] = None
+
+
+class OrdenEnEsperaCreate(OrdenEnEsperaBase):
+    pass
+
+
+class OrdenEnEsperaResponse(OrdenEnEsperaBase):
+    id: UUID
+    fecha: str
+
+    class Config:
+        from_attributes = True
 
 
 class ReporteVentasDiarias(BaseModel):

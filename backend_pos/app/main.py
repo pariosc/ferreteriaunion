@@ -12,6 +12,8 @@ from app.modules.reports.router import router as reports_router
 from app.modules.reports.dashboard_router import router as dashboard_router
 from app.modules.config.router import router as config_router
 from app.core.audit import setup_audit, reset_current_user
+from app.core.database import SessionLocal
+from app.core.deps import get_current_user_from_token
 
 # Metadata de la API
 app = FastAPI(
@@ -53,6 +55,21 @@ app.mount("/static/productos", StaticFiles(directory=static_dir), name="producto
 # ── WEBSOCKET PARA TIEMPO REAL ────────────────────
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    token = websocket.query_params.get("token")
+    if not token:
+        await websocket.close(code=1008)
+        return
+
+    db = SessionLocal()
+    try:
+        get_current_user_from_token(token, db)
+    except Exception:
+        db.close()
+        await websocket.close(code=1008)
+        return
+    finally:
+        db.close()
+
     await manager.connect(websocket)
     try:
         while True:

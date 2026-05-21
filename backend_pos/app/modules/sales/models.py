@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Numeric, ForeignKey, Integer, Sequence, Boolean
+from sqlalchemy import Column, String, DateTime, Numeric, ForeignKey, Integer, Sequence, Boolean, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
@@ -15,6 +15,7 @@ class Cliente(Base):
     nombre_completo = Column(String(150), nullable=False)
     nit = Column(String(20))
     telefono = Column(String(20))
+    esta_activo = Column(Boolean, default=True)
 
 class SesionCaja(Base):
     __tablename__ = "sesiones_caja"
@@ -82,3 +83,20 @@ class DetalleVenta(Base):
     
     venta = relationship("Venta", back_populates="detalles")
     producto = relationship("Producto")
+
+
+class OrdenEnEspera(Base):
+    __tablename__ = "ordenes_en_espera"
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=True)
+    cliente_payload = Column(Text, nullable=True)
+    items_payload = Column(Text, nullable=False)
+    total = Column(Numeric(12, 2), nullable=False)
+    descuento = Column(Numeric(12, 2), nullable=True)
+    descuento_tipo = Column(String(10), default="bs")
+    metodo_pago = Column(String(20), default="efectivo")
+    creado_en = Column(DateTime, nullable=False, server_default=func.now())
+
+    usuario = relationship("Usuario")
+    sucursal = relationship("Sucursal")

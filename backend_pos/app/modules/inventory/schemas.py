@@ -82,6 +82,12 @@ class ProveedorBase(BaseModel):
 class ProveedorCreate(ProveedorBase):
     pass
 
+class ProveedorUpdate(BaseModel):
+    nombre: Optional[str] = None
+    nit: Optional[str] = None
+    telefono: Optional[str] = None
+    esta_activo: Optional[bool] = None
+
 class Proveedor(ProveedorBase):
     id: UUID
     esta_activo: bool
@@ -98,7 +104,7 @@ class ProductoBase(BaseModel):
     precio_venta: Decimal
     unidad: str = "unidad"
     stock_minimo: Decimal = Decimal("0")
-    controlar_stock: bool = True
+    controlar_stock: Optional[bool] = None
     equivalencia_litros: float = 1.0
     imagen_url: Optional[str] = None
 
@@ -302,10 +308,14 @@ class OperacionAgrupada(BaseModel):
     cantidad_total: Optional[Decimal] = None
     detalles: list
     estado: Optional[str] = None
+    anulado: bool = False
     class Config:
         from_attributes = True
 
 class AnularMovimientoRequest(BaseModel):
+    motivo: str
+
+class AnularTransferenciaRequest(BaseModel):
     motivo: str
 
 class EditarOperacionRequest(BaseModel):

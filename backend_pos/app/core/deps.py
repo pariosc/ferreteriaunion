@@ -14,18 +14,15 @@ from app.core.audit import set_current_user
 security = HTTPBearer()
 
 
-def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: Session = Depends(get_db)
-) -> Usuario:
+def _decode_user_from_token(token: str, db: Session) -> Usuario:
     from sqlalchemy.orm import selectinload
-    
-    token = credentials.credentials
+
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="No se pudo validar las credenciales",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         usuario_id = payload.get("sub")
@@ -39,21 +36,30 @@ def get_current_user(
         )
     except JWTError:
         raise credentials_exception
-    
+
     usuario = db.query(Usuario).options(
         selectinload(Usuario.rol).selectinload(Rol.permisos),
         selectinload(Usuario.sucursal),
     ).filter(Usuario.id == UUID(usuario_id)).first()
-    
+
     if usuario is None:
         raise credentials_exception
     if usuario.esta_activo is False:
         raise HTTPException(status_code=403, detail="Usuario inactivo")
-    
-    # Establecer el usuario en el contextvar para auditoría
+
     set_current_user(str(usuario.id))
-    
     return usuario
+
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db)
+) -> Usuario:
+    return _decode_user_from_token(credentials.credentials, db)
+
+
+def get_current_user_from_token(token: str, db: Session) -> Usuario:
+    return _decode_user_from_token(token, db)
 
 
 def get_current_active_user(current_user: Usuario = Depends(get_current_user)) -> Usuario:

@@ -1,0 +1,5 @@
+@echo off
+setlocal
+wsl -d Ubuntu -u saavedra -- bash -lc "cd /opt/saavedra-pos && bash /opt/saavedra-pos/backup.sh"
+if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%
+exit /b 0

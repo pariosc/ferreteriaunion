@@ -5,6 +5,7 @@ from uuid import UUID
 from decimal import Decimal
 from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
+import json
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
@@ -99,10 +100,78 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
     }
 
 
+@router.get("/ordenes-espera", response_model=List[schemas.OrdenEnEsperaResponse])
+def listar_ordenes_espera(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    ordenes = db.query(models.OrdenEnEspera).filter(
+        models.OrdenEnEspera.usuario_id == current_user.id
+    ).order_by(models.OrdenEnEspera.creado_en.desc()).all()
+
+    return [
+        schemas.OrdenEnEsperaResponse(
+            id=o.id,
+            fecha=to_local_iso(o.creado_en) or "",
+            cliente=json.loads(o.cliente_payload) if o.cliente_payload else None,
+            items=json.loads(o.items_payload),
+            total=o.total,
+            descuento=o.descuento,
+            descuento_tipo=o.descuento_tipo or "bs",
+            metodo_pago=o.metodo_pago or "efectivo",
+            sucursal_id=o.sucursal_id,
+        )
+        for o in ordenes
+    ]
+
+
+@router.post("/ordenes-espera", response_model=schemas.OrdenEnEsperaResponse, status_code=status.HTTP_201_CREATED)
+def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+
+    orden = models.OrdenEnEspera(
+        usuario_id=current_user.id,
+        sucursal_id=data.sucursal_id,
+        cliente_payload=json.dumps(data.cliente) if data.cliente else None,
+        items_payload=json.dumps(data.items, default=str),
+        total=data.total,
+        descuento=data.descuento,
+        descuento_tipo=data.descuento_tipo,
+        metodo_pago=data.metodo_pago,
+    )
+    db.add(orden)
+    db.commit()
+    db.refresh(orden)
+
+    return schemas.OrdenEnEsperaResponse(
+        id=orden.id,
+        fecha=to_local_iso(orden.creado_en) or "",
+        cliente=data.cliente,
+        items=data.items,
+        total=orden.total,
+        descuento=orden.descuento,
+        descuento_tipo=orden.descuento_tipo or "bs",
+        metodo_pago=orden.metodo_pago or "efectivo",
+        sucursal_id=orden.sucursal_id,
+    )
+
+
+@router.delete("/ordenes-espera/{orden_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_orden_espera(orden_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    orden = db.query(models.OrdenEnEspera).filter(
+        models.OrdenEnEspera.id == orden_id,
+        models.OrdenEnEspera.usuario_id == current_user.id,
+    ).first()
+    if not orden:
+        raise HTTPException(status_code=404, detail="Orden en espera no encontrada")
+    db.delete(orden)
+    db.commit()
+    return None
+
+
 @router.get("/ventas")
 def listar_ventas(
     skip: int = 0, 
-    limit: int = 100, 
+    limit: int = 100000, 
     sucursal_id: Optional[UUID] = None,
     fecha_inicio: str = None,
     fecha_fin: str = None,
@@ -657,7 +726,7 @@ def obtener_reporte_ventas_diarias(
     return response
 
 @router.get("/historial-caja", response_model=List[schemas.SesionCajaCompleta])
-def historial_cajas(skip: int = 0, limit: int = 50, sucursal_id: Optional[UUID] = None,
+def historial_cajas(skip: int = 0, limit: int = 100000, sucursal_id: Optional[UUID] = None,
     fecha_desde: str = None, fecha_hasta: str = None,
     db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     from app.modules.inventory.models import Sucursal

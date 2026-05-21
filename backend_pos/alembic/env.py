@@ -6,11 +6,13 @@ from sqlalchemy import pool
 from alembic import context
 
 from app.core.database import Base
+from app.core.config import settings
 from app.modules.auth.models import Permiso, Rol, Usuario
 from app.modules.inventory.models import Sucursal, Almacen, Categoria, Proveedor, Producto, Stock, Compra, Transferencia, DetalleTransferencia, MovimientoStock, HistorialPrecio
-from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, MovimientoCaja
+from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, MovimientoCaja, OrdenEnEspera
 
 config = context.config
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

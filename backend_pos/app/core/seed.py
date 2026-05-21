@@ -16,6 +16,8 @@ PERMISOS_BASE = [
     # Páginas
     {"codigo": "dashboard", "nombre": "Dashboard", "descripcion": "Acceso al Dashboard"},
     {"codigo": "ventas", "nombre": "Ventas", "descripcion": "Acceso a Ventas y POS"},
+    {"codigo": "clientes", "nombre": "Clientes", "descripcion": "Acceso a Clientes"},
+    {"codigo": "ventas_historial", "nombre": "Historial de Ventas", "descripcion": "Acceso al historial y consulta de ventas"},
     {"codigo": "inventario", "nombre": "Inventario", "descripcion": "Acceso a Inventario y Productos"},
     {"codigo": "personas", "nombre": "Personas", "descripcion": "Acceso a Usuarios, Roles y Clientes"},
     {"codigo": "sucursales", "nombre": "Sucursales", "descripcion": "Acceso a Sucursales"},
@@ -34,12 +36,12 @@ PERMISOS_BASE = [
 
 ROLES_BASE = [
     {"nombre": "admin", "descripcion": "Administrador del sistema", "permisos": [
-        "dashboard", "ventas", "inventario", "personas", "sucursales",
+        "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
         "caja", "operaciones", "configuracion", "reportes",
         "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular",
     ]},
     {"nombre": "vendedor", "descripcion": "Vendedor de piso", "permisos": [
-        "dashboard", "ventas", "inventario", "caja", "caja_abrir", "caja_cerrar",
+        "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "caja_abrir", "caja_cerrar",
     ]},
     {"nombre": "almacenista", "descripcion": "Encargado de bodega", "permisos": [
         "dashboard", "inventario", "operaciones", "stock_ajustar",
@@ -76,8 +78,8 @@ def seed_roles(db: Session):
 
     for r in ROLES_BASE:
         existe = get_rol_by_nombre(db, r["nombre"])
+        permisos = db.query(Permiso).filter(Permiso.codigo.in_(r["permisos"])).all()
         if not existe:
-            permisos = db.query(Permiso).filter(Permiso.codigo.in_(r["permisos"])).all()
             db_rol = Rol(nombre=r["nombre"], descripcion=r["descripcion"])
             db_rol.permisos = permisos
             db.add(db_rol)

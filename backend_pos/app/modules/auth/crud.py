@@ -26,9 +26,10 @@ def crear_usuario(db: Session, usuario: schemas.UsuarioCreate) -> models.Usuario
     db_usuario = models.Usuario(
         nombre_usuario=usuario.nombre_usuario,
         correo=usuario.correo,
-        password_hash=get_password_hash(usuario.password),
+        password_hash=get_password_hash(usuario.nombre_usuario),
         rol_id=usuario.rol_id,
-        sucursal_id=usuario.sucursal_id
+        sucursal_id=usuario.sucursal_id,
+        debe_cambiar_password=True
     )
     db.add(db_usuario)
     db.commit()

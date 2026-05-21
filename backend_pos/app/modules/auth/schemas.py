@@ -40,7 +40,7 @@ class UsuarioBase(BaseModel):
     sucursal_id: Optional[UUID] = None
 
 class UsuarioCreate(UsuarioBase):
-    password: str
+    pass
 
 class UsuarioUpdate(BaseModel):
     nombre_usuario: Optional[str] = None
@@ -62,6 +62,10 @@ class Usuario(UsuarioBase):
 class UsuarioConRol(Usuario):
     rol: Optional[Rol] = None
     sucursal: Optional[dict] = None
+
+
+class UsuarioCreateResponse(Usuario):
+    temp_password: str
 
 class LoginRequest(BaseModel):
     nombre_usuario: str

@@ -576,7 +576,8 @@ def reporte_corte_caja(
         return {"error": "Sesión no encontrada"}
     
     query = db.query(Venta).filter(
-        Venta.almacen_id == sesion.almacen_id,
+        Venta.sesion_caja_id == sesion.id,
+        Venta.anulada == False,
         Venta.creado_en >= sesion.apertura_en
     )
     

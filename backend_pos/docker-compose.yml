@@ -1,7 +1,6 @@
 services:
-  # 1. EL MOTOR DE BASE DE DATOS
   db:
-    image: postgres:15-alpine
+    image: postgres:17-alpine
     container_name: pos_postgres
     restart: always
     environment:
@@ -11,14 +10,44 @@ services:
       TZ: UTC
       PGTZ: UTC
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data_pos:/var/lib/postgresql/data
     command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
     networks:
       - pos_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
-  # 2. GESTOR GRÁFICO DE BASE DE DATOS
+  backend:
+    build: .
+    container_name: pos_backend
+    restart: always
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      SECRET_KEY: ${SECRET_KEY}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - pos_network
+
+  frontend:
+    build: ../frontend_pos
+    container_name: pos_frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - pos_network
+
   pgadmin:
     image: dpage/pgadmin4
     container_name: pos_pgadmin
@@ -27,38 +56,11 @@ services:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     depends_on:
       - db
     networks:
       - pos_network
-
-  # 3. EL BACKEND (Comentado para desarrollo local)
-  # backend:
-  #   build: .
-  #   container_name: pos_backend
-  #   restart: always
-  #   environment:
-  #     - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-  #     - SECRET_KEY=${SECRET_KEY}
-  #   ports:
-  #     - "8000:8000"
-  #   depends_on:
-  #     - db
-  #   networks:
-  #     - pos_network
-
-  # 4. EL FRONTEND (Comentado para desarrollo local)
-  # frontend:
-  #   build: ../frontend
-  #   container_name: pos_frontend
-  #   restart: always
-  #   ports:
-  #     - "80:80"
-  #   depends_on:
-  #     - backend
-  #   networks:
-  #     - pos_network
 
 volumes:
   postgres_data_pos:
