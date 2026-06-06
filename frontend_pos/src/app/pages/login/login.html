@@ -1,0 +1,57 @@
+<div class="login-wrapper">
+  <div class="soft-background">
+    <div class="floating-shapes">
+      <div class="soft-blob blob-1"></div>
+      <div class="soft-blob blob-2"></div>
+      <div class="soft-blob blob-3"></div>
+      <div class="soft-blob blob-4"></div>
+    </div>
+  </div>
+
+  <div class="login-container">
+    <div class="soft-card">
+      <div class="comfort-header">
+        <div class="gentle-logo">
+          <img src="assets/logo.jpg" alt="Saavedra Colors">
+        </div>
+        <h1 class="comfort-title">SAAVEDRA COLORS</h1>
+        <div class="comfort-title-sep"></div>
+        <p class="gentle-subtitle">Sistema de Punto de Venta</p>
+      </div>
+      
+      <form class="comfort-form" (submit)="onLogin($event)">
+        <div class="login-alert" *ngIf="error">
+          <mat-icon>error</mat-icon>
+          <span>{{ error }}</span>
+        </div>
+
+        <mat-form-field appearance="outline" class="soft-field">
+          <mat-label>Usuario</mat-label>
+          <input matInput [(ngModel)]="username" (ngModelChange)="clearError()" name="username" required autocomplete="username">
+          <mat-icon matSuffix>person</mat-icon>
+        </mat-form-field>
+
+        <mat-form-field appearance="outline" class="soft-field">
+          <mat-label>Contraseña</mat-label>
+          <input matInput [type]="hidePassword ? 'password' : 'text'" [(ngModel)]="password" (ngModelChange)="clearError()" name="password" required autocomplete="current-password">
+          <button mat-icon-button matSuffix type="button" (click)="hidePassword = !hidePassword">
+            <mat-icon>{{hidePassword ? 'visibility_off' : 'visibility'}}</mat-icon>
+          </button>
+        </mat-form-field>
+
+        <div class="comfort-options">
+          <mat-checkbox color="primary">Recordar</mat-checkbox>
+        </div>
+
+        <button mat-raised-button class="comfort-button" type="submit" [disabled]="loading">
+          <span class="button-text" *ngIf="!loading">Ingresar</span>
+          <mat-spinner *ngIf="loading" diameter="20"></mat-spinner>
+        </button>
+      </form>
+
+      <div class="brand-footer">
+        <span>sistema pos</span>
+      </div>
+    </div>
+  </div>
+</div>

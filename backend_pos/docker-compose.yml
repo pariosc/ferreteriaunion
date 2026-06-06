@@ -27,10 +27,12 @@ services:
     container_name: pos_backend
     restart: always
     environment:
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
       SECRET_KEY: ${SECRET_KEY}
     ports:
       - "8000:8000"
+    volumes:
+      - product_images_pos:/app/app/static/productos
     depends_on:
       db:
         condition: service_healthy
@@ -64,6 +66,7 @@ services:
 
 volumes:
   postgres_data_pos:
+  product_images_pos:
 
 networks:
   pos_network:

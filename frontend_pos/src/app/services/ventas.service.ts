@@ -1,0 +1,226 @@
+import { Injectable } from '@angular/core';
+import { HttpClient, HttpParams } from '@angular/common/http';
+import { Observable, shareReplay, tap } from 'rxjs';
+import { CacheInvalidationService } from './cache-invalidation.service';
+
+export interface ItemVenta {
+  producto_id: string;
+  nombre?: string;
+  cantidad: number;
+  precio_unitario: number;
+  subtotal: number;
+}
+
+export interface VentaRequest {
+  sucursal_id: string;
+  almacen_id?: string;
+  cliente_id?: string;
+  total: number;
+  descuento?: number;
+  descuento_tipo?: string;
+  metodo_pago: string;
+  detalles: ItemVenta[];
+}
+
+export interface VentaResponse {
+  id: string;
+  numero_nota: number;
+  total: number;
+  created_at: string;
+  message?: string;
+}
+
+export interface ClienteBusqueda {
+  id: string;
+  nombre_completo: string;
+  nit?: string;
+}
+
+export interface Venta {
+  id: string;
+  numero_nota: number;
+  total: number;
+  metodo_pago: string;
+  creado_en: string;
+  anulada?: boolean;
+  descuento?: number;
+  descuento_tipo?: string;
+  cliente?: ClienteBusqueda;
+  usuario?: any;
+}
+
+export interface VentaDetalle {
+  producto_id: string;
+  producto_nombre?: string;
+  cantidad: number;
+  precio_unitario: number;
+  subtotal: number;
+}
+
+export interface OrdenEnEsperaRequest {
+  sucursal_id?: string;
+  cliente: { id: string; nombre_completo: string; nit?: string } | null;
+  items: {
+    producto: any;
+    cantidad: number;
+    subtotal: number;
+    precioUnitario: number;
+    costoUnitario: number;
+    nota_adicional?: string;
+    codigo_manual?: string;
+  }[];
+  total: number;
+  descuento: number | null;
+  descuento_tipo: 'bs' | '%';
+  metodo_pago: string;
+}
+
+export interface OrdenEnEsperaResponse extends OrdenEnEsperaRequest {
+  id: string;
+  fecha: string;
+}
+
+@Injectable({
+  providedIn: 'root'
+})
+export class VentasService {
+  private apiUrl = '/sales';
+  private invUrl = '/inventory';
+  private productos$?: Observable<any[]>;
+  private categorias$?: Observable<any[]>;
+  private sucursales$?: Observable<any[]>;
+  private almacenes$?: Observable<any[]>;
+  private clientes$?: Observable<ClienteBusqueda[]>;
+  private stockCache = new Map<string, Observable<any[]>>();
+  private ventaDetalleCache = new Map<string, Observable<any>>();
+  private ordenesEnEspera$?: Observable<OrdenEnEsperaResponse[]>;
+
+  constructor(private http: HttpClient, private cacheInvalidation: CacheInvalidationService) {
+    this.cacheInvalidation.events$.subscribe(scope => {
+      if (scope === 'productos') this.productos$ = undefined;
+      if (scope === 'categorias') this.categorias$ = undefined;
+      if (scope === 'sucursales') this.sucursales$ = undefined;
+      if (scope === 'almacenes') this.almacenes$ = undefined;
+      if (scope === 'clientes') this.clientes$ = undefined;
+      if (scope === 'stock') this.stockCache.clear();
+      if (scope === 'ventas') this.ventaDetalleCache.clear();
+    });
+  }
+
+  getProductos(): Observable<any[]> {
+    return this.productos$ ??= this.http.get<any[]>(`${this.invUrl}/productos`).pipe(shareReplay(1));
+  }
+
+  getStock(almacenId?: string): Observable<any[]> {
+    const key = almacenId || 'all';
+    if (!this.stockCache.has(key)) {
+      const params = almacenId ? new HttpParams().set('almacen_id', almacenId) : undefined;
+      this.stockCache.set(key, this.http.get<any[]>(`${this.invUrl}/stock/detallado`, { params }).pipe(shareReplay(1)));
+    }
+    return this.stockCache.get(key)!;
+  }
+
+  getCategorias(): Observable<any[]> {
+    return this.categorias$ ??= this.http.get<any[]>(`${this.invUrl}/categorias`).pipe(shareReplay(1));
+  }
+
+   getSucursales(): Observable<any[]> {
+     return this.sucursales$ ??= this.http.get<any[]>(`${this.invUrl}/sucursales`).pipe(shareReplay(1));
+   }
+   
+   getAlmacenes(): Observable<any[]> {
+     return this.almacenes$ ??= this.http.get<any[]>(`${this.invUrl}/almacenes`).pipe(shareReplay(1));
+   }
+
+  getClientes(): Observable<ClienteBusqueda[]> {
+    return this.clientes$ ??= this.http.get<ClienteBusqueda[]>(`${this.apiUrl}/clientes`).pipe(shareReplay(1));
+  }
+
+  buscarClientes(texto: string): Observable<ClienteBusqueda[]> {
+    if (!texto.trim()) {
+      return this.getClientes();
+    }
+    return this.http.get<ClienteBusqueda[]>(`${this.apiUrl}/clientes?q=${encodeURIComponent(texto)}`);
+  }
+
+  crearCliente(data: { nombre_completo: string; nit?: string; telefono?: string }): Observable<ClienteBusqueda> {
+    return this.http.post<ClienteBusqueda>(`${this.apiUrl}/clientes`, data).pipe(tap(() => this.invalidateClientes()));
+  }
+
+  createVenta(venta: VentaRequest): Observable<VentaResponse> {
+    return this.http.post<VentaResponse>(`${this.apiUrl}/ventas`, {
+      sucursal_id: venta.sucursal_id,
+      almacen_id: venta.almacen_id,
+      cliente_id: venta.cliente_id,
+      total: venta.total,
+      descuento: venta.descuento || 0,
+      descuento_tipo: venta.descuento_tipo || 'bs',
+      metodo_pago: venta.metodo_pago,
+      detalles: venta.detalles.map(d => ({
+        producto_id: d.producto_id,
+        cantidad: d.cantidad,
+        precio_unitario: d.precio_unitario,
+        subtotal: d.subtotal
+      }))
+    }).pipe(tap(() => this.invalidateAfterVentaChange()));
+  }
+
+   getVentas(params: any): Observable<{ ventas: Venta[]; total: number; total_ventas: number }> {
+     let httpParams = new HttpParams()
+       .set('skip', params.skip || 0)
+       .set('limit', params.limit || 20);
+     
+     if (params.sucursal_id) httpParams = httpParams.set('sucursal_id', params.sucursal_id);
+     if (params.fecha_inicio) httpParams = httpParams.set('fecha_inicio', params.fecha_inicio);
+     if (params.fecha_fin) httpParams = httpParams.set('fecha_fin', params.fecha_fin);
+     if (params.search) httpParams = httpParams.set('search', params.search);
+     
+     return this.http.get<{ ventas: Venta[]; total: number; total_ventas: number }>(`${this.apiUrl}/ventas`, { params: httpParams });
+   }
+
+  getVentaDetalle(ventaId: string): Observable<VentaDetalle[]> {
+    return this.http.get<VentaDetalle[]>(`${this.apiUrl}/ventas/${ventaId}/detalles`);
+  }
+
+  getVentaCompleta(ventaId: string): Observable<any> {
+    if (!this.ventaDetalleCache.has(ventaId)) {
+      this.ventaDetalleCache.set(ventaId, this.http.get<any>(`${this.apiUrl}/ventas/${ventaId}`).pipe(shareReplay(1)));
+    }
+    return this.ventaDetalleCache.get(ventaId)!;
+  }
+
+  anularVenta(ventaId: string, motivo: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/ventas/${ventaId}/anular`, { motivo }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
+  }
+
+  getOrdenesEnEspera(): Observable<OrdenEnEsperaResponse[]> {
+    return this.ordenesEnEspera$ ??= this.http.get<OrdenEnEsperaResponse[]>(`${this.apiUrl}/ordenes-espera`).pipe(shareReplay(1));
+  }
+
+  createOrdenEnEspera(data: OrdenEnEsperaRequest): Observable<OrdenEnEsperaResponse> {
+    return this.http.post<OrdenEnEsperaResponse>(`${this.apiUrl}/ordenes-espera`, data).pipe(tap(() => this.invalidateOrdenesEnEspera()));
+  }
+
+  deleteOrdenEnEspera(id: string): Observable<void> {
+    return this.http.delete<void>(`${this.apiUrl}/ordenes-espera/${id}`).pipe(tap(() => this.invalidateOrdenesEnEspera()));
+  }
+
+  invalidateStock(): void {
+    this.stockCache.clear();
+    this.cacheInvalidation.invalidate('stock');
+  }
+
+  invalidateClientes(): void {
+    this.clientes$ = undefined;
+    this.cacheInvalidation.invalidate('clientes');
+  }
+
+  invalidateOrdenesEnEspera(): void {
+    this.ordenesEnEspera$ = undefined;
+  }
+
+  private invalidateAfterVentaChange(ventaId?: string): void {
+    this.cacheInvalidation.invalidateMany(['stock', 'ventas']);
+    if (ventaId) this.ventaDetalleCache.delete(ventaId);
+  }
+}

@@ -1,0 +1,11 @@
+# Python generated files
+__pycache__/
+*.py[cod]
+
+# Generated delivery packages
+entrega-cliente-docker-desktop/
+entrega-cliente-docker-desktop.zip
+
+# System files
+.DS_Store
+Thumbs.db

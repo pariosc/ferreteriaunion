@@ -1,0 +1,316 @@
+@use '@angular/material' as mat;
+
+// ── Estilos CRUD Saavedra Colors ──
+@use './styles-crud';
+@use './app/styles/design-system' as ds;
+
+html {
+  height: 100%;
+  @include mat.theme((
+    color: (
+      primary: mat.$red-palette,
+      theme-type: light,
+    ),
+    typography: 'Barlow',
+    density: 0,
+  ));
+}
+
+:root {
+  --font-sans: 'Barlow', 'Inter', 'Segoe UI', Roboto, Arial, sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: 'Roboto Mono', 'SFMono-Regular', Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  color-scheme: light;
+  background-color: #F0F2F5;
+  color: #1A1A2E;
+  font-family: var(--font-sans);
+  margin: 0;
+  height: 100%;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select,
+.mat-mdc-button,
+.mat-mdc-raised-button,
+.mat-mdc-outlined-button,
+.mat-mdc-unelevated-button,
+.mat-mdc-icon-button,
+.mat-mdc-menu-item,
+.mat-mdc-form-field,
+.mat-mdc-select,
+.mat-mdc-option,
+.mat-mdc-table,
+.mat-mdc-card,
+.mat-mdc-dialog-container,
+.mat-mdc-tab,
+.mat-button-toggle {
+  font-family: var(--font-sans) !important;
+}
+
+h1, h2, h3, h4, h5, h6,
+.page-title,
+.section-title,
+.logo-text {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+// ═══════════════════════════════════════════════════════
+// TEMA OSCURO - SIDEBAR Y NAVBAR (solo sidebar/navbar)
+// ═══════════════════════════════════════════════════════
+// TEMA CLARO - CONTENIDO (sobrescribe dark con light)
+// ═══════════════════════════════════════════════════════
+
+.light-content {
+  background-color: #F0F2F5 !important;
+  color: #1A1A2E !important;
+}
+
+// // ── FORZAR TEMA CLARO EN TABS Y ELEMENTOS CRUD ──
+// .light-content .mat-mdc-tab-labels {
+//   background-color: #FFFFFF !important;
+// }
+
+// .light-content .mat-mdc-tab,
+// .light-content .mdc-tab {
+//   color: #374151 !important;
+//   opacity: 1 !important;
+// }
+
+// .light-content .mat-mdc-tab.mat-mdc-tab-label-active,
+// .light-content .mat-mdc-tab.mdc-tab--active,
+// .light-content .mdc-tab.mdc-tab--active,
+// .light-content .mat-mdc-tab.mat-mdc-tab-label-active {
+//   color: #E8000E !important;
+//   opacity: 1 !important;
+// }
+
+// .light-content .mdc-tab-indicator__content--underline,
+// .light-content .mat-mdc-tab-indicator__content--underline {
+//   border-color: #E8000E !important;
+// }
+
+// // Override específico para mat-tab-group - MÁXIMA PRIORIDAD
+// .light-content .mat-mdc-tab-header,
+// .light-content .mat-mdc-tab-labels,
+// .light-content .mat-mdc-tab-labels,
+// .light-content > div > div,
+// .light-content .mat-mdc-tab-labels {
+//   background-color: #FFFFFF !important;
+//   background: #FFFFFF !important;
+// }
+
+// .light-content .mat-mdc-tab,
+// .light-content .mdc-tab,
+// .light-content .mat-mdc-tab:not(.mat-mdc-tab-disabled),
+// .light-content .mat-mdc-tab:not([disabled]),
+// .light-content .mat-mdc-tab:focus,
+// .light-content .mat-mdc-tab:visited,
+// .light-content .mat-mdc-tab:active {
+//   color: #374151 !important;
+//   background: transparent !important;
+//   opacity: 1 !important;
+// }
+
+// .light-content .mat-mdc-tab.mat-mdc-tab-label-active,
+// .light-content .mat-mdc-tab.mdc-tab--active,
+// .light-content .mat-mdc-tab:focus.mat-mdc-tab-label-active,
+// .light-content .mat-mdc-tab.mdc-tab--active,
+// .light-content .mat-mdc-tab-label-active,
+// .light-content .mat-mdc-tab.mat-mdc-tab-label-active:not(.mat-mdc-tab-disabled) {
+//   color: #E8000E !important;
+// }
+
+// .light-content .mat-mdc-tab-indicator,
+// .light-content .mdc-tab-indicator {
+//   --mdc-tab-indicator-active-indicator-color: #E8000E !important;
+// }
+
+// .light-content .mdc-tab-indicator__content--underline,
+// .light-content .mat-mdc-tab-indicator__content--underline,
+// .light-content .mat-mdc-tab-indicator .mdc-tab-indicator__content--underline {
+//   border-color: #E8000E !important;
+//   border-bottom-color: #E8000E !important;
+// }
+
+ // Cards
+.mat-mdc-card { 
+  background: #FFFFFF !important; 
+  color: #1A1A2E !important;
+}
+
+// Tabla
+.mat-mdc-table { background: #FFFFFF !important; }
+.mat-mdc-header-row { background: #F8F9FB !important; }
+.mat-mdc-header-cell { 
+  color: #6B7280 !important; 
+  font-size: 11px !important; 
+  text-transform: uppercase; 
+  letter-spacing: .05em; 
+}
+.mat-mdc-row:hover { background: #FFF5F5 !important; }
+.mat-mdc-cell { color: #1A1A2E !important; }
+.mat-mdc-row:nth-child(even) { background: #FAFAFA !important; }
+
+// Paginator
+.mat-mdc-paginator { 
+  background: #FFFFFF !important; 
+  color: #6B7280 !important; 
+}
+.mat-mdc-paginator-container { background: #FFFFFF !important; }
+.mat-mdc-select-value { color: #1A1A2E !important; }
+.mat-mdc-select-arrow { color: #6B7280 !important; }
+.mat-mdc-icon-button { color: #6B7280 !important; }
+
+// Form fields
+.mat-mdc-text-field-wrapper { background: #F8F9FB !important; }
+input.mat-mdc-input-element { color: #1A1A2E !important; }
+.mdc-floating-label { color: #6B7280 !important; }
+.mdc-notched-outline__leading,
+.mdc-notched-outline__notch,
+.mdc-notched-outline__trailing { border-color: #E2E5EA !important; }
+
+// Button toggles
+.mat-button-toggle-group {
+  background: #F0F2F5 !important;
+  border-color: #E2E5EA !important;
+}
+.mat-button-toggle {
+  background: transparent !important;
+  color: #6B7280 !important;
+}
+.mat-button-toggle-checked {
+  background: #E8000E !important;
+  color: #FFFFFF !important;
+}
+
+// Date picker
+.mat-datepicker-content {
+  background: white !important;
+  border-radius: 12px !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15) !important;
+}
+
+.mat-calendar {
+  font-family: inherit !important;
+}
+
+.mat-calendar-body-cell-content {
+  border-radius: 8px !important;
+}
+
+.mat-calendar-body-selected {
+  background-color: #E8000E !important;
+}
+
+.mat-calendar-body-today {
+  border-color: #E8000E !important;
+}
+
+// Chips
+.mat-mdc-chip { 
+  background: #F0F2F5 !important; 
+  color: #1A1A2E !important; 
+}
+.chip-success { background: #DCFCE7 !important; color: #166534 !important; }
+
+// Diálogos - tema claro (siempre abiertos en área de contenido)
+.mat-mdc-dialog-surface {
+  background: #FFFFFF !important;
+  color: #1A1A2E !important;
+}
+.mat-mdc-dialog-title {
+  color: #1A1A2E !important;
+}
+.mat-mdc-dialog-content {
+  color: #1A1A2E !important;
+}
+.mat-mdc-dialog-actions {
+  background: #F9FAFB !important;
+}
+
+// Form fields dentro de diálogos
+.mat-mdc-dialog-content .mat-mdc-text-field-wrapper,
+.mat-mdc-dialog-content .mdc-text-field {
+  background: #F8F9FB !important;
+}
+.mat-mdc-dialog-content input.mat-mdc-input-element {
+  color: #1A1A2E !important;
+}
+.mat-mdc-dialog-content .mdc-floating-label {
+  color: #6B7280 !important;
+}
+.mat-mdc-dialog-content .mdc-notched-outline__leading,
+.mat-mdc-dialog-content .mdc-notched-outline__notch,
+.mat-mdc-dialog-content .mdc-notched-outline__trailing {
+  border-color: #E2E5EA !important;
+}
+
+// Menús - tema claro
+.mat-mdc-menu-panel {
+  background: #FFFFFF !important;
+  border: 1px solid #E5E7EB !important;
+}
+.mat-mdc-menu-item {
+  color: #1A1A2E !important;
+}
+.mat-mdc-menu-item:hover {
+  background: #F3F4F6 !important;
+}
+.mat-mdc-menu-item .mat-icon {
+  color: #6B7280 !important;
+}
+.chip-warn { background: #FEF9C3 !important; color: #854D0E !important; }
+.chip-danger { background: #FEE2E2 !important; color: #991B1B !important; }
+
+// ═══════════════════════════════════════════════════════
+// BOTONES - mat-raised-button y mat-stroked-button
+.light-content {
+  .mat-mdc-raised-button.mat-primary {
+    background: #E8000E !important;
+    color: white !important;
+  }
+  
+  .mat-mdc-raised-button.mat-primary:hover:not(:disabled) {
+    background: #C40010 !important;
+  }
+  
+  .mat-mdc-stroked-button {
+    border-color: #E8000E !important;
+    color: #E8000E !important;
+    background: transparent !important;
+  }
+  
+  .mat-mdc-stroked-button:hover:not(:disabled) {
+    background: rgba(232, 0, 14, 0.08) !important;
+  }
+  
+  .mat-mdc-stroked-button .mat-mdc-button-punch-increment {
+    border-color: #E8000E !important;
+  }
+}
+
+// Textos
+.kpi-value { color: #E8000E !important; }
+.text-muted { color: #6B7280 !important; }
+.section-label { 
+  color: #6B7280 !important; 
+  font-size: 11px; 
+  text-transform: uppercase; 
+  letter-spacing: .1em; 
+}

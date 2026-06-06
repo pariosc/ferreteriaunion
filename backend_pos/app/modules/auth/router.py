@@ -142,6 +142,23 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
 def get_me(current_user: models.Usuario = Depends(get_current_user)):
     return current_user
 
+@router.get("/me/context")
+def get_me_context(current_user: models.Usuario = Depends(get_current_user)):
+    rol = current_user.rol
+    permisos = rol.permisos if rol and getattr(rol, 'permisos', None) else []
+    sucursal = current_user.sucursal
+    return {
+        "id": str(current_user.id),
+        "username": current_user.nombre_usuario,
+        "nombre_completo": current_user.nombre_completo or current_user.nombre_usuario,
+        "email": current_user.correo,
+        "rol": rol.nombre if rol else None,
+        "permisos": [p.codigo for p in permisos],
+        "debe_cambiar_password": current_user.debe_cambiar_password,
+        "sucursal_id": str(current_user.sucursal_id) if current_user.sucursal_id else None,
+        "sucursal_nombre": sucursal.nombre if sucursal else None,
+    }
+
 @router.post("/usuarios", response_model=schemas.UsuarioCreateResponse, status_code=status.HTTP_201_CREATED)
 def crear_usuario(usuario: schemas.UsuarioCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "editar", "No autorizado: crear usuarios")
@@ -368,6 +385,8 @@ def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, db: Session = Depends(g
         raise HTTPException(status_code=404, detail="Rol no encontrado")
     if db_rol.nombre == "admin" and rol.nombre and rol.nombre != "admin":
         raise HTTPException(status_code=400, detail="No se puede cambiar el nombre del rol admin")
+    if db_rol.nombre == "admin" and rol.permisos is not None:
+        raise HTTPException(status_code=400, detail="No se pueden modificar los permisos del rol admin")
     if rol.nombre:
         db_rol.nombre = rol.nombre
     if rol.descripcion is not None:

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Numeric, ForeignKey, Integer, Sequence, Boolean, Text
+from sqlalchemy import Column, String, DateTime, Numeric, ForeignKey, Integer, Sequence, Boolean, Text, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
@@ -50,6 +50,11 @@ class MovimientoCaja(Base):
 
 class Venta(Base):
     __tablename__ = "ventas"
+    __table_args__ = (
+        Index('ix_ventas_sucursal_creado_en', 'sucursal_id', 'creado_en'),
+        Index('ix_ventas_almacen_creado_en', 'almacen_id', 'creado_en'),
+        Index('ix_ventas_cliente_id', 'cliente_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     numero_nota = Column(Integer, Sequence('venta_numero_seq'), unique=True, nullable=False)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
@@ -67,11 +72,20 @@ class Venta(Base):
     anulada_motivo = Column(String(500), nullable=True)
     creado_en = Column(DateTime, server_default=func.now())
 
+    cliente = relationship("Cliente", foreign_keys=[cliente_id])
+    usuario = relationship("Usuario", foreign_keys=[usuario_id])
+    anulador = relationship("Usuario", foreign_keys=[anulada_por])
+    almacen = relationship("Almacen", foreign_keys=[almacen_id])
+    sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
     detalles = relationship("DetalleVenta", back_populates="venta")
     sesion_caja = relationship("SesionCaja", back_populates="ventas")
 
 class DetalleVenta(Base):
     __tablename__ = "detalle_ventas"
+    __table_args__ = (
+        Index('ix_detalle_ventas_venta_id', 'venta_id'),
+        Index('ix_detalle_ventas_producto_id', 'producto_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)

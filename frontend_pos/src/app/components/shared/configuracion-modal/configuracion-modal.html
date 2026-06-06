@@ -1,0 +1,130 @@
+<div class="modal-overlay" *ngIf="showModal()" (click)="cerrar()">
+  <div class="config-modal" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">
+        <mat-icon>settings</mat-icon>
+        Centro de Configuración
+      </div>
+      <button class="modal-close" (click)="cerrar()"><mat-icon>close</mat-icon></button>
+    </div>
+
+    <mat-tab-group class="config-tabs" animationDuration="150ms" [selectedIndex]="selectedTab()">
+      <!-- Pestaña 1: Punto de Venta -->
+      <mat-tab>
+        <ng-template mat-tab-label>
+          <mat-icon>point_of_sale</mat-icon>
+          <span>Punto de Venta</span>
+        </ng-template>
+        <div class="tab-content">
+          <div class="config-section">
+            <h3 class="section-title">Preferencias Locales</h3>
+            <p class="section-desc">Estas opciones se guardan en tu navegador y no se comparten entre dispositivos.</p>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Formato de Impresión por Defecto</span>
+                <span class="label-hint">Define qué plantilla usar al imprimir desde el POS</span>
+              </div>
+              <div class="config-control">
+                <select class="form-select" [ngModel]="posConfig().formatoImpresion" (ngModelChange)="posConfig.update(c => ({...c, formatoImpresion: $event}))">
+                  <option value="ticket">Ticket Térmico (80mm)</option>
+                  <option value="nota">Nota Formal (Carta A4)</option>
+                  <option value="preguntar">Preguntar siempre</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Impresión al Cobrar</span>
+                <span class="label-hint">Qué hacer después de confirmar una venta</span>
+              </div>
+              <div class="config-control">
+                <select class="form-select" [ngModel]="posConfig().impresionAlCobrar" (ngModelChange)="posConfig.update(c => ({...c, impresionAlCobrar: $event}))">
+                  <option value="auto_ticket">Imprimir Ticket 80mm automáticamente</option>
+                  <option value="auto_nota">Imprimir Nota Carta automáticamente</option>
+                  <option value="preguntar">Preguntar qué formato imprimir</option>
+                  <option value="nada">No imprimir nada</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Limpiar carrito automáticamente</span>
+                <span class="label-hint">Después de confirmar la venta, vaciar el carrito</span>
+              </div>
+              <div class="config-control">
+                <mat-slide-toggle
+                  [checked]="posConfig().limpiarCarritoAutomaticamente"
+                  (change)="posConfig.update(c => ({...c, limpiarCarritoAutomaticamente: $event.checked}))"
+                  color="warn">
+                </mat-slide-toggle>
+              </div>
+            </div>
+          </div>
+
+          <div class="config-actions">
+            <button class="btn-primary" (click)="guardarConfigPOS()">
+              <mat-icon>save</mat-icon> Guardar Cambios
+            </button>
+          </div>
+        </div>
+      </mat-tab>
+
+      <!-- Pestaña 2: Base de Datos -->
+      <mat-tab>
+        <ng-template mat-tab-label>
+          <mat-icon>storage</mat-icon>
+          <span>Base de Datos</span>
+        </ng-template>
+        <div class="tab-content">
+          <div class="config-section">
+            <h3 class="section-title">Gestión de Respaldos</h3>
+            <p class="section-desc">Descarga un respaldo completo de la base de datos o restaura desde un archivo previamente guardado.</p>
+
+            <div class="backup-card">
+              <div class="backup-icon">
+                <mat-icon>download</mat-icon>
+              </div>
+              <div class="backup-info">
+                <h4>Generar Respaldo</h4>
+                <p>Crea un archivo .dump con la estructura y datos actuales de la base de datos.</p>
+                <input type="password" class="admin-password-input" [(ngModel)]="backupPassword" placeholder="Contraseña de administrador">
+                <button class="btn-primary" (click)="descargarBackup()" [disabled]="loadingBackup()">
+                  <mat-icon *ngIf="!loadingBackup()">cloud_download</mat-icon>
+                  <mat-icon *ngIf="loadingBackup()">hourglass_empty</mat-icon>
+                  {{ loadingBackup() ? 'Generando...' : 'Descargar Respaldo (.dump)' }}
+                </button>
+              </div>
+            </div>
+
+            <div class="backup-card restore">
+              <div class="backup-icon restore-icon">
+                <mat-icon>upload</mat-icon>
+              </div>
+              <div class="backup-info">
+                <h4>Restaurar desde Respaldo</h4>
+                <p>Carga un archivo .dump previamente descargado para restaurar la base de datos.</p>
+                <input type="password" class="admin-password-input" [(ngModel)]="restorePassword" placeholder="Contraseña de administrador">
+                <div class="restore-input-row">
+                  <input type="file" accept=".dump,.backup" (change)="onRestoreFileSelected($event)" #fileRestoreInput style="display:none">
+                  <button class="btn-secondary" (click)="fileRestoreInput.click()" [disabled]="loadingRestore()">
+                    <mat-icon>folder_open</mat-icon> Seleccionar archivo
+                  </button>
+                  <span class="file-name" *ngIf="restoreFile">{{ restoreFile.name }}</span>
+                </div>
+                <button class="btn-danger" (click)="restaurarBackup()" [disabled]="!restoreFile || loadingRestore()">
+                  <mat-icon *ngIf="!loadingRestore()">restore</mat-icon>
+                  <mat-icon *ngIf="loadingRestore()">hourglass_empty</mat-icon>
+                  {{ loadingRestore() ? 'Restaurando...' : 'Restaurar Respaldo' }}
+                </button>
+                <p class="warning-text">⚠️ La restauración sobrescribirá los datos actuales. Usa con precaución.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </mat-tab>
+    </mat-tab-group>
+  </div>
+</div>

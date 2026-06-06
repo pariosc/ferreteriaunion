@@ -112,6 +112,19 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
             detail="No se encontró un almacén activo para la sucursal"
         )
 
+    almacen = db.query(Almacen).filter(
+        Almacen.id == almacen_id,
+        Almacen.sucursal_id == venta.sucursal_id,
+        Almacen.esta_activo == True,
+    ).first()
+    if not almacen:
+        raise HTTPException(
+            status_code=400,
+            detail="El almacén seleccionado no pertenece a la sucursal de la venta o está inactivo"
+        )
+
+    db.execute(text("CREATE SEQUENCE IF NOT EXISTS venta_numero_seq START 1"))
+    db.execute(text("SELECT setval('venta_numero_seq', GREATEST(COALESCE((SELECT MAX(numero_nota) FROM ventas), 0) + 1, 1), false)"))
     result = db.execute(text("SELECT nextval('venta_numero_seq')"))
     numero = result.scalar()
 

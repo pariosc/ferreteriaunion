@@ -210,9 +210,14 @@ docker info
 
 Todos los `.bat` deben ejecutarse como **Administrador**.
 
+Los scripts de backup generan logs en la misma carpeta:
+
+- `backup-log.txt`
+- `backup-to-windows-log.txt`
+
 ## Notas
 
-- Editar los `.bat` para reemplazar `Ubuntu` y `TU_USUARIO`
+- Editar los `.bat` si la distro o usuario WSL son distintos a los valores por defecto
 - La app queda en `http://localhost`
 - Los backups con copia en Windows quedan en `C:\RespaldosPOS`
 - Usar `.env.cliente-ejemplo` como base para produccion
@@ -230,15 +235,18 @@ Archivos a editar:
 - `run-backup.bat`
 - `run-backup-to-windows.bat`
 
-Reemplazar:
+Al inicio de cada archivo ajustar, si hace falta:
 
-- `Ubuntu` por el nombre real de la distro WSL (ver `wsl -l -v`)
-- `TU_USUARIO` por el usuario Linux creado al abrir Ubuntu
+- `WSL_DISTRO=Ubuntu` por el nombre real de la distro WSL (ver `wsl -l -v`)
+- `WSL_USER=saavedra` por el usuario Linux creado al abrir Ubuntu
+- `POS_DIR=/opt/saavedra-pos` solo si se instala en otra ruta
 
 Ejemplo:
 
 ```bat
-wsl -d Ubuntu -u oscar -- bash -lc "cd /opt/saavedra-pos && bash /opt/saavedra-pos/start.sh"
+set "WSL_DISTRO=Ubuntu"
+set "WSL_USER=saavedra"
+set "POS_DIR=/opt/saavedra-pos"
 ```
 
 `start-pos.bat` ya está preparado para:

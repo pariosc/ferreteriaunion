@@ -1,14 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 
-cd /opt/saavedra-pos
-bash /opt/saavedra-pos/ensure-docker.sh
+BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$BASE_DIR"
+bash "$BASE_DIR/ensure-docker.sh"
 
 set -a
-. /opt/saavedra-pos/.env
+. "$BASE_DIR/.env"
 set +a
 
-BACKUP_DIR="/opt/saavedra-pos/backups"
+echo "[backup] Verificando contenedores..."
+docker compose -f docker-compose.prod.yml ps
+
+BACKUP_DIR="$BASE_DIR/backups"
 WINDOWS_BACKUP_DIR="/mnt/c/RespaldosPOS"
 
 mkdir -p "$BACKUP_DIR"
@@ -23,3 +27,6 @@ gzip -f "$BACKUP_FILE"
 cp "$ARCHIVE_FILE" "$WINDOWS_BACKUP_DIR/"
 find "$BACKUP_DIR" -type f -name "saavedra_colors_*.dump.gz" -mtime +7 -delete
 find "$WINDOWS_BACKUP_DIR" -type f -name "saavedra_colors_*.dump.gz" -mtime +14 -delete
+
+echo "[backup] Backup generado: $ARCHIVE_FILE"
+echo "[backup] Copia guardada en Windows: $WINDOWS_BACKUP_DIR"

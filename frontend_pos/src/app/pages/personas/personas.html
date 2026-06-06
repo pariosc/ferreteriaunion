@@ -1,0 +1,320 @@
+<div class="inv-page">
+  <div class="page-header">
+    <div class="header-left">
+      <div class="header-icon">
+        <mat-icon>people</mat-icon>
+      </div>
+      <div>
+        <h1 class="page-title">Personas</h1>
+        <p class="page-sub">Gestión de usuarios, clientes, proveedores y roles del sistema.</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="btn-secondary" *ngIf="canVerRoles()" (click)="selectedTab = 3; onTabChange(3)">
+        <mat-icon>admin_panel_settings</mat-icon>
+        <span class="btn-label">Roles</span>
+      </button>
+      <button class="btn-primary"
+              *ngIf="(selectedTab === 0 && canVerUsuarios()) || (selectedTab === 1 && canVerClientes()) || (selectedTab === 2 && canVerProveedores()) || (selectedTab === 3 && canVerRoles())"
+              (click)="selectedTab === 0 ? openUsuarioDialog() : selectedTab === 1 ? openClienteDialog() : selectedTab === 2 ? openProveedorDialog() : openRolDialog()">
+        <mat-icon>person_add</mat-icon>
+        {{ selectedTab === 0 ? 'Nuevo Usuario' : selectedTab === 1 ? 'Nuevo Cliente' : selectedTab === 2 ? 'Nuevo Proveedor' : 'Nuevo Rol' }}
+      </button>
+    </div>
+  </div>
+
+  <div class="main-card">
+    <div class="tabs-bar">
+      <button class="tab-btn" *ngIf="canVerUsuarios()" [class.active]="selectedTab === 0" (click)="selectedTab = 0; onTabChange(0)">
+        <mat-icon>person</mat-icon>
+        Usuarios
+        <span class="tab-badge">{{ usuariosDataSource.data.length }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerClientes()" [class.active]="selectedTab === 1" (click)="selectedTab = 1; onTabChange(1)">
+        <mat-icon>people</mat-icon>
+        Clientes
+        <span class="tab-badge">{{ clientesDataSource.data.length }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerProveedores()" [class.active]="selectedTab === 2" (click)="selectedTab = 2; onTabChange(2)">
+        <mat-icon>local_shipping</mat-icon>
+        Proveedores
+        <span class="tab-badge">{{ proveedoresDataSource.data.length }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerRoles()" [class.active]="selectedTab === 3" (click)="selectedTab = 3; onTabChange(3)">
+        <mat-icon>admin_panel_settings</mat-icon>
+        Roles
+        <span class="tab-badge">{{ roles.length }}</span>
+      </button>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <div class="search-box" [class.focused]="searchFocused">
+          <mat-icon>search</mat-icon>
+          <input type="text" class="search-input"
+                 [placeholder]="selectedTab === 0 ? 'Buscar usuarios...' : selectedTab === 1 ? 'Buscar clientes...' : selectedTab === 2 ? 'Buscar proveedores...' : 'Buscar roles...'"
+                 (focus)="searchFocused = true" (blur)="searchFocused = false"
+                 (keyup)="selectedTab === 0 ? applyUserFilter($event) : selectedTab === 1 ? applyClienteFilter($event) : selectedTab === 2 ? applyProveedorFilter($event) : null">
+        </div>
+
+        <select class="form-input filter-select" *ngIf="selectedTab === 0 && canVerUsuarios()" [(ngModel)]="filterEstado" (change)="applyUserFilters()">
+          <option value="todos">Todos</option>
+          <option value="activos">Activos</option>
+          <option value="inactivos">Inactivos</option>
+        </select>
+
+        <select class="form-input filter-select" *ngIf="selectedTab === 0 && canVerUsuarios()" [(ngModel)]="filterRol" (change)="applyUserFilters()">
+          <option value="todos">Todos roles</option>
+          <option *ngFor="let r of rolesList" [value]="r">{{ r }}</option>
+        </select>
+      </div>
+      <div class="toolbar-right">
+        <span class="result-count">{{ selectedTab === 0 ? usuariosDataSource.data.length : selectedTab === 1 ? clientesDataSource.data.length : selectedTab === 2 ? proveedoresDataSource.data.length : roles.length }}</span>
+      </div>
+    </div>
+
+    <!-- Usuarios Tab -->
+    <div class="table-wrap" *ngIf="selectedTab === 0 && canVerUsuarios()">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Usuario</th>
+            <th>Rol</th>
+            <th>Sucursal</th>
+            <th>Teléfono</th>
+            <th>Estado</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (u of usuariosDataSource.data; track u.id) {
+            <tr>
+              <td>
+                <div class="user-cell">
+                  <div class="user-avatar">{{ u.nombre_usuario.charAt(0).toUpperCase() }}</div>
+                  <div class="user-info">
+                    <span class="user-name">{{ u.nombre_usuario }}</span>
+                    <span class="user-email">{{ u.correo }}</span>
+                  </div>
+                </div>
+              </td>
+              <td>
+                <span class="status-badge" [class.rol-admin]="u.rol?.nombre === 'admin'" [class.rol-vendedor]="u.rol?.nombre === 'vendedor'">
+                  {{ u.rol?.nombre || 'Sin rol' }}
+                </span>
+              </td>
+              <td>{{ u.sucursal?.nombre || u.sucursal_id || '-' }}</td>
+              <td>{{ u.telefono || '-' }}</td>
+              <td>
+                <span class="status-badge" [class.active]="u.esta_activo" [class.inactive]="!u.esta_activo">
+                  {{ u.esta_activo ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" matTooltip="Editar" 
+                    (click)="openUsuarioDialog(u)">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-reset" matTooltip="Resetear contraseña"
+                    (click)="resetPassword(u)"
+                    [disabled]="!isAdminUser() || !canVerUsuarios()">
+                    <mat-icon>key</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete" 
+                    matTooltip="{{ u.esta_activo ? 'Desactivar' : 'Activar' }}" 
+                    (click)="toggleActivo(u)"
+                    [disabled]="!canVerUsuarios()">
+                    <mat-icon>{{ u.esta_activo ? 'block' : 'check' }}</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+              <td [attr.colspan]="6">
+                <div class="empty-state">
+                  <div class="empty-icon">
+                    <mat-icon>person_off</mat-icon>
+                  </div>
+                  <p class="empty-title">No hay usuarios</p>
+                  <p class="empty-sub">Crea un nuevo usuario para comenzar</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Clientes Tab -->
+    <div class="table-wrap" *ngIf="selectedTab === 1 && canVerClientes()">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Cliente</th>
+            <th>NIT</th>
+            <th>Teléfono</th>
+            <th>Estado</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (c of clientesDataSource.data; track c.id) {
+            <tr>
+              <td class="cell-name">{{ c.nombre_completo }}</td>
+              <td class="mono">{{ c.nit || '-' }}</td>
+              <td>{{ c.telefono || '-' }}</td>
+              <td>
+                <span class="status-badge" [class.active]="c.esta_activo" [class.inactive]="!c.esta_activo">
+                  {{ c.esta_activo ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" matTooltip="Editar" (click)="openClienteDialog(c)">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete" matTooltip="{{ c.esta_activo ? 'Desactivar' : 'Activar' }}" (click)="deleteCliente(c)">
+                    <mat-icon>{{ c.esta_activo ? 'block' : 'check' }}</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+                <td [attr.colspan]="5">
+                <div class="empty-state">
+                  <div class="empty-icon">
+                    <mat-icon>people_outline</mat-icon>
+                  </div>
+                  <p class="empty-title">No hay clientes</p>
+                  <p class="empty-sub">Registra un nuevo cliente para comenzar</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Proveedores Tab -->
+    <div class="table-wrap" *ngIf="selectedTab === 2 && canVerProveedores()">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Proveedor</th>
+            <th>NIT</th>
+            <th>Teléfono</th>
+            <th>Estado</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (p of proveedoresDataSource.data; track p.id) {
+            <tr>
+              <td class="cell-name">{{ p.nombre }}</td>
+              <td class="mono">{{ p.nit || '-' }}</td>
+              <td>{{ p.telefono || '-' }}</td>
+              <td>
+                <span class="status-badge" [class.active]="p.esta_activo" [class.inactive]="!p.esta_activo">
+                  {{ p.esta_activo ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" matTooltip="Editar" (click)="openProveedorDialog(p)">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete" matTooltip="{{ p.esta_activo ? 'Desactivar' : 'Activar' }}" (click)="deleteProveedor(p)" [disabled]="!canVerProveedores()">
+                    <mat-icon>{{ p.esta_activo ? 'block' : 'check' }}</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+                <td [attr.colspan]="5">
+                <div class="empty-state">
+                  <div class="empty-icon">
+                    <mat-icon>local_shipping</mat-icon>
+                  </div>
+                  <p class="empty-title">No hay proveedores</p>
+                  <p class="empty-sub">Registra un proveedor para comenzar</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Roles Tab -->
+    <div class="table-wrap" *ngIf="selectedTab === 3 && canVerRoles()">
+      <div class="toolbar">
+        <button class="btn-primary" *ngIf="canCrearRoles()" (click)="openRolDialog()">
+         <mat-icon>add</mat-icon>
+         Nuevo Rol
+       </button>
+      </div>
+
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Rol</th>
+            <th>Descripción</th>
+            <th>Permisos</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (rol of roles; track rol.id) {
+            <tr>
+              <td>
+                <div class="user-cell">
+                  <div class="user-avatar">{{ rol.nombre.charAt(0).toUpperCase() }}</div>
+                  <div class="user-info">
+                    <span class="user-name">{{ rol.nombre | titlecase }}</span>
+                  </div>
+                </div>
+              </td>
+              <td>{{ rol.descripcion || '-' }}</td>
+              <td>
+                <div class="permisos-chips">
+                  @for (p of rol.permisos; track p.codigo) {
+                    <span class="permiso-chip">{{ p.nombre }}</span>
+                  } @empty {
+                    <span class="no-permisos">Sin permisos asignados</span>
+                  }
+                </div>
+              </td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" *ngIf="canEditarRol(rol)" matTooltip="Editar" (click)="openRolDialog(rol)">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete" *ngIf="canEliminar()" matTooltip="Eliminar" (click)="deleteRol(rol)"
+                    [disabled]="rol.nombre === 'admin'">
+                    <mat-icon>delete</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+              <td [attr.colspan]="4">
+                <div class="empty-state">
+                  <div class="empty-icon">
+                    <mat-icon>admin_panel_settings</mat-icon>
+                  </div>
+                  <p class="empty-title">No hay roles</p>
+                  <p class="empty-sub">Crear un nuevo rol para comenzar</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,1131 @@
+<!-- INVENTARIO — Productos / Stock / Alertas / Movimientos -->
+<div class="inv-page">
+
+  <!-- PAGE HEADER -->
+  <div class="page-header">
+    <div class="header-left">
+      <div class="header-icon"><mat-icon>inventory_2</mat-icon></div>
+      <div>
+        <h1 class="page-title">Inventario</h1>
+        <p class="page-sub">Gestión de productos, stock y movimientos</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <select class="select-sm" (change)="onTipoImportChange($event)">
+        <option value="productos">Productos</option>
+      </select>
+      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="descargarPlantilla()" matTooltip="Descargar plantilla Excel">
+        <mat-icon>download</mat-icon>
+        <span class="btn-label">Plantilla</span>
+      </button>
+      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="exportarProductosExcel()" matTooltip="Exportar productos a Excel">
+        <mat-icon>table_chart</mat-icon>
+        <span class="btn-label">Exportar</span>
+      </button>
+      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="importarClicked()" matTooltip="Importar desde Excel">
+        <mat-icon>upload</mat-icon>
+        <span class="btn-label">Importar</span>
+      </button>
+      <input #fileInput type="file" accept=".xlsx,.xls,.csv" (change)="onFileSelected($event)" style="display:none">
+      <button class="btn-primary" *ngIf="canVerProductos()" (click)="abrirNuevo()">
+        <mat-icon>add</mat-icon> Nuevo Producto
+      </button>
+      <button class="btn-success" (click)="abrirNuevaEntrada()" *ngIf="canVerMovimientos() && canStockAjustar()">
+        <mat-icon>add_shopping_cart</mat-icon> Entrada
+      </button>
+      <button class="btn-danger" (click)="abrirNuevaSalida()" *ngIf="canVerMovimientos() && canStockAjustar()">
+        <mat-icon>remove_shopping_cart</mat-icon> Salida
+      </button>
+      <button class="btn-info" (click)="abrirNuevaTransferencia()" *ngIf="canVerMovimientos() && canStockAjustar()">
+        <mat-icon>swap_horiz</mat-icon> Transferir
+      </button>
+    </div>
+  </div>
+
+  <!-- KPI CARDS -->
+  <div class="kpi-row">
+    <div class="kpi-card">
+      <div class="kpi-icon icon-blue"><mat-icon>inventory_2</mat-icon></div>
+      <div class="kpi-body">
+        <div class="kpi-label">Total productos</div>
+        <div class="kpi-value">{{ kpiTotal() }}</div>
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-icon icon-green"><mat-icon>savings</mat-icon></div>
+      <div class="kpi-body">
+        <div class="kpi-label">Valor inventario</div>
+        <div class="kpi-value mono">Bs {{ kpiValorCosto() | number:'1.0-0' }}</div>
+        <div class="kpi-sub">al costo</div>
+      </div>
+    </div>
+    <div class="kpi-card" [class.kpi-warn]="kpiCritico() > 0">
+      <div class="kpi-icon icon-amber"><mat-icon>warning_amber</mat-icon></div>
+      <div class="kpi-body">
+        <div class="kpi-label">Stock crítico</div>
+        <div class="kpi-value" [class.text-warn]="kpiCritico() > 0">{{ kpiCritico() }}</div>
+        <div class="kpi-sub">bajo mínimo</div>
+      </div>
+    </div>
+    <div class="kpi-card" [class.kpi-danger]="kpiAgotado() > 0">
+      <div class="kpi-icon icon-red"><mat-icon>remove_shopping_cart</mat-icon></div>
+      <div class="kpi-body">
+        <div class="kpi-label">Agotados</div>
+        <div class="kpi-value" [class.text-danger]="kpiAgotado() > 0">{{ kpiAgotado() }}</div>
+        <div class="kpi-sub">sin stock</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN CARD -->
+  <div class="main-card">
+
+    <!-- TABS -->
+    <div class="tabs-bar">
+      <button class="tab-btn" *ngIf="canVerProductos()" [class.active]="tabActivo()==='productos'" (click)="setTab('productos')">
+        <mat-icon>palette</mat-icon> Productos
+        <span class="tab-badge">{{ kpiTotal() }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerStock()" [class.active]="tabActivo()==='stock'" (click)="setTab('stock')">
+        <mat-icon>warehouse</mat-icon> Stock
+        <span class="tab-badge">{{ stock().length }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerAlertas()" [class.active]="tabActivo()==='alertas'" (click)="setTab('alertas')">
+        <mat-icon>notifications_active</mat-icon> Alertas
+        <span class="tab-badge" [class.badge-red]="kpiAlertas() > 0">{{ kpiAlertas() }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerMovimientos()" [class.active]="tabActivo()==='movimientos'" (click)="setTab('movimientos')">
+        <mat-icon>history</mat-icon> Movimientos
+        <span class="tab-badge">{{ movimientos().length }}</span>
+      </button>
+      <button class="tab-btn" *ngIf="canVerCategorias()" [class.active]="tabActivo()==='categorias'" (click)="setTab('categorias')">
+        <mat-icon>category</mat-icon> Categorías
+      </button>
+    </div>
+
+    <!-- TOOLBAR (tabs productos / stock) -->
+    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias'">
+      <div class="toolbar-left-inner">
+        <div class="search-box" [class.focused]="searchFocused">
+          <mat-icon>search</mat-icon>
+          <input
+            [placeholder]="tabActivo()==='productos' ? 'Buscar nombre, código, proveedor...' : 'Buscar producto...'"
+            [value]="busqueda()"
+            (input)="setBusqueda($any($event.target).value)"
+            (focus)="searchFocused=true"
+            (blur)="searchFocused=false">
+          <button *ngIf="busqueda()" class="search-clear" (click)="setBusqueda('')">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+        <div class="filter-chips" *ngIf="tabActivo()==='productos' && canVerProductos()">
+          <button class="filter-btn" [class.active]="filtroCategoria()==='todas'"
+            (click)="filtroCategoria.set('todas')">Todas</button>
+          <button class="filter-btn" *ngFor="let c of categorias()"
+            [class.active]="filtroCategoria()===c.id"
+            (click)="filtroCategoria.set(c.id)">{{ c.nombre }}</button>
+        </div>
+        <div class="filter-chips" *ngIf="tabActivo()==='stock' && canVerStock()">
+          <button class="filter-btn" [class.active]="filtroAlmacen()==='todos'"
+            (click)="filtroAlmacen.set('todos')">Todos</button>
+          <button class="filter-btn" *ngFor="let a of almacenes()"
+            [class.active]="filtroAlmacen()===a.id"
+            (click)="filtroAlmacen.set(a.id)">{{ a.nombre }}</button>
+        </div>
+      </div>
+      <div class="toolbar-right">
+        <span class="result-count" *ngIf="tabActivo()==='productos' && canVerProductos()">
+          {{ productosFiltrados().length }}
+        </span>
+
+        <div class="table-actions" *ngIf="tabActivo()==='stock' && canVerStock()">
+          <button mat-icon-button (click)="exportarStockPdf()" matTooltip="Exportar PDF">
+            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          </button>
+          <button mat-icon-button (click)="exportarStockExcel()" matTooltip="Exportar Excel">
+            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          </button>
+          <button mat-icon-button (click)="imprimirStockPdf()" matTooltip="Imprimir">
+            <mat-icon style="color: #2563eb;">print</mat-icon>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 1 — PRODUCTOS -->
+    <div *ngIf="tabActivo()==='productos' && canVerProductos()">
+      <div class="table-wrap">
+        <table class="data-table mobile-cards">
+          <thead>
+            <tr>
+              <th>Producto</th>
+              <th class="hide-md">Categoría</th>
+              <th class="hide-md">Proveedor</th>
+              <th>P. Compra</th>
+              <th>P. Venta</th>
+              <th>Margen</th>
+              <th>Stock</th>
+              <th>Estado</th>
+              <th class="col-actions">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let p of productosPaginados()" [class.row-inactive]="!p.esta_activo">
+              <td data-label="Producto">
+                <div class="cell-product">
+                  <ng-container *ngIf="p.imagen_url; else sinImgProd">
+                    <img [src]="p.imagen_url" class="product-thumb" alt="{{ p.nombre }}">
+                  </ng-container>
+                  <ng-template #sinImgProd>
+                    <div class="product-icon-cell">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M3 9h18M4 9V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3M5 9v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/>
+                        <rect x="7" y="9" width="10" height="7" rx="1"/>
+                        <path d="M12 12v3"/>
+                      </svg>
+                    </div>
+                  </ng-template>
+                  <div>
+                    <div class="cell-name">{{ p.nombre }}</div>
+                    <div class="cell-code">{{ p.codigo }}</div>
+                  </div>
+                </div>
+              </td>
+              <td class="hide-md" data-label="Categoría">
+                <span class="cat-chip">{{ getCategoriaNombre(p.categoria_id) }}</span>
+              </td>
+              <td class="hide-md text-muted text-sm" data-label="Proveedor">{{ getProveedorNombre(p.proveedor_id) }}</td>
+              <td class="mono text-sm" data-label="P. Compra">Bs {{ p.precio_compra }}</td>
+              <td class="mono text-red font-bold" data-label="P. Venta">Bs {{ p.precio_venta }}</td>
+              <td data-label="Margen">
+                <span class="margen-badge"
+                  [class.margen-ok]="margen(p) >= 25"
+                  [class.margen-mid]="margen(p) >= 10 && margen(p) < 25"
+                  [class.margen-low]="margen(p) < 10">
+                  +{{ margen(p) }}%
+                </span>
+              </td>
+              <td data-label="Stock">
+                <span class="stock-num"
+                  [class.text-danger]="estadoProducto(p)==='agotado'"
+                  [class.text-warn]="estadoProducto(p)==='bajo'">
+                  {{ stockTotal(p.id) }} {{ p.unidad }}
+                </span>
+              </td>
+              <td data-label="Estado">
+                <span class="status-badge"
+                  [class.badge-ok]="estadoProducto(p)==='ok'"
+                  [class.badge-warn]="estadoProducto(p)==='bajo'"
+                  [class.badge-danger]="estadoProducto(p)==='agotado'">
+                  {{ estadoProducto(p) === 'ok' ? 'OK' : estadoProducto(p) === 'bajo' ? 'Bajo' : 'Agotado' }}
+                </span>
+              </td>
+              <td class="col-actions" data-label="Acciones">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" matTooltip="Editar" (click)="abrirEditar(p)">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete" matTooltip="Eliminar" (click)="confirmarEliminar(p)">
+                    <mat-icon>delete_outline</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="empty-state" *ngIf="productosFiltrados().length === 0">
+          <div class="empty-icon"><mat-icon>inventory_2</mat-icon></div>
+          <p class="empty-title">No hay productos</p>
+          <p class="empty-sub">{{ busqueda() ? 'Sin resultados para "' + busqueda() + '"' : 'Agrega tu primer producto.' }}</p>
+          <button class="btn-primary" *ngIf="!busqueda()" (click)="abrirNuevo()">
+            <mat-icon>add</mat-icon> Nuevo producto
+          </button>
+        </div>
+      </div>
+      <div class="paginator" *ngIf="productosFiltrados().length > pageSize()">
+        <div class="pag-size">
+          Filas
+          <select [ngModel]="pageSize()" (ngModelChange)="pageSize.set($event); paginaProductos.set(1)">
+            <option [value]="5">5</option><option [value]="10">10</option><option [value]="25">25</option>
+          </select>
+        </div>
+        <span class="pag-info">
+          {{ (paginaProductos()-1)*pageSize()+1 }}–{{ min(paginaProductos()*pageSize(), productosFiltrados().length) }}
+          de {{ productosFiltrados().length }}
+        </span>
+        <div class="pag-nav">
+          <button class="pag-btn" [disabled]="paginaProductos()===1" (click)="cambiarPaginaP(1)"><mat-icon>first_page</mat-icon></button>
+          <button class="pag-btn" [disabled]="paginaProductos()===1" (click)="cambiarPaginaP(paginaProductos()-1)"><mat-icon>chevron_left</mat-icon></button>
+          <span class="pag-current">{{ paginaProductos() }} / {{ totalPaginasP() }}</span>
+          <button class="pag-btn" [disabled]="paginaProductos()>=totalPaginasP()" (click)="cambiarPaginaP(paginaProductos()+1)"><mat-icon>chevron_right</mat-icon></button>
+          <button class="pag-btn" [disabled]="paginaProductos()>=totalPaginasP()" (click)="cambiarPaginaP(totalPaginasP())"><mat-icon>last_page</mat-icon></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2 — STOCK -->
+    <div *ngIf="tabActivo()==='stock' && canVerStock()">
+      <div class="table-wrap">
+        <table class="data-table mobile-cards">
+          <thead>
+            <tr>
+              <th>Producto</th>
+              <th>Almacén</th>
+              <th>Cantidad</th>
+              <th>Mínimo</th>
+              <th>Nivel</th>
+              <th>P. Venta</th>
+              <th>Estado</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let s of stockPaginado()"
+              [class.row-critical]="s.cantidad===0"
+              [class.row-warn]="s.cantidad>0 && s.cantidad<=s.stock_minimo">
+              <td data-label="Producto">
+                <div class="cell-product">
+                  <ng-container *ngIf="s.imagen_url; else sinImgStock">
+                    <img [src]="s.imagen_url" class="product-thumb" alt="{{ s.producto }}">
+                  </ng-container>
+                  <ng-template #sinImgStock>
+                    <div class="product-icon-cell">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M3 9h18M4 9V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3M5 9v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/>
+                        <rect x="7" y="9" width="10" height="7" rx="1"/>
+                        <path d="M12 12v3"/>
+                      </svg>
+                    </div>
+                  </ng-template>
+                  <div>
+                    <div class="cell-name">{{ s.producto }}</div>
+                    <div class="cell-code">{{ s.codigo }}</div>
+                  </div>
+                </div>
+              </td>
+              <td data-label="Almacén">
+                <div class="cell-name text-sm">{{ s.almacen }}</div>
+                <div class="cell-code">{{ s.sucursal }}</div>
+              </td>
+              <td data-label="Cantidad">
+                <span class="qty-badge"
+                  [class.qty-ok]="estadoItem(s)==='ok'"
+                  [class.qty-warn]="estadoItem(s)==='bajo'"
+                  [class.qty-danger]="estadoItem(s)==='agotado'">
+                  {{ s.cantidad }} {{ s.unidad }}
+                </span>
+              </td>
+              <td class="text-muted text-sm mono" data-label="Mínimo">{{ s.stock_minimo }} {{ s.unidad }}</td>
+              <td data-label="Nivel">
+                <div class="stock-bar-wrap">
+                  <div class="stock-bar">
+                    <div class="stock-bar-fill"
+                      [style.width.%]="pct(s)"
+                      [class.fill-ok]="estadoItem(s)==='ok'"
+                      [class.fill-warn]="estadoItem(s)==='bajo'"
+                      [class.fill-danger]="estadoItem(s)==='agotado'">
+                    </div>
+                  </div>
+                  <span class="bar-pct text-sm">{{ pct(s) }}%</span>
+                </div>
+              </td>
+              <td class="mono text-red text-sm" data-label="P. Venta">Bs {{ s.precio_venta }}</td>
+              <td data-label="Estado">
+                <span class="status-badge"
+                  [class.badge-ok]="estadoItem(s)==='ok'"
+                  [class.badge-warn]="estadoItem(s)==='bajo'"
+                  [class.badge-danger]="estadoItem(s)==='agotado'">
+                  {{ estadoItem(s) === 'ok' ? 'OK' : estadoItem(s) === 'bajo' ? 'Bajo' : 'Agotado' }}
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="empty-state" *ngIf="stockFiltrado().length === 0">
+          <div class="empty-icon"><mat-icon>warehouse</mat-icon></div>
+          <p class="empty-title">Sin registros de stock</p>
+        </div>
+      </div>
+      <div class="paginator" *ngIf="stockFiltrado().length > pageSize()">
+        <span class="pag-info">{{ stockFiltrado().length }} registros</span>
+        <div class="pag-nav">
+          <button class="pag-btn" [disabled]="paginaStock()===1" (click)="cambiarPaginaS(paginaStock()-1)"><mat-icon>chevron_left</mat-icon></button>
+          <span class="pag-current">{{ paginaStock() }} / {{ totalPaginasS() }}</span>
+          <button class="pag-btn" [disabled]="paginaStock()>=totalPaginasS()" (click)="cambiarPaginaS(paginaStock()+1)"><mat-icon>chevron_right</mat-icon></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3 — ALERTAS -->
+    <div *ngIf="tabActivo()==='alertas' && canVerAlertas()">
+      <div class="empty-state success-empty" *ngIf="alertas().length === 0">
+        <div class="empty-icon icon-success"><mat-icon>check_circle</mat-icon></div>
+        <p class="empty-title">Todo en orden</p>
+        <p class="empty-sub">No hay productos con stock crítico.</p>
+      </div>
+      <div class="alertas-list" *ngIf="alertas().length > 0">
+        <div class="alerta-item"
+          *ngFor="let s of alertas()"
+          [class.alerta-agotado]="s.cantidad===0"
+          [class.alerta-bajo]="s.cantidad>0 && s.cantidad<=s.stock_minimo">
+          <div class="alerta-icon-wrap">
+            <mat-icon>{{ s.cantidad===0 ? 'remove_shopping_cart' : 'warning_amber' }}</mat-icon>
+          </div>
+          <ng-container *ngIf="s.imagen_url; else sinImgAlerta">
+            <img [src]="s.imagen_url" class="product-thumb" alt="{{ s.producto }}">
+          </ng-container>
+          <ng-template #sinImgAlerta>
+            <div class="product-icon-cell">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M3 9h18M4 9V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3M5 9v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/>
+                <rect x="7" y="9" width="10" height="7" rx="1"/>
+                <path d="M12 12v3"/>
+              </svg>
+            </div>
+          </ng-template>
+          <div class="alerta-info">
+            <div class="alerta-nombre">{{ s.producto }}</div>
+            <div class="alerta-detalle">
+              <span class="cell-code">{{ s.codigo }}</span>
+              <span class="sep">·</span>
+              <span>{{ s.almacen }}</span>
+            </div>
+          </div>
+          <div class="alerta-stock">
+            <div class="alerta-cant"
+              [class.text-danger]="s.cantidad===0"
+              [class.text-warn]="s.cantidad>0">
+              {{ s.cantidad }} {{ s.unidad }}
+            </div>
+            <div class="alerta-min">mín. {{ s.stock_minimo }}</div>
+          </div>
+          <span class="status-badge"
+            [class.badge-danger]="s.cantidad===0"
+            [class.badge-warn]="s.cantidad>0">
+            {{ s.cantidad === 0 ? 'Agotado' : 'Stock bajo' }}
+          </span>
+          <button class="btn-success btn-sm" (click)="abrirNuevaEntrada()" *ngIf="canStockAjustar()">
+            <mat-icon>add_shopping_cart</mat-icon> Comprar
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4 — MOVIMIENTOS -->
+    <div *ngIf="tabActivo()==='movimientos' && canVerMovimientos()">
+      <div class="toolbar toolbar-movimientos">
+        <div class="search-box" [class.focused]="searchFocusedMov">
+          <mat-icon>search</mat-icon>
+          <input placeholder="Buscar por nombre o código..."
+            [value]="busquedaMov()"
+            (input)="setBusquedaMov($any($event.target).value)"
+            (focus)="searchFocusedMov=true" (blur)="searchFocusedMov=false">
+          <button *ngIf="busquedaMov()" class="search-clear" (click)="setBusquedaMov('')">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+<div class="toolbar-right">
+          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="tipo-filter-select">
+            <mat-select [(value)]="filtroMovTipoValue" (selectionChange)="filtroMovTipo.set($any($event.value)); aplicarFiltroMovimientos()">
+              <mat-option value="">Todos</mat-option>
+              <mat-option value="entrada">Entradas</mat-option>
+              <mat-option value="salida">Salidas</mat-option>
+              <mat-option value="transferencia_out">Transferencias</mat-option>
+              <mat-option value="ajuste">Ajustes</mat-option>
+            </mat-select>
+          </mat-form-field>
+          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="tipo-filter-select">
+            <mat-select [(value)]="filtroMovAlmacenValue" (selectionChange)="filtroMovAlmacen.set($any($event.value)); aplicarFiltroMovimientos()">
+              <mat-option value="todos">Todos</mat-option>
+              <mat-option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</mat-option>
+            </mat-select>
+          </mat-form-field>
+          <div class="date-capsule">
+            <mat-icon class="date-capsule-icon">calendar_today</mat-icon>
+            <input type="date" [(ngModel)]="filtroFechaDesde" (change)="aplicarFechas()" class="date-capsule-input">
+            <span class="date-capsule-sep">|</span>
+            <input type="date" [(ngModel)]="filtroFechaHasta" (change)="aplicarFechas()" class="date-capsule-input">
+          </div>
+          <div class="btn-toggle-group">
+            <button class="toggle-btn" (click)="filtrosFechaRapidos(0)">Hoy</button>
+            <button class="toggle-btn" (click)="filtrosFechaRapidos(7)">7 días</button>
+            <button class="toggle-btn" (click)="filtrosFechaRapidos(30)">30 días</button>
+          </div>
+          <span class="result-count">{{ movimientosFiltrados().length }}</span>
+          <button mat-icon-button (click)="imprimirMovimientos()" matTooltip="Exportar PDF">
+            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          </button>
+          <button mat-icon-button (click)="exportarExcel()" matTooltip="Exportar Excel">
+            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          </button>
+          <button mat-icon-button (click)="imprimirPdfMovimientos()" matTooltip="Imprimir">
+            <mat-icon style="color: #2563eb;">print</mat-icon>
+          </button>
+</div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table mobile-cards">
+          <thead>
+            <tr>
+              <th class="sortable" (click)="ordenarPorColumna('fecha')">
+                Fecha <span class="sort-icon" *ngIf="ordenarPor()=== 'fecha'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
+              </th>
+              <th class="sortable" (click)="ordenarPorColumna('tipo')">
+                Tipo <span class="sort-icon" *ngIf="ordenarPor()=== 'tipo'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
+              </th>
+              <th>Producto</th>
+              <th>Almacén</th>
+              <th class="sortable" (click)="ordenarPorColumna('cantidad')">
+                Cantidad <span class="sort-icon" *ngIf="ordenarPor()=== 'cantidad'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
+              </th>
+              <th>Stock antes</th>
+              <th>Stock después</th>
+              <th class="hide-md">Nota</th>
+              <th class="col-actions">Oper.</th>
+              <th class="col-actions">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let m of movimientosPaginados()" [class.row-anulado]="m.anulado">
+              <td class="text-sm text-muted mono" data-label="Fecha">
+                {{ m.creado_en | date:'dd/MM/yy HH:mm' }}
+              </td>
+              <td data-label="Tipo">
+                <span class="status-badge" [ngClass]="getTipoClase(m.tipo, m.numero_operacion)">
+                  <mat-icon style="font-size:12px;width:12px;height:12px;margin-right:2px">{{ getTipoIcono(m.tipo, m.numero_operacion) }}</mat-icon>
+                  {{ getTipoLabel(m.tipo) }}
+                </span>
+                <span *ngIf="m.anulado" class="badge-anulado">ANULADO</span>
+              </td>
+              <td data-label="Producto">
+                <div class="cell-name">{{ getProductoNombre(m.producto_id) }}</div>
+                <div class="cell-code">{{ getProductoCodigo(m.producto_id) }}</div>
+              </td>
+              <td class="text-sm" data-label="Almacén">{{ getAlmacenNombre(m.almacen_id) }}</td>
+              <td data-label="Cantidad">
+                <span class="mono font-bold"
+                  [class.text-red]="m.cantidad < 0"
+                  [class.text-success]="m.cantidad > 0">
+                  {{ m.cantidad > 0 ? '+' : '' }}{{ m.cantidad }}
+                </span>
+              </td>
+              <td class="mono text-sm text-muted" data-label="Stock antes">{{ m.stock_antes ?? '—' }}</td>
+              <td class="mono text-sm" data-label="Stock después">{{ m.stock_despues ?? '—' }}</td>
+              <td class="hide-md text-sm text-muted" data-label="Nota">{{ m.nota || '—' }}</td>
+              <td class="col-actions" data-label="Oper.">
+                <span *ngIf="m.numero_operacion" class="operacion-id" matTooltip="Operación: {{ m.numero_operacion }}"
+                  (click)="abrirAnularGrupo(m.operacion_id!)">
+                  {{ m.numero_operacion }}
+                </span>
+                <span *ngIf="!m.numero_operacion" class="text-muted">—</span>
+              </td>
+              <td class="col-actions" data-label="Acciones">
+                <div class="row-actions" *ngIf="!m.anulado && !isVentaMovimiento(m)">
+                  <button class="action-btn btn-danger" matTooltip="Anular movimiento" (click)="abrirAnularMovimiento(m)" [disabled]="!canStockAjustar()">
+                    <mat-icon>cancel</mat-icon>
+                  </button>
+                </div>
+                <span *ngIf="!m.anulado && isVentaMovimiento(m)" class="venta-tag" matTooltip="Movimiento generado por venta POS">
+                  <mat-icon>shopping_cart</mat-icon>
+                </span>
+                <span *ngIf="m.anulado" class="text-muted text-sm" matTooltip="{{ m.anulado_motivo }}">
+                  {{ m.anulado_en | date:'dd/MM/yy' }}
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="empty-state" *ngIf="movimientosFiltrados().length === 0">
+          <div class="empty-icon"><mat-icon>history</mat-icon></div>
+          <p class="empty-title">Sin movimientos</p>
+          <p class="empty-sub">No hay movimientos registrados para este filtro.</p>
+        </div>
+      </div>
+      <div class="paginator" *ngIf="movimientosFiltrados().length > pageSize()">
+        <span class="pag-info">{{ movimientosFiltrados().length }} registros</span>
+        <div class="pag-nav">
+          <button class="pag-btn" [disabled]="paginaMovimientos()===1" (click)="cambiarPaginaM(paginaMovimientos()-1)"><mat-icon>chevron_left</mat-icon></button>
+          <span class="pag-current">{{ paginaMovimientos() }} / {{ totalPaginasM() }}</span>
+          <button class="pag-btn" [disabled]="paginaMovimientos()>=totalPaginasM()" (click)="cambiarPaginaM(paginaMovimientos()+1)"><mat-icon>chevron_right</mat-icon></button>
+        </div>
+      </div>
+
+  </div>
+</div>
+
+
+<!-- MODAL: Nuevo / Editar Producto -->
+<div class="modal-overlay" *ngIf="showModal()" (click)="!subiendoImagen() && showModal.set(false)">
+  <div class="modal-box" [class.modal-box--loading]="subiendoImagen()" (click)="$event.stopPropagation()">
+    <div class="modal-loading-overlay" *ngIf="subiendoImagen()">
+      <div class="modal-spinner"></div>
+      <strong>Subiendo imagen...</strong>
+      <span>Espera un momento, no cierres esta ventana.</span>
+    </div>
+    <div class="modal-header">
+      <div class="modal-title">
+        <mat-icon>{{ modoEdicion() ? 'edit' : 'add_box' }}</mat-icon>
+        {{ modoEdicion() ? 'Editar producto' : 'Nuevo producto' }}
+      </div>
+      <button class="modal-close" [disabled]="subiendoImagen()" (click)="showModal.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Código *</label>
+          <input class="form-input" [(ngModel)]="productoForm.codigo" placeholder="Ej: FER-300">
+        </div>
+        <div class="form-group">
+          <label>Unidad</label>
+          <select class="form-input" [(ngModel)]="productoForm.unidad">
+            <option value="u">Unidades/envases (u)</option>
+            <option value="L">Litros (L)</option>
+            <option value="kg">Kilogramos (kg)</option>
+            <option value="ml">Mililitros (ml)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group full">
+        <label>Nombre *</label>
+        <input class="form-input" [(ngModel)]="productoForm.nombre" placeholder="Ej: Rojo Ferrari #300">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Categoría
+            <button class="link-btn" (click)="abrirNuevaCategoria()">+ Nueva</button>
+          </label>
+          <select class="form-input" [ngModel]="productoForm.categoria_id" (ngModelChange)="onProductoCategoriaChange($event)">
+            <option value="">Sin categoría</option>
+            <option *ngFor="let c of categorias()" [value]="c.id">{{ c.nombre }}</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Proveedor
+            <button class="link-btn" (click)="abrirNuevoProveedor()">+ Nuevo</button>
+          </label>
+          <select class="form-input" [(ngModel)]="productoForm.proveedor_id">
+            <option value="">Sin proveedor</option>
+            <option *ngFor="let p of proveedores()" [value]="p.id">{{ p.nombre }}</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Precio compra (Bs)</label>
+          <input class="form-input mono" type="number" [(ngModel)]="productoForm.precio_compra" min="0" step="0.5" placeholder="0">
+        </div>
+        <div class="form-group">
+          <label>Precio venta (Bs)</label>
+          <input class="form-input mono" type="number" [(ngModel)]="productoForm.precio_venta" min="0" step="0.5" placeholder="0">
+        </div>
+      </div>
+      <div class="margen-preview"
+        *ngIf="productoForm.precio_compra && productoForm.precio_venta && productoForm.precio_venta > productoForm.precio_compra">
+        <mat-icon>trending_up</mat-icon>
+        Margen:
+        <strong>+{{ ((productoForm.precio_venta! - productoForm.precio_compra!) / productoForm.precio_compra! * 100).toFixed(1) }}%</strong>
+      </div>
+      <div class="margen-preview warn-preview"
+        *ngIf="productoForm.precio_venta && productoForm.precio_compra && productoForm.precio_venta <= productoForm.precio_compra">
+        <mat-icon>warning_amber</mat-icon>
+        Precio de venta menor o igual al costo.
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Stock mínimo</label>
+          <input class="form-input mono" type="number" [(ngModel)]="productoForm.stock_minimo" min="0" placeholder="0">
+        </div>
+        <div class="form-group">
+          <label>Litros por unidad/envase *</label>
+          <input class="form-input mono" type="number" [(ngModel)]="productoForm.equivalencia_litros" min="0.001" step="0.001" placeholder="Ej: 3.6, 0.9, 0.225">
+          <div class="quick-range-group" style="margin-top:8px;">
+            <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.225)">0.225 L</button>
+            <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.9)">0.9 L</button>
+            <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(1)">1 L</button>
+            <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(3.6)">3.6 L</button>
+          </div>
+          <small class="form-hint">Se usa para comparar preparados vendidos vs salidas.</small>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group full">
+          <div class="stock-info-box" style="margin:0;">
+            <mat-icon>{{ productoControlaStockPorCategoria() ? 'inventory_2' : 'all_inclusive' }}</mat-icon>
+            Tipo según categoría:
+            <strong>{{ productoControlaStockPorCategoria() ? 'Controla stock físico' : 'Libre stock / preparado' }}</strong>
+          </div>
+          <small class="form-hint">Este valor se hereda de la categoría seleccionada.</small>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Imagen del producto</label>
+          <div class="imagen-upload-wrap">
+            <input type="file" id="imgInput" accept="image/*" style="display:none"
+              (change)="onSeleccionarImagen($event)">
+            <ng-container *ngIf="productoForm.imagen_url; else sinImgForm">
+              <img [src]="productoForm.imagen_url" class="preview-img" alt="preview">
+              <button class="btn-icon-remove" type="button" [disabled]="subiendoImagen()" (click)="quitarImagenSeleccionada()" title="Quitar imagen">
+                <mat-icon>close</mat-icon>
+              </button>
+              <label class="upload-zone upload-zone--replace" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'">
+                <mat-icon>photo_camera</mat-icon>
+                <span>Cambiar imagen</span>
+              </label>
+            </ng-container>
+            <ng-template #sinImgForm>
+              <label class="upload-zone" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'">
+                <mat-icon>add_photo_alternate</mat-icon>
+                <span>Subir imagen</span>
+              </label>
+            </ng-template>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" [disabled]="subiendoImagen()" (click)="showModal.set(false)">Cancelar</button>
+      <button class="btn-primary"
+        [disabled]="subiendoImagen() || !productoForm.nombre?.trim() || !productoForm.codigo?.trim()"
+        (click)="guardar()">
+        <ng-container *ngIf="!subiendoImagen(); else guardandoImagenBtn">
+          <mat-icon>{{ modoEdicion() ? 'save' : 'add' }}</mat-icon>
+          {{ modoEdicion() ? 'Guardar cambios' : 'Crear producto' }}
+        </ng-container>
+        <ng-template #guardandoImagenBtn>
+          <span class="btn-spinner"></span>
+          Subiendo imagen...
+        </ng-template>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- MODAL: NUEVA ENTRADA -->
+<div class="modal-overlay" *ngIf="showModalEntrada()" (click)="showModalEntrada.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title modal-success">
+        <mat-icon>add_shopping_cart</mat-icon>
+        Nueva Entrada
+      </div>
+      <button class="modal-close" (click)="showModalEntrada.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group full">
+        <label>Producto *</label>
+        <select class="form-input" [(ngModel)]="entrada.producto_id" (change)="onEntradaProductoChange()">
+          <option value="">Seleccionar producto...</option>
+          <option *ngFor="let p of productos()" [value]="p.id" [disabled]="p.controlar_stock === false">
+            {{ p.nombre }} ({{ p.codigo }}){{ p.controlar_stock === false ? ' - libre stock' : '' }}
+          </option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Almacén *</label>
+        <select class="form-input" [(ngModel)]="entrada.almacen_id">
+          <option value="">Seleccionar almacén...</option>
+          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Cantidad *</label>
+        <input type="number" class="form-input mono" [(ngModel)]="entrada.cantidad" min="1" placeholder="0">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Precio Compra (Bs)</label>
+          <input type="number" class="form-input mono" [(ngModel)]="entrada.precio_compra" min="0" step="0.5" [placeholder]="'Actual: ' + preciosEntradaProducto().precio_compra">
+        </div>
+        <div class="form-group">
+          <label>Precio Venta (Bs)</label>
+          <input type="number" class="form-input mono" [(ngModel)]="entrada.precio_venta" min="0" step="0.5" [placeholder]="'Actual: ' + preciosEntradaProducto().precio_venta">
+        </div>
+      </div>
+      <div class="form-group full checkbox-group">
+        <label class="checkbox-label">
+          <input type="checkbox" [(ngModel)]="entrada.actualizar_precios">
+          <span>Actualizar precios del producto</span>
+        </label>
+      </div>
+      <div class="form-group full">
+        <label>Nota / N° Factura</label>
+        <input class="form-input" [(ngModel)]="entrada.nota" placeholder="Opcional...">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalEntrada.set(false)">Cancelar</button>
+      <button class="btn-success" (click)="guardarEntrada()">
+        <mat-icon>save</mat-icon>
+        Registrar Entrada
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- MODAL: NUEVA SALIDA -->
+<div class="modal-overlay" *ngIf="showModalSalida()" (click)="showModalSalida.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title modal-danger">
+        <mat-icon>remove_shopping_cart</mat-icon>
+        Nueva Salida
+      </div>
+      <button class="modal-close" (click)="showModalSalida.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group full">
+        <label>Producto *</label>
+        <select class="form-input" [(ngModel)]="salida.producto_id">
+          <option value="">Seleccionar producto...</option>
+          <option *ngFor="let p of productos()" [value]="p.id">
+            {{ p.nombre }} ({{ p.codigo }})
+          </option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Almacén *</label>
+        <select class="form-input" [(ngModel)]="salida.almacen_id">
+          <option value="">Seleccionar almacén...</option>
+          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+        </select>
+      </div>
+      <div class="stock-info-box" *ngIf="salida.producto_id && salida.almacen_id">
+        <mat-icon>info_outline</mat-icon>
+        Stock disponible:
+        <strong [class.text-danger]="(stockDisponibleSalida() ?? 0) === 0">
+          {{ stockDisponibleSalida() ?? 0 }} unidades
+        </strong>
+      </div>
+      <div class="stock-info-box" *ngIf="salida.producto_id">
+        <mat-icon>straighten</mat-icon>
+        Equivalencia:
+        <strong>{{ productoSalidaSeleccionado()?.equivalencia_litros || 0 }} L por unidad</strong>
+        <span *ngIf="salida.cantidad"> · salida: <strong>{{ litrosSalidaActual() | number:'1.0-3' }} L</strong></span>
+      </div>
+      <div class="form-group full">
+        <label>Cantidad *</label>
+        <input type="number" class="form-input mono" [(ngModel)]="salida.cantidad"
+          [max]="stockDisponibleSalida() ?? 9999" min="1" placeholder="0">
+      </div>
+      <div class="form-group full">
+        <label>Motivo / Nota</label>
+        <input class="form-input" [(ngModel)]="salida.nota" placeholder="Opcional...">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalSalida.set(false)">Cancelar</button>
+      <button class="btn-danger" (click)="guardarSalida()">
+        <mat-icon>save</mat-icon>
+        Registrar Salida
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- MODAL: NUEVA TRANSFERENCIA -->
+<div class="modal-overlay" *ngIf="showModalTransferencia()" (click)="showModalTransferencia.set(false)">
+  <div class="modal-box modal-lg" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title modal-info">
+        <mat-icon>swap_horiz</mat-icon>
+        Nueva Transferencia
+      </div>
+      <button class="modal-close" (click)="showModalTransferencia.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Almacén origen *</label>
+          <select class="form-input" [(ngModel)]="transferencia.almacen_origen_id">
+            <option value="">Seleccionar...</option>
+            <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Almacén destino *</label>
+          <select class="form-input" [(ngModel)]="transferencia.almacen_destino_id">
+            <option value="">Seleccionar...</option>
+            <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+          </select>
+        </div>
+      </div>
+      <div class="warn-box" *ngIf="transferencia.almacen_origen_id && transferencia.almacen_destino_id && transferencia.almacen_origen_id === transferencia.almacen_destino_id">
+        <mat-icon>warning_amber</mat-icon> Origen y destino no pueden ser iguales.
+      </div>
+      <div class="form-group full">
+        <label>Nota</label>
+        <input class="form-input" [(ngModel)]="transferencia.nota" placeholder="Observaciones (opcional)">
+      </div>
+
+      <div class="transfer-add-row">
+        <div class="form-group" style="flex:2">
+          <label>Agregar producto</label>
+          <select class="form-input" [(ngModel)]="transferencia.itemProducto_id">
+            <option value="">Seleccionar producto...</option>
+            <option *ngFor="let p of productos()" [value]="p.id">
+              {{ p.nombre }} ({{ p.codigo }})
+            </option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:1">
+          <label>Cantidad</label>
+          <input type="number" class="form-input mono" [(ngModel)]="transferencia.itemCantidad" min="1" placeholder="0">
+        </div>
+        <div class="form-group" style="flex:0;align-self:flex-end">
+          <button class="btn-primary btn-sm"
+            [disabled]="!transferencia.itemProducto_id || transferencia.itemCantidad <= 0"
+            (click)="agregarItemTransferencia()">
+            <mat-icon>add</mat-icon>
+          </button>
+        </div>
+      </div>
+
+      <div class="transfer-items" *ngIf="transferencia.detalles.length > 0">
+        <div class="transfer-item" *ngFor="let d of transferencia.detalles">
+          <span class="cell-name">{{ d.nombre }}</span>
+          <span class="mono badge badge-ok">{{ d.cantidad }}</span>
+          <button class="action-btn btn-delete" (click)="quitarItemTransferencia(d.producto_id)">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+      </div>
+      <div class="text-muted text-sm" *ngIf="transferencia.detalles.length === 0">
+        Agrega al menos un producto para transferir.
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalTransferencia.set(false)">Cancelar</button>
+      <button class="btn-info" [disabled]="!transferenciaValida()" (click)="guardarTransferencia()">
+        <mat-icon>send</mat-icon>
+        Crear Transferencia ({{ transferencia.detalles.length }} productos)
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- CONFIRM DELETE -->
+<div class="modal-overlay" *ngIf="showConfirmDel()" (click)="showConfirmDel.set(false)">
+  <div class="modal-box confirm-box" (click)="$event.stopPropagation()">
+    <div class="confirm-icon"><mat-icon>delete_forever</mat-icon></div>
+    <h3 class="confirm-title">¿Eliminar producto?</h3>
+    <p class="confirm-sub">
+      Se eliminará <strong>{{ productoDeleting?.nombre }}</strong> permanentemente.
+    </p>
+    <div class="confirm-actions">
+      <button class="btn-secondary" (click)="showConfirmDel.set(false)">Cancelar</button>
+      <button class="btn-danger" (click)="eliminar()">
+        <mat-icon>delete</mat-icon> Eliminar
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- CATEGORÍAS TAB CONTENT -->
+<div *ngIf="tabActivo()==='categorias' && canVerCategorias()">
+  <div class="cat-manager-header">
+    <h3>Gestión de Categorías</h3>
+    <button class="btn-primary" (click)="abrirNuevaCategoria()">
+      <mat-icon>add</mat-icon> Nueva Categoría
+    </button>
+  </div>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Nombre</th>
+        <th>Padre</th>
+        <th>Ctrl Stock Default</th>
+        <th>Subcategorías</th>
+        <th>Acciones</th>
+      </tr>
+    </thead>
+    <tbody>
+      <ng-container *ngFor="let cat of categoriasTree()">
+        <tr>
+          <td><strong>{{ cat.nombre }}</strong></td>
+          <td>{{ cat.padre_id ? (getCategoriaNombre(cat.padre_id) || '—') : '—' }}</td>
+          <td>
+            <mat-checkbox [checked]="cat.controlar_stock_default" disabled>
+            </mat-checkbox>
+          </td>
+          <td>{{ (cat.hijos?.length || 0) }}</td>
+          <td>
+            <button class="btn-sm btn-secondary" (click)="editarCategoria(cat)">Editar</button>
+            <button class="btn-sm btn-danger" (click)="eliminarCategoria(cat)">Eliminar</button>
+          </td>
+        </tr>
+        <tr *ngFor="let hijo of cat.hijos || []">
+          <td style="padding-left: 30px">→ {{ hijo.nombre }}</td>
+          <td>→ {{ getCategoriaNombre(hijo.padre_id) }}</td>
+          <td>
+            <mat-checkbox [checked]="hijo.controlar_stock_default" disabled>
+            </mat-checkbox>
+          </td>
+          <td>{{ (hijo.hijos?.length || 0) }}</td>
+          <td>
+            <button class="btn-sm btn-secondary" (click)="editarCategoria(hijo)">Editar</button>
+            <button class="btn-sm btn-danger" (click)="eliminarCategoria(hijo)">Eliminar</button>
+          </td>
+        </tr>
+      </ng-container>
+    </tbody>
+  </table>
+</div>
+
+<!-- MODAL: Nueva/Editar Categoría -->
+<div class="modal-overlay" *ngIf="showModalCat()" (click)="showModalCat.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">
+        <mat-icon>category</mat-icon> 
+        {{ editandoCategoria() ? 'Editar' : 'Nueva' }} Categoría
+      </div>
+      <button class="modal-close" (click)="showModalCat.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group full">
+        <label>Nombre *</label>
+        <input class="form-input" [(ngModel)]="newCatNombre" 
+               placeholder="Ej: Poliuretanos" 
+               (keyup.enter)="guardarCategoria()">
+      </div>
+      <div class="form-group full">
+        <label>Categoría Padre (Opcional)</label>
+        <select class="form-input" [(ngModel)]="newCatPadreId">
+          <option value="">Ninguna (Categoría Principal)</option>
+          <option *ngFor="let c of categorias()" [value]="c.id" [disabled]="c.id === editandoCategoria()?.id">
+            {{ c.nombre }}
+          </option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Controlar Stock por Defecto</label>
+        <mat-checkbox [(ngModel)]="newCatControlarStock">
+          {{ newCatControlarStock ? 'Sí' : 'No' }} (Heredado por nuevos productos)
+        </mat-checkbox>
+      </div>
+      <div class="form-group full">
+        <label>Color Pastel (Monograma)</label>
+        <div class="color-pastel-picker">
+          <button *ngFor="let c of pastelColors"
+            type="button"
+            class="pastel-btn"
+            [class.selected]="newCatColorPastel === c.hex"
+            [style.background]="c.hex"
+            [title]="c.nombre"
+            (click)="newCatColorPastel = c.hex">
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalCat.set(false)">Cancelar</button>
+      <button class="btn-primary" [disabled]="!newCatNombre.trim()" (click)="guardarCategoria()">
+        <mat-icon>{{ editandoCategoria() ? 'save' : 'add' }}</mat-icon> 
+        {{ editandoCategoria() ? 'Actualizar' : 'Crear' }}
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- MODAL: Nuevo Proveedor -->
+<div class="modal-overlay" *ngIf="showModalProv()" (click)="showModalProv.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title"><mat-icon>local_shipping</mat-icon> Nuevo Proveedor</div>
+      <button class="modal-close" (click)="showModalProv.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group full">
+        <label>Nombre *</label>
+        <input class="form-input" [(ngModel)]="newProvNombre" placeholder="Ej: DuPont" (keyup.enter)="guardarProveedor()">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>NIT</label>
+          <input class="form-input" [(ngModel)]="newProvNit" placeholder="Opcional">
+        </div>
+        <div class="form-group">
+          <label>Teléfono</label>
+          <input class="form-input" [(ngModel)]="newProvTelefono" placeholder="Opcional">
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalProv.set(false)">Cancelar</button>
+      <button class="btn-primary" [disabled]="!newProvNombre.trim()" (click)="guardarProveedor()">
+        <mat-icon>add</mat-icon> Crear
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- MODAL: Anular Movimiento -->
+<div class="modal-overlay" *ngIf="showModalAnularMov()" (click)="showModalAnularMov.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title modal-danger">
+        <mat-icon>cancel</mat-icon> Anular Movimiento
+      </div>
+      <button class="modal-close" (click)="showModalAnularMov.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <p class="text-sm text-muted" style="margin-bottom:16px">
+        Esta acción revertirá el stock al estado anterior y marcará el movimiento como anulado.
+      </p>
+      <div class="info-box mb-16">
+        <div><strong>Tipo:</strong> {{ movimientoAnular ? getTipoLabel(movimientoAnular.tipo) : '' }}</div>
+        <div><strong>Producto:</strong> {{ movimientoAnular ? getProductoNombre(movimientoAnular.producto_id) : '' }}</div>
+        <div><strong>Cantidad:</strong> {{ movimientoAnular ? movimientoAnular.cantidad : '' }}</div>
+      </div>
+      <div class="form-group full">
+        <label>Motivo de anulación *</label>
+        <textarea class="form-input" [(ngModel)]="anularMotivo" rows="3" 
+          placeholder="Ej: Entrada duplicada, error de captura..."></textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalAnularMov.set(false)">Cancelar</button>
+      <button class="btn-danger" [disabled]="!anularMotivo.trim() || loadingAnular()" (click)="confirmarAnularMovimiento()">
+        <mat-icon>cancel</mat-icon> Anular
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- MODAL: Anular Grupo de Movimientos -->
+<div class="modal-overlay" *ngIf="showModalAnularGrupo()" (click)="showModalAnularGrupo.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title modal-danger">
+        <mat-icon>cancel</mat-icon> Anular Grupo de Movimientos
+      </div>
+      <button class="modal-close" (click)="showModalAnularGrupo.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="info-box mb-16">
+        <div><strong>Operación:</strong> {{ getNumeroOperacion() }}</div>
+        <div class="text-sm text-muted">Se anularán TODOS los movimientos asociados a esta operación.</div>
+      </div>
+      <div class="form-group full">
+        <label>Motivo de anulación *</label>
+        <textarea class="form-input" [(ngModel)]="anularMotivo" rows="3"
+          placeholder="Ej: Corrección de entrada completa, ошибka de captura..."></textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalAnularGrupo.set(false)">Cancelar</button>
+      <button class="btn-danger" [disabled]="!anularMotivo.trim() || loadingAnular()" (click)="confirmarAnularGrupo()">
+        <mat-icon>cancel</mat-icon> Anular Todo
+      </button>
+    </div>
+  </div>
+</div>

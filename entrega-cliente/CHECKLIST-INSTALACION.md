@@ -3,7 +3,7 @@
 - [ ] Ejecutar `wsl --install` en Windows 10 Pro
 - [ ] Instalar Ubuntu si no quedó automático
 - [ ] Abrir Ubuntu y crear usuario Linux
-- [ ] Editar `.bat` y reemplazar `Ubuntu` / `TU_USUARIO`
+- [ ] Revisar `.bat` y ajustar `WSL_DISTRO` / `WSL_USER` si hace falta
 - [ ] Activar systemd en `/etc/wsl.conf`
 - [ ] Ejecutar `wsl --shutdown`
 - [ ] Ejecutar `sudo systemctl enable docker`

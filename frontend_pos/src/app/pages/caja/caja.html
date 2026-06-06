@@ -1,0 +1,263 @@
+<div class="inv-page">
+  <div class="page-header">
+    <div class="header-left">
+      <div class="header-icon"><mat-icon>payments</mat-icon></div>
+      <div>
+        <h1 class="page-title">Caja</h1>
+        <p class="page-sub">Control y arqueo de caja</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs-bar">
+    <button class="tab-btn" *ngIf="canVerOperaciones()" [class.active]="activeTab()===0" (click)="onTabChange(0)">
+      <mat-icon>dashboard</mat-icon>
+      <span>Operaciones</span>
+    </button>
+    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===1" (click)="onTabChange(1)">
+      <mat-icon>history</mat-icon>
+      <span>Historial</span>
+    </button>
+  </div>
+
+  <div class="main-card">
+    <div *ngIf="!sesionActual() && activeTab()===0 && canVerOperaciones()">
+      <div class="closed-state">
+        <div class="closed-icon"><mat-icon>lock</mat-icon></div>
+        <h2>Caja Cerrada</h2>
+        <p>Para iniciar operaciones, abra la caja con un monto de apertura</p>
+        
+        <div class="open-form">
+          <div class="form-group">
+            <label>Sucursal</label>
+            <select class="form-input" [(ngModel)]="selectedSucursal" (ngModelChange)="cargarSesionActiva()" [disabled]="!esAdmin()">
+              <option value="">Seleccionar...</option>
+              <option *ngFor="let s of sucursales" [value]="s.id">{{ s.nombre }}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Monto de Apertura (Bs)</label>
+            <input type="number" class="form-input" [(ngModel)]="montoApertura" placeholder="0.00" min="0">
+          </div>
+          <button class="btn-primary btn-lg" (click)="abrirCaja()" [disabled]="loading()">
+            <mat-icon>lock_open</mat-icon> Abrir Caja
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div *ngIf="sesionActual() && activeTab()===0 && canVerOperaciones()">
+      <div class="kpi-row" *ngIf="resumen()">
+        <div class="kpi-card">
+          <div class="kpi-icon icon-blue"><mat-icon>account_balance_wallet</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">SALDO INICIAL</div>
+            <div class="kpi-value">Bs {{ formatMoney(resumen()?.monto_apertura) }}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-icon icon-green"><mat-icon>trending_up</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">INGRESOS</div>
+            <div class="kpi-value">Bs {{ formatMoney(resumen()?.ingresos_efectivo) }}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-icon icon-red"><mat-icon>trending_down</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">EGRESOS</div>
+            <div class="kpi-value">Bs {{ formatMoney(resumen()?.egresos) }}</div>
+          </div>
+        </div>
+
+        <div class="kpi-card kpi-highlight">
+          <div class="kpi-icon icon-amber"><mat-icon>calculate</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">EFECTIVO ESPERADO</div>
+            <div class="kpi-value">Bs {{ formatMoney(resumen()?.efectivo_esperado) }}</div>
+          </div>
+        </div>
+      </div>
+
+       <div class="methods-section" *ngIf="resumen()">
+        <h3>Desglose por Método de Pago</h3>
+        <div class="methods-grid">
+          <div class="method-card">
+            <mat-icon>payments</mat-icon><span class="method-name">Efectivo</span>
+            <span class="method-amount">Bs {{ formatMoney(resumen()?.ingresos_efectivo) }}</span>
+          </div>
+          <div class="method-card">
+            <mat-icon>swap_horiz</mat-icon><span class="method-name">Transferencia</span>
+            <span class="method-amount">Bs {{ formatMoney(resumen()?.ingresos_transferencia) }}</span>
+          </div>
+          <div class="method-card">
+            <mat-icon>qr_code</mat-icon><span class="method-name">QR</span>
+            <span class="method-amount">Bs {{ formatMoney(resumen()?.ingresos_qr) }}</span>
+          </div>
+          <div class="method-card">
+            <mat-icon>credit_card</mat-icon><span class="method-name">Tarjeta</span>
+            <span class="method-amount">Bs {{ formatMoney(resumen()?.ingresos_tarjeta) }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions-section">
+        <button class="btn-primary" (click)="openMovimientoModal('egreso')">
+          <mat-icon>remove_circle</mat-icon> Registrar Egreso
+        </button>
+        <button class="btn-primary" (click)="openMovimientoModal('ingreso')">
+          <mat-icon>add_circle</mat-icon> Registrar Ingreso
+        </button>
+        <button class="btn-danger" (click)="openArqueoModal()">
+          <mat-icon>lock</mat-icon> Cerrar Turno
+        </button>
+      </div>
+    </div>
+
+      <div *ngIf="activeTab()===1 && canVerHistorial()">
+       
+      <div class="toolbar">
+         <div class="toolbar-left">
+           <div class="date-capsule">
+             <mat-icon class="date-capsule-icon">date_range</mat-icon>
+             <input type="date" class="date-capsule-input" [ngModel]="histFechaInicioModel" (ngModelChange)="onHistFechaInicioChange($event)">
+             <span class="date-capsule-sep">-</span>
+             <input type="date" class="date-capsule-input" [ngModel]="histFechaFinModel" (ngModelChange)="onHistFechaFinChange($event)">
+           </div>
+           
+           <div class="btn-toggle-group">
+             <button class="toggle-btn" (click)="setHistHoy()">Hoy</button>
+             <button class="toggle-btn" (click)="setHistSemana()">Semana</button>
+             <button class="toggle-btn" (click)="setHistMes()">Mes</button>
+           </div>
+         </div>
+         
+         <div class="toolbar-right">
+           <span class="result-count">{{ historial().length }}</span>
+           
+           <button class="icon-action-btn pdf" matTooltip="Exportar PDF" (click)="onExportPdf()">
+             <mat-icon>picture_as_pdf</mat-icon>
+           </button>
+           <button class="icon-action-btn excel" matTooltip="Exportar Excel" (click)="onExportExcel()">
+             <mat-icon>table_view</mat-icon>
+           </button>
+           <button class="icon-action-btn print" matTooltip="Imprimir" (click)="onImprimirHistorial()">
+             <mat-icon>print</mat-icon>
+           </button>
+         </div>
+       </div>
+       
+        <div class="table-wrap">
+          <table class="data-table mobile-cards">
+           <thead>
+             <tr>
+              <th class="th-sort" (click)="ordenarHistorial('apertura')">Fecha Apertura <span class="sort-icon" *ngIf="historialSortCol()==='apertura'">{{ historialSortDir()==='asc' ? '↑' : '↓' }}</span></th>
+              <th class="th-sort" (click)="ordenarHistorial('estado')">Estado <span class="sort-icon" *ngIf="historialSortCol()==='estado'">{{ historialSortDir()==='asc' ? '↑' : '↓' }}</span></th>
+              <th class="th-sort" (click)="ordenarHistorial('aperturaMonto')">Monto Apertura <span class="sort-icon" *ngIf="historialSortCol()==='aperturaMonto'">{{ historialSortDir()==='asc' ? '↑' : '↓' }}</span></th>
+              <th class="th-sort" (click)="ordenarHistorial('cierreMonto')">Monto Cierre <span class="sort-icon" *ngIf="historialSortCol()==='cierreMonto'">{{ historialSortDir()==='asc' ? '↑' : '↓' }}</span></th>
+              <th class="th-sort" (click)="ordenarHistorial('diferencia')">Diferencia <span class="sort-icon" *ngIf="historialSortCol()==='diferencia'">{{ historialSortDir()==='asc' ? '↑' : '↓' }}</span></th>
+              <th class="col-actions">Acciones</th>
+             </tr>
+           </thead>
+           <tbody>
+             <tr *ngFor="let sesion of historial()">
+               <td data-label="Fecha Apertura">{{ formatDateStr(sesion.apertura_en) }}</td>
+               <td data-label="Estado">
+                <span class="status-badge" [class.cerrada]="sesion.estado === 'cerrada'">
+                  {{ sesion.estado | uppercase }}
+                </span>
+              </td>
+               <td class="mono" data-label="Monto Apertura">Bs {{ formatMoney(sesion.monto_apertura) }}</td>
+               <td class="mono" data-label="Monto Cierre">Bs {{ formatMoney(sesion.monto_real) }}</td>
+               <td class="mono" data-label="Diferencia" [class.text-green]="getDifClassSesion(sesion) === 'text-green'" [class.text-red]="getDifClassSesion(sesion) === 'text-red'">
+                {{ calcDiferenciaSesion(sesion) }}
+              </td>
+                <td class="col-actions" data-label="Acciones">
+                 <div class="actions-row">
+                   <button class="action-btn" matTooltip="Ver detalle" (click)="verDetalleSesion(sesion)">
+                     <mat-icon>visibility</mat-icon>
+                   </button>
+                   <button class="action-btn" matTooltip="Imprimir" (click)="imprimirSesion(sesion)">
+                     <mat-icon>print</mat-icon>
+                   </button>
+                 </div>
+               </td>
+             </tr>
+           </tbody>
+         </table>
+       </div>
+      <div class="empty-state" *ngIf="historial().length === 0 && !loading()">
+        <mat-icon>history</mat-icon>
+        <p class="empty-title">Sin historial</p>
+        <p class="empty-sub">No hay sesiones de caja registradas</p>
+      </div>
+      <div class="loading-state" *ngIf="loading()">
+        <mat-icon>hourglass_empty</mat-icon>
+        <p>Cargando historial...</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" *ngIf="showMovimientoModal()" (click)="showMovimientoModal.set(false)">
+    <div class="modal-content" (click)="$event.stopPropagation()">
+      <button class="modal-close" (click)="showMovimientoModal.set(false)"><mat-icon>close</mat-icon></button>
+      <h2>{{ tipoMovimiento() === 'egreso' ? 'Registrar Egreso' : 'Registrar Ingreso' }}</h2>
+      
+      <div class="form-group">
+        <label>Monto (Bs)</label>
+        <input type="number" class="form-input" [(ngModel)]="montoMovimiento" placeholder="0.00" min="0">
+      </div>
+      <div class="form-group">
+        <label>Concepto / Motivo</label>
+        <input type="text" class="form-input" [(ngModel)]="conceptoMovimiento" placeholder="Ej: Pago taxista, Cambio...">
+      </div>
+      <div class="form-group">
+        <label>Comprobante (opcional)</label>
+        <input type="text" class="form-input" [(ngModel)]="comprobanteMovimiento" placeholder="N° de recibo">
+      </div>
+      
+      <div class="modal-actions">
+        <button class="btn-secondary" (click)="showMovimientoModal.set(false)">Cancelar</button>
+        <button class="btn-primary" (click)="registrarMovimiento()" [disabled]="loading()">Guardar</button>
+      </div>
+      </div>
+    </div>
+    
+  <div class="modal-overlay" *ngIf="showArqueoModal()" (click)="showArqueoModal.set(false)">
+    <div class="modal-content modal-lg" (click)="$event.stopPropagation()">
+      <button class="modal-close" (click)="showArqueoModal.set(false)"><mat-icon>close</mat-icon></button>
+      <h2>Arqueo de Caja</h2>
+      
+      <div class="arqueo-step">
+        <div class="arqueo-expected">
+          <span class="label">Efectivo en Sistema:</span>
+          <span class="value">Bs {{ formatMoney(resumen()?.efectivo_esperado) }}</span>
+        </div>
+        
+        <div class="arqueo-input form-group">
+          <label>Monto Real Contado:</label>
+          <input type="number" class="form-input" [(ngModel)]="montoReal" (ngModelChange)="calcularDiferencia()" placeholder="0.00">
+        </div>
+        
+        <div class="arqueo-diferencia" [class.text-green]="diferencia > 0" [class.text-red]="diferencia < 0">
+          <span class="label">Diferencia:</span>
+          <span class="value">{{ diferencia | number:'1.2-2' }}</span>
+        </div>
+      </div>
+
+      <div class="form-group" *ngIf="diferencia !== 0">
+        <label>Nota de Justificación *</label>
+        <textarea class="form-input" [(ngModel)]="notaCierre" rows="3" placeholder="Explique la diferencia..."></textarea>
+      </div>
+      
+      <div class="modal-actions">
+        <button class="btn-secondary" (click)="showArqueoModal.set(false)">Cancelar</button>
+        <button class="btn-danger" (click)="cerrarCaja()" [disabled]="loading()">
+          <mat-icon>lock</mat-icon> Confirmar Cierre
+        </button>
+      </div>
+    </div>
+  </div>
+</div>

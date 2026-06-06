@@ -42,7 +42,7 @@ Confirmar que aparezca `Ubuntu`. Si aparece otro nombre, ese mismo nombre debe i
 
 ## 1. Editar los `.bat`
 
-Reemplazar en estos archivos:
+Revisar al inicio de estos archivos:
 
 - `start-pos.bat`
 - `update-pos.bat`
@@ -51,8 +51,11 @@ Reemplazar en estos archivos:
 
 los valores:
 
-- `Ubuntu`
-- `TU_USUARIO`
+- `WSL_DISTRO=Ubuntu`
+- `WSL_USER=saavedra`
+- `POS_DIR=/opt/saavedra-pos`
+
+Cambiar solo si el nombre de la distro, el usuario Linux o la ruta de instalacion son distintos.
 
 ## 2. Copiar carpeta
 
@@ -165,6 +168,12 @@ run-backup-to-windows.bat
 ```
 
 Ejecutarlo como **Administrador**.
+
+Si falla, revisar el archivo:
+
+```text
+backup-to-windows-log.txt
+```
 
 Hora recomendada:
 

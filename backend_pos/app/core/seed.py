@@ -89,15 +89,20 @@ def seed_usuarios(db: Session):
     seed_roles(db)
 
     admin_rol = get_rol_by_nombre(db, USUARIO_ADMIN["rol"])
-    if admin_rol and not get_usuario_by_username(db, USUARIO_ADMIN["nombre_usuario"]):
+    default_sucursal = db.query(Sucursal).filter(Sucursal.nombre == SUCURSAL_DEFAULT["nombre"]).first()
+    admin_existente = get_usuario_by_username(db, USUARIO_ADMIN["nombre_usuario"])
+    if admin_rol and not admin_existente:
         db_admin = Usuario(
             nombre_usuario=USUARIO_ADMIN["nombre_usuario"],
             correo=USUARIO_ADMIN["correo"],
             password_hash=hash_password(USUARIO_ADMIN["password"]),
             rol_id=admin_rol.id,
+            sucursal_id=default_sucursal.id if default_sucursal else None,
             esta_activo=True
         )
         db.add(db_admin)
+    elif admin_existente and default_sucursal and not getattr(admin_existente, 'sucursal_id', None):
+        admin_existente.sucursal_id = default_sucursal.id
     db.commit()
 
 def seed_sucursales(db: Session):
@@ -125,12 +130,12 @@ def run_seed():
     try:
         seed_permisos(db)
         seed_roles(db)
+        seed_sucursales(db)
         try:
             seed_usuarios(db)
         except IntegrityError:
             db.rollback()
             print("Admin ya existe, continuando...")
-        seed_sucursales(db)
         print("Seed completado exitosamente")
     except Exception as e:
         print(f"Error en seed: {e}")

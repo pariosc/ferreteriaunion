@@ -98,3 +98,138 @@ class ReporteMargenProductoResponse(BaseModel):
     desde: date
     hasta: date
     rows: list[MargenProductoRow]
+
+
+class TopClienteRow(BaseModel):
+    cliente_id: Optional[UUID] = None
+    cliente_nombre: str
+    cliente_documento: Optional[str] = None
+    cliente_telefono: Optional[str] = None
+    ventas_count: int
+    total_bs: float
+    ticket_promedio_bs: float
+    ultima_compra: Optional[date] = None
+
+
+class ReporteTopClientesResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[TopClienteRow]
+
+
+class TopProveedorVentaRow(BaseModel):
+    proveedor_id: UUID
+    proveedor_nombre: str
+    unidades_total: float
+    ventas_bs: float
+    ganancia_bs: float
+    margen_pct: float
+
+
+class ReporteTopProveedoresVentasResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[TopProveedorVentaRow]
+
+
+class VentaAnuladaRow(BaseModel):
+    venta_id: UUID
+    numero_nota: int
+    creado_en: date
+    anulada_en: Optional[date] = None
+    cliente_nombre: str
+    vendedor_nombre: str
+    anulador_nombre: Optional[str] = None
+    motivo: Optional[str] = None
+    metodo_pago: Optional[str] = None
+    total_bs: float
+
+
+class ReporteVentasAnuladasResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[VentaAnuladaRow]
+
+
+class ProductoSinRotacionRow(BaseModel):
+    producto_id: UUID
+    producto_codigo: Optional[str] = None
+    producto_nombre: str
+    categoria_nombre: Optional[str] = None
+    proveedor_nombre: Optional[str] = None
+    stock_total: float
+    precio_venta: float
+    valor_stock_bs: float
+
+
+class ReporteProductosSinRotacionResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[ProductoSinRotacionRow]
+
+
+class ClienteInactivoRow(BaseModel):
+    cliente_id: UUID
+    cliente_nombre: str
+    cliente_documento: Optional[str] = None
+    cliente_telefono: Optional[str] = None
+    ultima_compra: Optional[date] = None
+    dias_inactivo: Optional[int] = None
+    compras_historicas: int
+    total_historico_bs: float
+
+
+class ReporteClientesInactivosResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[ClienteInactivoRow]
+
+
+class VendedorRendimientoRow(BaseModel):
+    vendedor_id: UUID
+    vendedor_nombre: str
+    tickets: int
+    ventas_bs: float
+    ganancia_bs: float
+    ticket_promedio_bs: float
+    margen_pct: float
+
+
+class ReporteVendedoresResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[VendedorRendimientoRow]
+
+
+class DescuentoVentaRow(BaseModel):
+    venta_id: UUID
+    numero_nota: int
+    creado_en: date
+    cliente_nombre: str
+    vendedor_nombre: str
+    total_bs: float
+    descuento_bs: float
+    descuento_tipo: Optional[str] = None
+    metodo_pago: Optional[str] = None
+
+
+class ReporteDescuentosResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[DescuentoVentaRow]
+
+
+class RentabilidadCategoriaRow(BaseModel):
+    categoria_id: Optional[UUID] = None
+    categoria_nombre: str
+    unidades_total: float
+    ventas_bs: float
+    costo_bs: float
+    ganancia_bs: float
+    margen_pct: float
+
+
+class ReporteRentabilidadCategoriasResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[RentabilidadCategoriaRow]

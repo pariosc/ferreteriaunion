@@ -1,0 +1,628 @@
+import { Component, inject, signal, computed, OnInit, Output, EventEmitter, effect } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
+import { VentasService, Venta, VentaDetalle } from '../../services/ventas.service';
+import { ReportingService, DocHeader } from '../../services/reporting.service';
+import { MatCardModule } from '@angular/material/card';
+import { MatButtonModule } from '@angular/material/button';
+import { MatIconModule } from '@angular/material/icon';
+import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
+import { MatTooltipModule } from '@angular/material/tooltip';
+import { MatMenuModule } from '@angular/material/menu';
+import { MatSelectModule } from '@angular/material/select';
+import { MatInputModule } from '@angular/material/input';
+import { MatFormFieldModule } from '@angular/material/form-field';
+import { MatButtonToggleModule } from '@angular/material/button-toggle';
+import { getErrorMessage } from '../../utils/http-error';
+import { AuthService } from '../../services/auth.service';
+import { ActivatedRoute } from '@angular/router';
+
+
+@Component({
+  selector: 'app-historial-ventas',
+  standalone: true,
+  imports: [
+    CommonModule,
+    FormsModule,
+    MatCardModule,
+    MatButtonModule,
+    MatIconModule,
+    MatProgressSpinnerModule,
+    MatTooltipModule,
+    MatSnackBarModule,
+    MatMenuModule,
+    MatSelectModule,
+    MatInputModule,
+    MatFormFieldModule,
+    MatButtonToggleModule
+  ],
+  templateUrl: './historial-ventas.html',
+  styleUrls: ['./historial-ventas.scss']
+})
+export class HistorialVentas implements OnInit {
+  private ventasService = inject(VentasService);
+  private snackBar = inject(MatSnackBar);
+  private reportingService = inject(ReportingService);
+  public authService = inject(AuthService);
+  private route = inject(ActivatedRoute);
+
+  ventasRaw = signal<any[]>([])
+  sortCol = signal<'nota' | 'fecha' | 'cliente' | 'total' | 'metodo' | 'usuario'>('fecha')
+  sortDir = signal<'asc' | 'desc'>('desc')
+  ventas = computed(() => {
+    const col = this.sortCol();
+    const dir = this.sortDir();
+    const factor = dir === 'asc' ? 1 : -1;
+    const data = [...this.ventasRaw()];
+    const get = (v: any): any => {
+      switch (col) {
+        case 'nota':
+          return Number(v.numero_nota) || 0;
+        case 'fecha':
+          return new Date(v.creado_en).getTime() || 0;
+        case 'cliente':
+          return (v.cliente_nombre || '').toString().toLowerCase();
+        case 'total':
+          return Number(v.total) || 0;
+        case 'metodo':
+          return (v.metodo_pago || '').toString().toLowerCase();
+        case 'usuario':
+          return (v.usuario_nombre || '').toString().toLowerCase();
+      }
+    };
+    data.sort((a, b) => {
+      const va = get(a);
+      const vb = get(b);
+      if (va < vb) return -1 * factor;
+      if (va > vb) return 1 * factor;
+      return 0;
+    });
+    return data;
+  })
+  sucursales = signal<any[]>([])
+  selectedSucursal = signal<string>('')
+  
+  fechaInicio = signal<Date>(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
+  fechaFin = signal<Date>(new Date())
+  fechaLabel = signal('Últimos 30 días')
+  fechaInicioModel = ''
+  fechaFinModel = ''
+  
+  totalVentas = signal<number>(0)
+  totalItems = signal<number>(0)
+  loading = signal<boolean>(false)
+  showDetalle = signal(false)
+  ventaDetalle: any = null
+  showAnular = signal(false)
+  ventaAnular: any = null
+  motivoAnulacion = '';
+  loadingAnular = signal(false)
+  busqueda = '';
+  
+  pageSize = signal(20)
+  pageIndex = signal(0)
+
+  esAdmin(): boolean {
+    return this.authService.isAdmin();
+  }
+
+  canAnularVentas(): boolean {
+    return this.authService.canModuleAction('ventas', 'ventas_anular');
+  }
+
+ngOnInit() {
+    this.loadSucursales()
+  }
+
+  loadSucursales() {
+    this.ventasService.getSucursales().subscribe({
+      next: (data) => {
+        this.sucursales.set(data)
+        const sucursalId = localStorage.getItem('sucursal_id')
+        if (sucursalId) {
+          const found = data.find((s: any) => s.id === sucursalId)
+          this.selectedSucursal.set(found ? found.id : data[0]?.id || '')
+        } else if (data.length > 0) {
+          this.selectedSucursal.set(data[0].id)
+        }
+        this.fechaInicioModel = this.formatDate(this.fechaInicio())
+        this.fechaFinModel = this.formatDate(this.fechaFin())
+        this.route.queryParams.subscribe(params => {
+          if (params['period'] === 'today') this.setHoy();
+          if (params['period'] === 'week') this.setSemana();
+          if (params['period'] === 'month') this.setMes();
+          if (params['search']) this.busqueda = params['search'];
+        })
+        this.loadVentas()
+      }
+    })
+  }
+
+  loadVentas() {
+    this.loading.set(true)
+    const params: any = {
+      skip: this.pageIndex() * this.pageSize(),
+      limit: this.pageSize()
+    }
+    
+    if (this.selectedSucursal()) {
+      params.sucursal_id = this.selectedSucursal()
+    }
+    
+    if (this.fechaInicio()) {
+      params.fecha_inicio = this.formatDate(this.fechaInicio())
+    }
+    if (this.fechaFin()) {
+      params.fecha_fin = this.formatDate(this.fechaFin())
+    }
+    
+    if (this.busqueda.trim()) {
+      params.search = this.busqueda.trim()
+    }
+
+    this.ventasService.getVentas(params).subscribe({
+      next: (data) => {
+        this.ventasRaw.set(data.ventas || [])
+        this.totalItems.set(data.total || 0)
+        this.totalVentas.set(data.total_ventas || 0)
+        this.loading.set(false)
+      },
+      error: (err) => {
+        this.loading.set(false)
+        console.error('Error loading ventas:', err)
+      }
+    })
+  }
+
+  filtrar() {
+    this.pageIndex.set(0)
+    this.loadVentas()
+  }
+
+  onBusqueda() {
+    this.pageIndex.set(0)
+    this.loadVentas()
+  }
+
+  onFechaInicioChange(event: any) {
+    const val = event.target.value
+    if (val) {
+      this.fechaInicioModel = val
+      this.fechaInicio.set(new Date(val + 'T00:00:00'))
+      this.fechaLabel.set('Personalizado')
+      this.filtrar()
+    }
+  }
+
+  onFechaFinChange(event: any) {
+    const val = event.target.value
+    if (val) {
+      this.fechaFinModel = val
+      this.fechaFin.set(new Date(val + 'T00:00:00'))
+      this.fechaLabel.set('Personalizado')
+      this.filtrar()
+    }
+  }
+
+  setDateRange(inicio: Date, fin: Date, label: string) {
+    this.fechaInicio.set(inicio)
+    this.fechaFin.set(fin)
+    this.fechaLabel.set(label)
+    this.fechaInicioModel = this.formatDate(inicio)
+    this.fechaFinModel = this.formatDate(fin)
+    this.pageIndex.set(0)
+    this.loadVentas()
+  }
+
+  formatDate(d: Date): string {
+    const ye = d.getFullYear()
+    const mo = String(d.getMonth() + 1).padStart(2, '0')
+    const da = String(d.getDate()).padStart(2, '0')
+    return `${ye}-${mo}-${da}`
+  }
+
+  setHoy() {
+    const hoy = new Date()
+    hoy.setHours(0, 0, 0, 0)
+    const fin = new Date()
+    fin.setHours(23, 59, 59, 999)
+    this.setDateRange(hoy, fin, 'Hoy')
+  }
+
+  setSemana() {
+    const hoy = new Date()
+    const inicio = new Date(hoy)
+    inicio.setDate(hoy.getDate() - 7)
+    inicio.setHours(0, 0, 0, 0)
+    const fin = new Date()
+    fin.setHours(23, 59, 59, 999)
+    this.setDateRange(inicio, fin, 'Esta semana')
+  }
+
+  setMes() {
+    const hoy = new Date()
+    const inicio = new Date(hoy.getFullYear(), hoy.getMonth(), 1)
+    inicio.setHours(0, 0, 0, 0)
+    const fin = new Date()
+    fin.setHours(23, 59, 59, 999)
+    this.setDateRange(inicio, fin, 'Este mes')
+  }
+
+  verDetalle(venta: any) {
+    this.ventasService.getVentaCompleta(venta.id).subscribe({
+      next: (detalle) => {
+        this.ventaDetalle = detalle
+        this.showDetalle.set(true)
+      },
+      error: (err) => console.error('Error loading detalle:', err)
+    })
+  }
+
+  cerrarDetalle() {
+    this.showDetalle.set(false)
+    this.ventaDetalle = null
+  }
+
+  onExportPdf() {
+    const ventas = this.ventas()
+    if (ventas.length === 0) {
+      this.toast('No hay ventas para exportar', 'error')
+      return
+    }
+    const suc = this.sucursales().find((s: any) => s.id === this.selectedSucursal())
+    const header: DocHeader = {
+      title: 'Reporte de Ventas',
+      subtitle: 'Saavedra Colors — Matizado de Pinturas Automotrices',
+      filters: [
+        { label: 'Sucursal', value: suc?.nombre || 'Todas' },
+        { label: 'Período', value: `${this.fechaInicioModel} a ${this.fechaFinModel}` },
+      ]
+    }
+    const columns = [
+      { header: 'N° Nota', width: 24 },
+      { header: 'Fecha', width: 38 },
+      { header: 'Cliente', width: 44 },
+      { header: 'Total', width: 22 },
+      { header: 'Desc.', width: 18 },
+      { header: 'Método', width: 22 },
+      { header: 'Anulada', width: 18 },
+    ]
+    const data = ventas.map((v: any) => ({
+      0: v.numero_nota,
+      1: new Date(v.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
+      2: v.cliente_nombre || 'Consumidor Final',
+      3: `Bs ${Number(v.total).toFixed(2)}`,
+      4: v.descuento ? `Bs ${Number(v.descuento).toFixed(2)}` : '-',
+      5: v.metodo_pago,
+      6: v.anulada ? 'SÍ' : 'NO',
+    }))
+    this.reportingService.generarPdf(header, columns, data, `ventas_${this.formatDate(new Date())}.pdf`)
+  }
+
+  onImprimirPdf() {
+    const ventas = this.ventas()
+    if (ventas.length === 0) {
+      this.toast('No hay ventas para imprimir', 'error')
+      return
+    }
+    const suc = this.sucursales().find((s: any) => s.id === this.selectedSucursal())
+    const header: DocHeader = {
+      title: 'Reporte de Ventas',
+      subtitle: 'Saavedra Colors — Matizado de Pinturas Automotrices',
+      filters: [
+        { label: 'Sucursal', value: suc?.nombre || 'Todas' },
+        { label: 'Período', value: `${this.fechaInicioModel} a ${this.fechaFinModel}` },
+      ]
+    }
+    const columns = [
+      { header: 'N° Nota', width: 24 },
+      { header: 'Fecha', width: 38 },
+      { header: 'Cliente', width: 44 },
+      { header: 'Total', width: 22 },
+      { header: 'Desc.', width: 18 },
+      { header: 'Método', width: 22 },
+      { header: 'Anulada', width: 18 },
+    ]
+    const data = ventas.map((v: any) => ({
+      0: v.numero_nota,
+      1: new Date(v.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
+      2: v.cliente_nombre || 'Consumidor Final',
+      3: `Bs ${Number(v.total).toFixed(2)}`,
+      4: v.descuento ? `Bs ${Number(v.descuento).toFixed(2)}` : '-',
+      5: v.metodo_pago,
+      6: v.anulada ? 'SÍ' : 'NO',
+    }))
+    this.reportingService.imprimirPdf(header, columns, data, `ventas_${this.formatDate(new Date())}.pdf`)
+  }
+
+  onExportExcel() {
+    const ventas = this.ventas()
+    if (ventas.length === 0) {
+      this.toast('No hay ventas para exportar', 'error')
+      return
+    }
+    const suc = this.sucursales().find((s: any) => s.id === this.selectedSucursal())
+    const header: DocHeader = {
+      title: 'Reporte de Ventas',
+      subtitle: 'Saavedra Colors',
+      filters: [
+        { label: 'Sucursal', value: suc?.nombre || 'Todas' },
+        { label: 'Desde', value: this.fechaInicioModel },
+        { label: 'Hasta', value: this.fechaFinModel },
+      ]
+    }
+    const columns = [
+      { key: 'numero_nota', header: 'N° Nota' },
+      { key: 'fecha', header: 'Fecha' },
+      { key: 'cliente', header: 'Cliente' },
+      { key: 'nit', header: 'NIT' },
+      { key: 'total', header: 'Total (Bs)' },
+      { key: 'descuento', header: 'Descuento' },
+      { key: 'metodo', header: 'Método' },
+      { key: 'usuario', header: 'Usuario' },
+      { key: 'anulada', header: 'Anulada' },
+    ]
+    const data = ventas.map((v: any) => ({
+      numero_nota: v.numero_nota,
+      fecha: new Date(v.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
+      cliente: v.cliente_nombre || 'Consumidor Final',
+      nit: v.cliente_nit || '',
+      total: v.total,
+      descuento: v.descuento || 0,
+      metodo: v.metodo_pago,
+      usuario: v.usuario_nombre || '',
+      anulada: v.anulada ? 'SÍ' : 'NO',
+    }))
+    this.reportingService.generarExcel(header, columns, data, `ventas_${this.formatDate(new Date())}.xlsx`)
+  }
+
+  onPrint() {
+    this.onImprimirPdf()
+  }
+
+imprimirTicket(venta: any) {
+    this.ventasService.getVentaCompleta(venta.id).subscribe({
+      next: (detalle) => this.generarTicketHtml(detalle),
+      error: (err) => this.toast('Error cargando venta para ticket', 'error')
+    });
+  }
+
+  imprimirNota(venta: any) {
+    this.ventasService.getVentaCompleta(venta.id).subscribe({
+      next: (detalle) => this.generarNotaHtml(detalle),
+      error: (err) => this.toast('Error cargando venta para nota', 'error')
+    });
+  }
+
+  private generarTicketHtml(detalle: any) {
+    const items = detalle.detalles || [];
+    const subtotal = Number(detalle.subtotal || (detalle.total + (detalle.descuento || 0)));
+    const descuentoVal = detalle.descuento_tipo === '%'
+      ? subtotal * Number(detalle.descuento) / 100
+      : Number(detalle.descuento || 0);
+    const html = `<!DOCTYPE html><html><head>
+<title>Ticket ${detalle.numero_nota}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  @media print {
+    @page { margin: 0; }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+  body { font-family: 'Courier New', Courier, monospace; width: 280px; margin: 0 auto; padding: 8px 6px; font-size: 12px; background: #fff; color: #000; }
+  .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 8px; }
+  .header h2 { color: #000; font-size: 16px; margin-bottom: 2px; }
+  .header p { font-size: 10px; color: #000; margin: 0; }
+  .info-row { display: flex; justify-content: space-between; font-size: 11px; margin: 2px 0; color: #000; }
+  .info-row strong { color: #000; }
+  .divider { border-top: 1px dashed #000; margin: 5px 0; }
+  .item-row { display: flex; justify-content: space-between; font-size: 11px; margin: 2px 0; color: #000; }
+  .item-name { flex: 1; max-width: 160px; word-break: break-word; }
+  .item-price { text-align: right; min-width: 70px; }
+  .total-section { border-top: 2px solid #000; margin-top: 5px; padding-top: 5px; }
+  .total-row { display: flex; justify-content: space-between; font-size: 12px; margin: 2px 0; color: #000; }
+  .grand-total { font-size: 15px; font-weight: bold; color: #000; }
+  .footer { text-align: center; font-size: 10px; color: #000; margin-top: 10px; padding-top: 5px; border-top: 1px dashed #000; }
+  .footer p { margin: 2px 0; }
+  .nota-label { font-size: 9px; color: #000; text-align: center; margin: 2px 0; }
+</style>
+</head><body>
+<div class="header">
+  <h2>SAAVEDRA COLORS</h2>
+  <p>Matizado de Pinturas Automotrices</p>
+</div>
+<div class="nota-label">— ${detalle.numero_nota} —</div>
+<div class="info-row"><strong>Fecha:</strong><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
+<div class="info-row"><strong>Atendido:</strong><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || '-'}</span></div>
+${detalle.cliente_nombre ? `<div class="info-row"><strong>Cliente:</strong><span>${detalle.cliente_nombre}</span></div>` : ''}
+${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${detalle.cliente_nit}</span></div>` : ''}
+<div class="divider"></div>
+<div class="item-row"><strong>DESCRIPCION</strong><strong class="item-price">IMPORTE</strong></div>
+${items.map((i: any) => `
+<div class="item-row">
+  <span class="item-name">${i.cantidad} x ${(i.producto_nombre || i.producto_id || '').substring(0, 22)}</span>
+  <span class="item-price">Bs ${Number(i.subtotal || 0).toFixed(2)}</span>
+</div>`).join('')}
+<div class="divider"></div>
+<div class="total-section">
+  <div class="total-row"><span>Subtotal:</span><span>Bs ${subtotal.toFixed(2)}</span></div>
+  ${descuentoVal > 0 ? `<div class="total-row"><span>Descuento:</span><span>-Bs ${descuentoVal.toFixed(2)}</span></div>` : ''}
+  <div class="total-row grand-total"><span>TOTAL:</span><span>Bs ${Number(detalle.total || 0).toFixed(2)}</span></div>
+</div>
+<div class="divider"></div>
+<div class="info-row"><strong>Metodo:</strong><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
+<div class="footer">
+  <p>Gracias por su compra!</p>
+  <p>conserva su ticket como comprobante</p>
+</div>
+</body></html>`;
+    const w = window.open('', '_blank');
+    if (w) { w.document.write(html); w.document.close(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
+  }
+
+  private generarNotaHtml(detalle: any) {
+    const items = detalle.detalles || [];
+    const subtotal = Number(detalle.subtotal || (detalle.total + (detalle.descuento || 0)));
+    const descuentoVal = detalle.descuento_tipo === '%'
+      ? subtotal * Number(detalle.descuento) / 100
+      : Number(detalle.descuento || 0);
+    const html = `<!DOCTYPE html><html><head>
+<title>Nota de Venta ${detalle.numero_nota}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  @media print {
+    @page { size: letter; margin: 15mm; }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+  body { font-family: Arial, sans-serif; max-width: 210mm; width: 100%; margin: 0 auto; padding: 20px 40px; box-sizing: border-box; font-size: 11px; color: #000; }
+  .brand-bar { background: #fff; padding: 14px 16px; border-bottom: 2px solid #E8000E; display: flex; align-items: center; justify-content: space-between; }
+  .brand-bar .brand-left { font-size: 18px; font-weight: 800; color: #000; letter-spacing: 0.5px; }
+  .brand-bar .brand-right { font-size: 10px; color: #444; text-align: right; }
+  .doc-title { text-align: center; font-size: 18px; font-weight: 800; color: #000; margin: 18px 0 4px; letter-spacing: 1px; }
+  .doc-subtitle { text-align: center; font-size: 10px; color: #555; margin-bottom: 14px; }
+  .meta-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .meta-box { background: #fff; border: 1px solid #ccc; border-radius: 2px; padding: 8px 10px; }
+  .meta-box label { font-size: 9px; text-transform: uppercase; color: #888; letter-spacing: .05em; display: block; margin-bottom: 2px; }
+  .meta-box span { font-size: 12px; font-weight: 600; color: #000; }
+  table { width: 100%; max-width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+  thead th { background: #f0f0f0; color: #000; padding: 7px 10px; text-align: left; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; border-bottom: 1px solid #ccc; }
+  tbody td { padding: 6px 10px; border-bottom: 1px solid #e0e0e0; font-size: 11px; color: #000; }
+  tbody tr:nth-child(even) td { background: #fafafa; }
+  .text-right { text-align: right; }
+  .totals-section { display: flex; justify-content: flex-end; margin-bottom: 20px; }
+  .totals-box { min-width: 260px; border: 1px solid #ccc; border-radius: 2px; overflow: hidden; }
+  .totals-box .row { display: flex; justify-content: space-between; padding: 6px 12px; font-size: 11px; color: #000; }
+  .totals-box .row:nth-child(even) { background: #f8f8f8; }
+  .totals-box .grand-total { background: #fff; color: #000; font-size: 14px; font-weight: 800; border-top: 2px solid #000; }
+  .footer-section { margin-top: 30px; padding-top: 14px; border-top: 1px solid #ccc; }
+  .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 40px; }
+  .signature-box { border-top: 1px solid #000; padding-top: 6px; text-align: center; font-size: 10px; color: #555; }
+  .signature-box strong { display: block; font-size: 11px; color: #000; margin-bottom: 2px; }
+  .doc-footer { text-align: center; font-size: 9px; color: #888; margin-top: 16px; padding-top: 8px; border-top: 1px dashed #ccc; }
+</style>
+</head><body>
+<div class="brand-bar">
+  <div class="brand-left">SAAVEDRA COLORS</div>
+  <div class="brand-right">
+    <div>Matizado de Pinturas Automotrices</div>
+    <div>${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
+  </div>
+</div>
+<div class="doc-title">NOTA DE VENTA</div>
+<div class="doc-subtitle">N. ${detalle.numero_nota}${detalle.anulada ? ' — ANULADA' : ''}</div>
+<div class="meta-grid">
+  <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
+  <div class="meta-box"><label>Atendido por</label><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema'}</span></div>
+  <div class="meta-box"><label>Metodo de Pago</label><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
+</div>
+${detalle.cliente_nombre ? `
+<div class="meta-grid">
+  <div class="meta-box"><label>Cliente</label><span>${detalle.cliente_nombre}</span></div>
+  ${detalle.cliente_nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${detalle.cliente_nit}</span></div>` : '<div class="meta-box"></div>'}
+  <div class="meta-box"><label>Cant. Items</label><span>${items.length}</span></div>
+</div>` : ''}
+<table>
+  <thead><tr>
+    <th>#</th><th>Producto</th><th>Cant.</th><th>P. Unit.</th><th class="text-right">Subtotal</th>
+  </tr></thead>
+  <tbody>
+    ${items.map((i: any, idx: number) => `<tr>
+      <td>${idx + 1}</td>
+      <td>${i.producto_nombre || i.producto_id || ''}${i.nota_adicional ? `<br><small style="color:#555">${i.nota_adicional}</small>` : ''}</td>
+      <td>${i.cantidad}</td>
+      <td>Bs ${Number(i.precio_unitario || 0).toFixed(2)}</td>
+      <td class="text-right">Bs ${Number(i.subtotal || 0).toFixed(2)}</td>
+    </tr>`).join('')}
+  </tbody>
+</table>
+<div class="totals-section">
+  <div class="totals-box">
+    <div class="row"><span>Subtotal:</span><span>Bs ${subtotal.toFixed(2)}</span></div>
+    ${descuentoVal > 0 ? `<div class="row"><span>Descuento:</span><span>-Bs ${descuentoVal.toFixed(2)}</span></div>` : ''}
+    <div class="row grand-total"><span>TOTAL:</span><span>Bs ${Number(detalle.total || 0).toFixed(2)}</span></div>
+  </div>
+</div>
+<div class="footer-section">
+  <div class="signatures">
+    <div class="signature-box"><strong>Vendedor</strong>Nombre y Firma</div>
+    <div class="signature-box"><strong>Cliente</strong>Nombre y Firma</div>
+  </div>
+</div>
+<div class="doc-footer">Saavedra Colors — Sistema POS — Matizado de Pinturas Automotrices</div>
+</body></html>`;
+    const w = window.open('', '_blank');
+    if (w) { w.document.write(html); w.document.close(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
+  }
+
+  abrirImprimir(venta: any) {
+    this.ventasService.getVentaCompleta(venta.id).subscribe({
+      next: (detalle) => {
+        this.ventaDetalle = detalle;
+        this.showDetalle.set(true);
+      },
+      error: (err) => console.error('Error cargando venta:', err)
+    });
+  }
+
+  getMetodoBadgeClass(metodo: string): string {
+    switch (metodo) {
+      case 'efectivo': return 'badge-efectivo'
+      case 'tarjeta': return 'badge-tarjeta'
+      case 'qr': return 'badge-qr'
+      default: return 'badge-default'
+    }
+  }
+
+  abrirAnular(venta: any) {
+    if (!this.canAnularVentas()) return;
+    this.ventasService.getVentaCompleta(venta.id).subscribe({
+      next: (detalle) => {
+        this.ventaAnular = detalle
+        this.motivoAnulacion = ''
+        this.showAnular.set(true)
+      }
+    })
+  }
+
+  cerrarAnular() {
+    this.showAnular.set(false)
+    this.ventaAnular = null
+    this.motivoAnulacion = ''
+  }
+
+  confirmarAnular() {
+    if (!this.motivoAnulacion.trim()) {
+      return
+    }
+    this.loadingAnular.set(true)
+    this.ventasService.anularVenta(this.ventaAnular.id, this.motivoAnulacion).subscribe({
+      next: () => {
+        this.loadingAnular.set(false)
+        this.cerrarAnular()
+        this.loadVentas()
+        this.toast('Venta anulada correctamente')
+      },
+      error: (err) => {
+        this.loadingAnular.set(false)
+        this.toast(getErrorMessage(err, 'Error al anular venta'), 'error')
+      }
+    })
+  }
+
+  toast(msg: string, tipo: 'success' | 'error' = 'success') {
+    this.snackBar.open(msg, 'Cerrar', {
+      duration: 3500,
+      panelClass: tipo === 'error' ? ['snack-error'] : ['snack-success'],
+    })
+  }
+
+  ordenar(col: 'nota' | 'fecha' | 'cliente' | 'total' | 'metodo' | 'usuario') {
+    if (this.sortCol() === col) {
+      this.sortDir.set(this.sortDir() === 'asc' ? 'desc' : 'asc');
+      return;
+    }
+    this.sortCol.set(col);
+    // Sensible defaults
+    this.sortDir.set(col === 'fecha' ? 'desc' : 'asc');
+  }
+}

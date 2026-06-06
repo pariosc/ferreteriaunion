@@ -1,0 +1,72 @@
+@use '../../../_styles-crud';
+
+:host {
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+.tabs-header {
+  display: flex;
+  background: var(--white);
+  border-bottom: 2px solid var(--border);
+  padding: 0 16px;
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border: none;
+  background: transparent;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  position: relative;
+  transition: color 160ms;
+  white-space: nowrap;
+  &:hover { color: var(--text); }
+  &.active {
+    color: var(--red);
+    font-weight: 600;
+    &::after {
+      content: '';
+      position: absolute;
+      bottom: -2px;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--red);
+    }
+  }
+}
+
+.tab-content { padding-top: 8px; }
+
+.table-wrap { overflow-x: auto; }
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.action-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 130ms;
+  mat-icon { font-size: 16px; width: 16px; height: 16px; color: var(--muted); }
+  &:hover { background: var(--red-dim); mat-icon { color: var(--red); } }
+}
+
+.tab-content {
+  padding-top: 8px;
+}

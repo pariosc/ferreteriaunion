@@ -1,0 +1,433 @@
+// ── Saavedra Colors Design System ──────────────────────────────────
+// Reglas de uso:
+// 1. Angular Material: controles complejos (inputs, selects, menus, dialogs, tooltips, toggles).
+// 2. CSS propio: layouts, KPIs, dashboards, POS, tablas comerciales y bloques operativos.
+// 3. Preferir estas clases reutilizables antes de crear estilos nuevos por pantalla.
+// 4. Todo bloque nuevo debe soportar mobile: min-width: 0, wrap de textos y acciones apilables.
+// 5. Evitar ::ng-deep salvo para overrides necesarios de Angular Material.
+// ──────────────────────────────────────────────────────────────────
+
+// ── 1. CSS Variables (copy to each :host if needed, or rely on global) ──
+:root {
+  --ds-red: #E8000E;
+  --ds-red-dim: rgba(232, 0, 14, 0.08);
+  --ds-border: #E5E7EB;
+  --ds-bg: #F3F4F6;
+  --ds-white: #FFFFFF;
+  --ds-text: #111827;
+  --ds-text2: #374151;
+  --ds-muted: #6B7280;
+  --ds-surface: #F9FAFB;
+  --ds-radius: 10px;
+  --ds-success: #059669;
+  --ds-warn: #D97706;
+  --ds-danger: #DC2626;
+  --ds-shadow: 0 10px 22px rgba(17, 24, 39, 0.06);
+  --ds-shadow-strong: 0 14px 30px rgba(17, 24, 39, 0.08);
+  --ds-gap: 12px;
+  --ds-page-max: 1400px;
+}
+
+// ── 1.1. Base Utilities ───────────────────────────────────────────
+.ds-page {
+  width: 100%;
+  max-width: var(--ds-page-max);
+  margin: 0 auto;
+  padding: 24px;
+  min-width: 0;
+}
+
+.ds-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ds-page-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 900;
+  color: var(--ds-text);
+  overflow-wrap: anywhere;
+}
+
+.ds-page-subtitle {
+  margin: 2px 0 0;
+  color: var(--ds-muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.ds-panel {
+  min-width: 0;
+  margin-top: 12px;
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  background: var(--ds-white);
+  box-shadow: var(--ds-shadow);
+}
+
+.ds-panel-title {
+  margin: 0 0 10px;
+  font-size: 0.95rem;
+  font-weight: 900;
+  color: var(--ds-text);
+  overflow-wrap: anywhere;
+}
+
+.ds-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ds-gap);
+  min-width: 0;
+}
+
+.ds-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ds-actions button {
+  min-width: 0;
+}
+
+// ── 2. Toolbar ─────────────────────────────────────────────────────
+.ds-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-white);
+  flex-wrap: wrap;
+}
+
+.ds-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-gap);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ds-toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ds-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+// ── 3. Date Capsule ───────────────────────────────────────────────
+.ds-date-capsule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  padding: 0 12px;
+  height: 40px;
+  background: var(--ds-white);
+  transition: border-color 160ms;
+  flex-shrink: 0;
+
+  &:hover { border-color: #9CA3AF; }
+}
+
+.ds-date-capsule-icon {
+  font-size: 16px;
+  width: 16px;
+  height: 16px;
+  color: #9CA3AF;
+  flex-shrink: 0;
+}
+
+.ds-date-capsule-input {
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 0.82rem;
+  color: var(--ds-text2);
+  cursor: pointer;
+  padding: 0;
+  width: 105px;
+  color-scheme: light;
+}
+
+.ds-date-capsule-sep {
+  color: #d1d5db;
+  font-size: 1rem;
+}
+
+// ── 4. Toggle Group ───────────────────────────────────────────────
+.ds-toggle-group {
+  display: flex;
+  border: 1.5px solid var(--ds-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--ds-surface);
+  height: 40px;
+  flex-shrink: 0;
+}
+
+.ds-toggle-btn {
+  padding: 0 14px;
+  border: none;
+  background: transparent;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ds-muted);
+  cursor: pointer;
+  transition: all 160ms;
+  white-space: nowrap;
+
+  &:hover { background: #E5E7EB; color: var(--ds-text); }
+
+  &.active {
+    background: var(--ds-red);
+    color: white;
+  }
+}
+
+// ── 5. Table Headers ──────────────────────────────────────────────
+.ds-table th,
+.ds-table-header {
+  padding: 10px 14px;
+  text-align: left;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--ds-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  background: var(--ds-surface);
+  border-bottom: 1.5px solid var(--ds-border);
+  white-space: nowrap;
+}
+
+.ds-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ds-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+// ── 6. Table Rows ──────────────────────────────────────────────────
+.ds-table td {
+  padding: 10px 14px;
+  font-size: 0.875rem;
+  color: var(--ds-text2);
+  border-bottom: 1px solid #F3F4F6;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.ds-table tr:hover td {
+  background: #FAFAFA;
+}
+
+.ds-table tr:last-child td {
+  border-bottom: none;
+}
+
+// ── 7. Export Buttons (mat-icon-button with inline color) ────────
+.ds-export-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1.5px solid var(--ds-border);
+  border-radius: 8px;
+  padding: 3px;
+  background: var(--ds-white);
+  flex-shrink: 0;
+}
+
+// ── 8. Result Count ────────────────────────────────────────────────
+.ds-result-count {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ds-muted);
+  white-space: nowrap;
+}
+
+// ── 9. Search Box ─────────────────────────────────────────────────
+.ds-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--ds-surface);
+  border: 1.5px solid var(--ds-border);
+  border-radius: 8px;
+  padding: 0 12px;
+  height: 40px;
+  min-width: 200px;
+  max-width: 320px;
+  flex: 1;
+  transition: border-color 160ms;
+
+  &.focused, &:focus-within {
+    border-color: var(--ds-red);
+    background: var(--ds-white);
+    box-shadow: 0 0 0 3px var(--ds-red-dim);
+  }
+
+  mat-icon {
+    font-size: 18px;
+    color: var(--ds-muted);
+    flex-shrink: 0;
+  }
+
+  input {
+    flex: 1;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 0.875rem;
+    color: var(--ds-text);
+    &::placeholder { color: #B0B8C4; }
+  }
+
+  .search-clear {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    display: flex;
+    color: var(--ds-muted);
+    &:hover { color: var(--ds-text); }
+    mat-icon { font-size: 16px; }
+  }
+}
+
+// ── 10. KPI Cards ─────────────────────────────────────────────────
+.ds-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--ds-gap);
+  min-width: 0;
+}
+
+.ds-kpi-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  background: var(--ds-white);
+  box-shadow: var(--ds-shadow);
+}
+
+.ds-kpi-icon {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--ds-red-dim);
+  color: var(--ds-red);
+}
+
+.ds-kpi-body { min-width: 0; }
+.ds-kpi-label { font-size: 0.76rem; font-weight: 800; color: var(--ds-muted); text-transform: uppercase; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+.ds-kpi-value { font-size: 1.12rem; font-weight: 900; color: var(--ds-text); overflow-wrap: anywhere; }
+
+// ── 11. Mobile Standards ──────────────────────────────────────────
+.ds-mobile-cards {
+  @media (max-width: 768px) {
+    display: block;
+    min-width: 0;
+
+    thead { display: none; }
+    tbody, tr, td { display: block; width: 100%; max-width: 100%; }
+    tbody { padding: 12px; box-sizing: border-box; }
+
+    tr {
+      margin-bottom: 12px;
+      overflow: hidden;
+      border: 1px solid var(--ds-border);
+      border-radius: 12px;
+      background: var(--ds-white);
+    }
+
+    td {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      min-width: 0;
+      padding: 10px 12px;
+      text-align: right;
+      border-bottom: 1px solid #F3F4F6;
+      overflow-wrap: anywhere;
+    }
+
+    td::before {
+      content: attr(data-label);
+      flex: 0 0 92px;
+      text-align: left;
+      font-size: 0.72rem;
+      font-weight: 800;
+      color: var(--ds-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    td:last-child { border-bottom: none; }
+  }
+}
+
+@media (max-width: 980px) {
+  .ds-grid-2 { grid-template-columns: 1fr; }
+  .ds-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 768px) {
+  .ds-page { padding: 12px; }
+  .ds-page-header { align-items: stretch; }
+  .ds-actions,
+  .ds-filters,
+  .ds-toolbar-left,
+  .ds-toolbar-right { width: 100%; }
+  .ds-actions > *,
+  .ds-filters > * { width: 100%; }
+  .ds-actions button,
+  .ds-filters button { justify-content: center; min-height: 42px; }
+  .ds-date-capsule { width: 100%; height: auto; min-height: 48px; flex-wrap: wrap; }
+  .ds-date-capsule-input { flex: 1 1 120px; min-width: 0; }
+  .ds-search-box { width: 100%; max-width: none; min-width: 0; }
+  .ds-kpi-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 420px) {
+  .ds-mobile-cards td {
+    display: block;
+    text-align: left;
+  }
+
+  .ds-mobile-cards td::before {
+    display: block;
+    margin-bottom: 4px;
+    flex: none;
+  }
+}

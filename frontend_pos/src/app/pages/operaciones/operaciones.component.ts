@@ -1,0 +1,1003 @@
+import { Component, signal, computed, inject } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { MatIconModule } from '@angular/material/icon';
+import { MatButtonModule } from '@angular/material/button';
+import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
+import { MatSelectModule } from '@angular/material/select';
+import { InventarioService, Producto, Almacen, Proveedor, OperacionAgrupada } from '../../services/inventario.service';
+import { ReportingService, DocHeader } from '../../services/reporting.service';
+import { AuthService } from '../../services/auth.service';
+import { getErrorMessage } from '../../utils/http-error';
+// entradas agrupadas usan /movimientos/entradas-bulk
+
+interface ItemOperacion {
+  id: string;
+  producto_id: string;
+  codigo: string;
+  nombre: string;
+  cantidad: number;
+  precio_compra: number;
+  precio_venta: number;
+  stock_actual?: number;
+  controlar_stock?: boolean;
+  equivalencia_litros?: number;
+}
+
+
+@Component({
+  selector: 'app-operaciones',
+  standalone: true,
+  imports: [
+    CommonModule, FormsModule, MatIconModule, MatButtonModule, MatSnackBarModule, MatSelectModule
+  ],
+  templateUrl: './operaciones.component.html',
+  styleUrls: ['./operaciones.component.scss']
+})
+export class Operaciones {
+
+  trackByItemId(_index: number, item: ItemOperacion) {
+    return item.id;
+  }
+  private inventarioService = inject(InventarioService);
+  private snackBar = inject(MatSnackBar);
+  private reportingService = inject(ReportingService);
+  public authService = inject(AuthService);
+
+  canOperarStock(): boolean {
+    return this.authService.canModuleAction('operaciones', 'stock_ajustar');
+  }
+  canVerEntradas(): boolean { return this.authService.canAccess(['operaciones']); }
+  canVerSalidas(): boolean { return this.authService.canAccess(['operaciones']); }
+  canVerTransferencias(): boolean { return this.authService.canAccess(['operaciones']); }
+  canVerHistorial(): boolean { return this.authService.canAccess(['operaciones']); }
+
+  productos = signal<Producto[]>([]);
+  almacenes = signal<Almacen[]>([]);
+  proveedores = signal<Proveedor[]>([]);
+  stockPorAlmacen = signal<any[]>([]);
+
+  activeTab = signal(0);
+
+  // Formularios
+  buscarCodigo = signal('');
+  sugerencias = signal<Producto[]>([]);
+  mostrarSugerencias = signal(false);
+
+  // Entrada
+  entradaAlmacen = signal<string>('');
+  entradaProveedor = signal<string>('');
+  entradaFactura = signal<string>('');
+  entradaItems = signal<ItemOperacion[]>([]);
+  entradaActualizarPrecios = signal(false);
+
+  // Salida
+  salidaAlmacen = signal<string>('');
+  salidaMotivo = signal<string>('');
+  salidaObservaciones = signal<string>('');
+  salidaItems = signal<ItemOperacion[]>([]);
+
+  // Transferencia
+  tfOrigen = signal<string>('');
+  tfDestino = signal<string>('');
+  tfResponsable = signal<string>('');
+  tfNota = signal<string>('');
+  tfItems = signal<ItemOperacion[]>([]);
+
+  loading = signal(false);
+  historialAbierto = signal<number | null>(null);
+  showModalDetalleHist = signal(false);
+  operacionDetalleHist = signal<OperacionAgrupada | null>(null);
+  operacionesHist = signal<OperacionAgrupada[]>([]);
+  operacionesHistFiltradas = computed(() => {
+    const q = this.historialBusqueda().toLowerCase().trim();
+    const tipo = this.filtroHistTipo();
+    const ordenarPor = this.historialOrdenar();
+    const dir = this.historialOrdenDir();
+    let data = this.operacionesHist().filter(op => !tipo || op.tipo_operacion === tipo);
+    if (q) {
+      data = data.filter(op => {
+        const nombres = op.detalles.map((d: any) => {
+          const p = this.productos().find(pr => pr.id === d.producto_id);
+          return p ? p.nombre : '';
+        }).join(' ');
+        return (op.numero_operacion || '').toLowerCase().includes(q) ||
+          (op.nota || '').toLowerCase().includes(q) ||
+          (op.proveedor_nombre || '').toLowerCase().includes(q) ||
+          nombres.toLowerCase().includes(q);
+      });
+    }
+    data.sort((a, b) => {
+      let valA: any, valB: any;
+      if (ordenarPor === 'fecha') {
+        valA = new Date(a.fecha).getTime();
+        valB = new Date(b.fecha).getTime();
+      } else if (ordenarPor === 'numero') {
+        valA = a.numero_operacion || '';
+        valB = b.numero_operacion || '';
+      } else {
+        valA = (a.nota || '').toLowerCase();
+        valB = (b.nota || '').toLowerCase();
+      }
+      if (valA < valB) return dir === 'asc' ? -1 : 1;
+      if (valA > valB) return dir === 'asc' ? 1 : -1;
+      return 0;
+    });
+    return data;
+  });
+  historialBusqueda = signal('');
+  historialOrdenar = signal<'fecha' | 'numero' | 'nota'>('fecha');
+  historialOrdenDir = signal<'asc' | 'desc'>('desc');
+  filtroHistTipo = signal('');
+  filtroHistTipoValue = '';
+  historialFechaInicio = signal<Date>(new Date());
+  historialFechaFin = signal<Date>(new Date());
+  historialFechaInicioModel = '';
+  historialFechaFinModel = '';
+  showModalAnularHist = signal(false);
+  showModalEditarHist = signal(false);
+  operacionEditar: OperacionAgrupada | null = null;
+  editarNota = '';
+  editarProveedorId = '';
+  editarNumeroFactura = '';
+  editarItems: any[] = [];
+  editarBusqueda = '';
+  loadingEditar = signal(false);
+  operacionAnular: OperacionAgrupada | null = null;
+  anularMotivoHist = '';
+  loadingAnular = signal(false);
+
+  // Computed
+  entradaTotalItems = computed(() => this.entradaItems().reduce((sum, item) => sum + item.cantidad, 0));
+  entradaTotalCosto = computed(() => this.entradaItems().reduce((sum, item) => sum + (item.cantidad * item.precio_compra), 0));
+
+  salidaTotalItems = computed(() => this.salidaItems().reduce((sum, item) => sum + item.cantidad, 0));
+  salidaTotalLitros = computed(() => this.salidaItems().reduce((sum, item) => sum + this.litrosItem(item), 0));
+
+  tfTotalItems = computed(() => this.tfItems().reduce((sum, item) => sum + item.cantidad, 0));
+
+  ngOnInit() {
+    this.historialFechaInicioModel = this.formatDate(this.historialFechaInicio());
+    this.historialFechaFinModel = this.formatDate(this.historialFechaFin());
+    if (this.canVerEntradas()) this.activeTab.set(0);
+    else if (this.canVerSalidas()) this.activeTab.set(1);
+    else if (this.canVerTransferencias()) this.activeTab.set(2);
+    else if (this.canVerHistorial()) this.activeTab.set(3);
+    this.loadData();
+  }
+
+  loadData() {
+    this.inventarioService.getProductos().subscribe(d => this.productos.set(d));
+    this.inventarioService.getAlmacenes().subscribe(d => this.almacenes.set(d));
+    this.inventarioService.getProveedores().subscribe(d => this.proveedores.set(d));
+    this.inventarioService.getStock().subscribe(d => this.stockPorAlmacen.set(d));
+  }
+
+  getStock(productoId: string, almacenId: string): number {
+    const stock = this.stockPorAlmacen().find(s => s.producto_id === productoId && s.almacen_id === almacenId);
+    return stock ? Number(stock.cantidad) : 0;
+  }
+
+  onBuscarInput(tab: number) {
+    const texto = this.buscarCodigo().trim().toLowerCase();
+    if (texto.length < 2) {
+      this.sugerencias.set([]);
+      this.mostrarSugerencias.set(false);
+      return;
+    }
+
+    const prods = this.productos().filter(p =>
+      p.codigo.toLowerCase().includes(texto) ||
+      p.nombre.toLowerCase().includes(texto)
+    ).slice(0, 8);
+
+    this.sugerencias.set(prods);
+    this.mostrarSugerencias.set(prods.length > 0);
+  }
+
+  seleccionarProducto(producto: Producto, tab: number) {
+    this.buscarCodigo.set('');
+    this.mostrarSugerencias.set(false);
+    this.sugerencias.set([]);
+    this.agregarProducto(producto, tab);
+  }
+
+  agregarProducto(producto: Producto, tab: number) {
+    this.buscarCodigo.set('');
+    this.mostrarSugerencias.set(false);
+    this.sugerencias.set([]);
+    
+    // Validar si es servicio/color preparado
+    if (producto.controlar_stock === false) {
+      this.toast('Este es un producto de libre stock/servicio y no puede procesarse en movimientos físicos', 'error');
+      return;
+    }
+    
+    this.agregarProductoALista(producto, tab);
+  }
+
+  agregarProductoALista(producto: Producto, tab: number) {
+    let targetItems: ItemOperacion[];
+
+    switch (tab) {
+      case 0: // Entrada
+        if (!this.entradaAlmacen()) {
+          this.toast('Seleccione un almacén primero', 'error');
+          return;
+        }
+        targetItems = [...this.entradaItems()];
+        break;
+      case 1: // Salida
+        if (!this.salidaAlmacen()) {
+          this.toast('Seleccione un almacén primero', 'error');
+          return;
+        }
+        targetItems = [...this.salidaItems()];
+        break;
+      case 2: // Transferencia
+        if (!this.tfOrigen()) {
+          this.toast('Seleccione almacén de origen primero', 'error');
+          return;
+        }
+        targetItems = [...this.tfItems()];
+        break;
+      default:
+        return;
+    }
+
+    // Verificar si ya existe - sumar cantidad
+    const existente = targetItems.find(item => item.producto_id === producto.id);
+    if (existente) {
+      existente.cantidad += 1;
+    } else {
+      const stockActual = tab === 2 ? this.getStock(producto.id, this.tfOrigen()) :
+                        tab === 1 ? this.getStock(producto.id, this.salidaAlmacen()) : 0;
+
+      const nuevoItem: ItemOperacion = {
+        id: crypto.randomUUID(),
+        producto_id: producto.id,
+        codigo: producto.codigo,
+        nombre: producto.nombre,
+        cantidad: 1,
+        precio_compra: Number(producto.precio_compra) || 0,
+        precio_venta: Number(producto.precio_venta) || 0,
+        stock_actual: stockActual,
+        controlar_stock: producto.controlar_stock,
+        equivalencia_litros: Number(producto.equivalencia_litros) || 0,
+      };
+      targetItems.push(nuevoItem);
+    }
+
+    switch (tab) {
+      case 0:
+        this.entradaItems.set(targetItems);
+        break;
+      case 1:
+        this.salidaItems.set(targetItems);
+        break;
+      case 2:
+        this.tfItems.set(targetItems);
+        break;
+    }
+  }
+
+  cerrarSugerencias() {
+    setTimeout(() => this.mostrarSugerencias.set(false), 350);
+  }
+
+  buscarYAgregar(tab: number) {
+    const codigo = this.buscarCodigo().trim().toLowerCase();
+    if (!codigo) return;
+
+    const producto = this.productos().find(p => 
+      p.codigo.toLowerCase() === codigo || 
+      p.nombre.toLowerCase().includes(codigo)
+    );
+
+    if (!producto) {
+      this.toast('Producto no encontrado', 'error');
+      return;
+    }
+
+    // Validar si es servicio/color preparado
+    if (producto.controlar_stock === false) {
+      this.toast('Este es un producto de libre stock/servicio y no puede procesarse en movimientos físicos', 'error');
+      this.buscarCodigo.set('');
+      return;
+    }
+
+    let targetItems: ItemOperacion[];
+    let items: ItemOperacion[];
+
+    switch (tab) {
+      case 0: // Entrada
+        if (!this.entradaAlmacen()) {
+          this.toast('Seleccione un almacén primero', 'error');
+          return;
+        }
+        targetItems = [...this.entradaItems()];
+        break;
+      case 1: // Salida
+        if (!this.salidaAlmacen()) {
+          this.toast('Seleccione un almacén primero', 'error');
+          return;
+        }
+        targetItems = [...this.salidaItems()];
+        break;
+      case 2: // Transferencia
+        if (!this.tfOrigen()) {
+          this.toast('Seleccione almacén de origen primero', 'error');
+          return;
+        }
+        targetItems = [...this.tfItems()];
+        break;
+      default:
+        return;
+    }
+
+    // Verificar si ya existe
+    const existente = targetItems.find(item => item.producto_id === producto.id);
+    if (existente) {
+      existente.cantidad += 1;
+    } else {
+      const stockActual = tab === 2 ? this.getStock(producto.id, this.tfOrigen()) : 
+                          tab === 1 ? this.getStock(producto.id, this.salidaAlmacen()) : 0;
+
+      const nuevoItem: ItemOperacion = {
+        id: crypto.randomUUID(),
+        producto_id: producto.id,
+        codigo: producto.codigo,
+        nombre: producto.nombre,
+        cantidad: 1,
+        precio_compra: Number(producto.precio_compra) || 0,
+        precio_venta: Number(producto.precio_venta) || 0,
+        stock_actual: stockActual,
+        controlar_stock: producto.controlar_stock,
+        equivalencia_litros: Number(producto.equivalencia_litros) || 0,
+      };
+      targetItems.push(nuevoItem);
+    }
+
+    // Actualizar según tab
+    switch (tab) {
+      case 0:
+        this.entradaItems.set(targetItems);
+        break;
+      case 1:
+        this.salidaItems.set(targetItems);
+        break;
+      case 2:
+        this.tfItems.set(targetItems);
+        break;
+    }
+
+    this.buscarCodigo.set('');
+  }
+
+  eliminarItem(tab: number, itemId: string) {
+    switch (tab) {
+      case 0:
+        this.entradaItems.set(this.entradaItems().filter(i => i.id !== itemId));
+        break;
+      case 1:
+        this.salidaItems.set(this.salidaItems().filter(i => i.id !== itemId));
+        break;
+      case 2:
+        this.tfItems.set(this.tfItems().filter(i => i.id !== itemId));
+        break;
+    }
+  }
+
+  actualizarCantidad(tab: number, itemId: string, cantidad: number) {
+    // Keep decimals; prevent negative/zero
+    if (cantidad < 0.001) cantidad = 0.001;
+
+    switch (tab) {
+      case 0:
+        this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, cantidad } : i));
+        break;
+      case 1:
+        this.salidaItems.update(items => items.map(i => i.id === itemId ? { ...i, cantidad } : i));
+        break;
+      case 2:
+        this.tfItems.update(items => items.map(i => i.id === itemId ? { ...i, cantidad } : i));
+        break;
+    }
+  }
+
+  actualizarPrecio(tab: number, itemId: string, tipo: 'compra' | 'venta', valor: number) {
+    switch (tab) {
+      case 0:
+        if (tipo === 'compra') {
+          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_compra: valor } : i));
+        } else {
+          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_venta: valor } : i));
+        }
+        break;
+    }
+  }
+
+  validarStockSalida(item: ItemOperacion): boolean {
+    const stock = this.getStock(item.producto_id, this.salidaAlmacen());
+    return item.cantidad <= stock;
+  }
+
+  litrosItem(item: ItemOperacion): number {
+    return Number((Number(item.cantidad || 0) * Number(item.equivalencia_litros || 0)).toFixed(3));
+  }
+
+  validarStockTransferencia(item: ItemOperacion): boolean {
+    const stock = this.getStock(item.producto_id, this.tfOrigen());
+    return item.cantidad <= stock;
+  }
+
+  onAlmacenSalidaChange() {
+    const almacenId = this.salidaAlmacen();
+    this.salidaItems.update(items => items.map(i => ({
+      ...i,
+      stock_actual: this.getStock(i.producto_id, almacenId)
+    })));
+  }
+
+  onAlmacenOrigenChange() {
+    const origenId = this.tfOrigen();
+    this.tfItems.update(items => items.map(i => ({
+      ...i,
+      stock_actual: this.getStock(i.producto_id, origenId)
+    })));
+  }
+
+  async procesarEntrada() {
+    if (!this.entradaAlmacen()) {
+      this.toast('Seleccione un almacén', 'error');
+      return;
+    }
+
+    if (this.entradaItems().length === 0) {
+      this.toast('Agregue productos primero', 'error');
+      return;
+    }
+
+    this.loading.set(true);
+
+    const data = {
+      almacen_id: this.entradaAlmacen(),
+      proveedor_id: this.entradaProveedor() || undefined,
+      numero_factura: this.entradaFactura() || undefined,
+      items: this.entradaItems().map(item => ({
+        producto_id: item.producto_id,
+        cantidad: item.cantidad,
+        precio_compra: item.precio_compra,
+        precio_venta: item.precio_venta,
+        actualizar_precios: this.entradaActualizarPrecios(),
+        nota: this.entradaFactura() || undefined
+      }))
+    };
+
+    this.inventarioService.registrarEntradasBulk(data).subscribe({
+      next: (res) => {
+        this.loading.set(false);
+        if (res.fallidos === 0) {
+          this.toast(`Entrada procesada: ${res.exitosos} items`, 'success');
+          this.limpiarEntrada();
+          this.loadData();
+        } else {
+          this.toast(`Procesado con errores: ${res.exitosos} ok, ${res.fallidos} fail`, 'error');
+          if (res.mensajes.length) {
+            res.mensajes.forEach(m => this.toast(m, 'error'));
+          }
+        }
+      },
+      error: (err) => {
+        this.loading.set(false);
+        this.toast(getErrorMessage(err, 'Error al procesar entrada'), 'error');
+      }
+    });
+  }
+
+  async procesarSalida() {
+    if (!this.salidaAlmacen() || !this.salidaMotivo()) {
+      this.toast('Seleccione almacén y motivo', 'error');
+      return;
+    }
+
+    if (this.salidaItems().length === 0) {
+      this.toast('Agregue productos primero', 'error');
+      return;
+    }
+
+    // Validar stock
+    for (const item of this.salidaItems()) {
+      if (!this.validarStockSalida(item)) {
+        this.toast(`Stock insuficiente para ${item.nombre}`, 'error');
+        return;
+      }
+    }
+
+    this.loading.set(true);
+
+    const data = {
+      almacen_id: this.salidaAlmacen(),
+      motivo: this.salidaMotivo(),
+      observaciones: this.salidaObservaciones() || undefined,
+      items: this.salidaItems().map(item => ({
+        producto_id: item.producto_id,
+        cantidad: item.cantidad,
+        razon: 'Salida por ' + this.salidaMotivo()
+      }))
+    };
+
+    this.inventarioService.registrarSalidasBulk(data).subscribe({
+      next: (res) => {
+        this.loading.set(false);
+        if (res.fallidos === 0) {
+          this.toast(`Salida procesada: ${res.exitosos} items`, 'success');
+          this.limpiarSalida();
+          this.loadData();
+        } else {
+          this.toast(`Procesado con errores: ${res.exitosos} ok, ${res.fallidos} fail`, 'error');
+        }
+      },
+      error: (err) => {
+        this.loading.set(false);
+        this.toast(getErrorMessage(err, 'Error al procesar salida'), 'error');
+      }
+    });
+  }
+
+  async procesarTransferencia() {
+    if (!this.tfOrigen() || !this.tfDestino()) {
+      this.toast('Seleccione origen y destino', 'error');
+      return;
+    }
+
+    if (this.tfOrigen() === this.tfDestino()) {
+      this.toast('Origen y destino deben ser diferentes', 'error');
+      return;
+    }
+
+    if (this.tfItems().length === 0) {
+      this.toast('Agregue productos primero', 'error');
+      return;
+    }
+
+    // Validar stock
+    for (const item of this.tfItems()) {
+      if (!this.validarStockTransferencia(item)) {
+        this.toast(`Stock insuficiente para ${item.nombre}`, 'error');
+        return;
+      }
+    }
+
+    this.loading.set(true);
+
+    const data = {
+      almacen_origen_id: this.tfOrigen(),
+      almacen_destino_id: this.tfDestino(),
+      nota: this.tfNota() || undefined,
+      detalles: this.tfItems().map(item => ({
+        producto_id: item.producto_id,
+        cantidad: item.cantidad
+      }))
+    };
+
+    this.inventarioService.createTransferencia(data).subscribe({
+      next: (res) => {
+        this.inventarioService.confirmarTransferencia(res.id).subscribe({
+          next: () => {
+            this.loading.set(false);
+            this.toast('Transferencia completada', 'success');
+            this.limpiarTransferencia();
+            this.loadData();
+          },
+          error: (err) => {
+            this.loading.set(false);
+            this.toast(getErrorMessage(err, 'Error al confirmar transferencia'), 'error');
+          }
+        });
+      },
+      error: (err) => {
+        this.loading.set(false);
+        this.toast(getErrorMessage(err, 'Error al crear transferencia'), 'error');
+      }
+    });
+  }
+
+  limpiarEntrada() {
+    this.entradaAlmacen.set('');
+    this.entradaProveedor.set('');
+    this.entradaFactura.set('');
+    this.entradaItems.set([]);
+    this.entradaActualizarPrecios.set(false);
+  }
+
+  limpiarSalida() {
+    this.salidaAlmacen.set('');
+    this.salidaMotivo.set('');
+    this.salidaObservaciones.set('');
+    this.salidaItems.set([]);
+  }
+
+  limpiarTransferencia() {
+    this.tfOrigen.set('');
+    this.tfDestino.set('');
+    this.tfResponsable.set('');
+    this.tfNota.set('');
+    this.tfItems.set([]);
+  }
+
+  toast(message: string, type: 'success' | 'error' = 'success') {
+    this.snackBar.open(message, 'Cerrar', {
+      duration: 3000,
+      horizontalPosition: 'end',
+      verticalPosition: 'top',
+      panelClass: type === 'success' ? ['snack-success'] : ['snack-error']
+    });
+  }
+
+  setTabHistorial(tab: number) {
+    this.activeTab.set(tab);
+    this.loadHistorial();
+  }
+
+  loadHistorial() {
+    const tipo = this.filtroHistTipo() || undefined;
+    const params: any = {};
+    if (tipo) params.tipo_operacion = tipo;
+    const desde = this.formatDate(this.historialFechaInicio());
+    const hasta = this.formatDate(this.historialFechaFin());
+    if (desde) params.fecha_desde = desde;
+    if (hasta) params.fecha_hasta = hasta;
+    this.loading.set(true);
+    this.inventarioService.getOperacionesAgrupadas(params).subscribe({
+      next: (data) => {
+        this.operacionesHist.set(data);
+        this.loading.set(false);
+      },
+      error: () => {
+        this.operacionesHist.set([]);
+        this.loading.set(false);
+      }
+    });
+  }
+
+  formatDate(d: Date): string {
+    const ye = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const da = String(d.getDate()).padStart(2, '0');
+    return `${ye}-${mo}-${da}`;
+  }
+
+  onHistFechaInicioChange(event: any) {
+    const val = event.target.value;
+    if (val) {
+      this.historialFechaInicioModel = val;
+      this.historialFechaInicio.set(new Date(val + 'T00:00:00'));
+      this.filtrarHistorial();
+    }
+  }
+
+  onHistFechaFinChange(event: any) {
+    const val = event.target.value;
+    if (val) {
+      this.historialFechaFinModel = val;
+      this.historialFechaFin.set(new Date(val + 'T00:00:00'));
+      this.filtrarHistorial();
+    }
+  }
+
+  onFiltroTipoChange(val: string) {
+    this.filtroHistTipo.set(val);
+    this.loadHistorial();
+  }
+
+  setHistHoy() {
+    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+    const fin = new Date(); fin.setHours(23, 59, 59, 999);
+    this.historialFechaInicio.set(hoy);
+    this.historialFechaFin.set(fin);
+    this.historialFechaInicioModel = this.formatDate(hoy);
+    this.historialFechaFinModel = this.formatDate(fin);
+    this.loadHistorial();
+  }
+
+  setHistSemana() {
+    const hoy = new Date();
+    const ini = new Date(hoy); ini.setDate(hoy.getDate() - 7); ini.setHours(0, 0, 0, 0);
+    const fin = new Date(); fin.setHours(23, 59, 59, 999);
+    this.historialFechaInicio.set(ini);
+    this.historialFechaFin.set(fin);
+    this.historialFechaInicioModel = this.formatDate(ini);
+    this.historialFechaFinModel = this.formatDate(fin);
+    this.loadHistorial();
+  }
+
+  setHistMes() {
+    const hoy = new Date();
+    const ini = new Date(hoy.getFullYear(), hoy.getMonth(), 1); ini.setHours(0, 0, 0, 0);
+    const fin = new Date(); fin.setHours(23, 59, 59, 999);
+    this.historialFechaInicio.set(ini);
+    this.historialFechaFin.set(fin);
+    this.historialFechaInicioModel = this.formatDate(ini);
+    this.historialFechaFinModel = this.formatDate(fin);
+    this.loadHistorial();
+  }
+
+  filtrarHistorial() {
+    this.loadHistorial();
+  }
+
+  toggleHistorialDetalle(index: number) {
+    if (this.historialAbierto() === index) {
+      this.historialAbierto.set(null);
+    } else {
+      this.historialAbierto.set(index);
+    }
+  }
+
+  abrirDetalleHistorial(op: OperacionAgrupada) {
+    this.operacionDetalleHist.set(op);
+    this.showModalDetalleHist.set(true);
+  }
+
+  cerrarDetalleHistorial() {
+    this.showModalDetalleHist.set(false);
+    this.operacionDetalleHist.set(null);
+  }
+
+  getProductoNombre(id: string): string {
+    return this.productos().find(p => p.id === id)?.nombre ?? id;
+  }
+
+  getProductoCodigo(id: string): string {
+    return this.productos().find(p => p.id === id)?.codigo ?? '';
+  }
+
+  ordenarHistorial(col: 'fecha' | 'numero' | 'nota') {
+    if (this.historialOrdenar() === col) {
+      this.historialOrdenDir.set(this.historialOrdenDir() === 'asc' ? 'desc' : 'asc');
+    } else {
+      this.historialOrdenar.set(col);
+      this.historialOrdenDir.set('desc');
+    }
+  }
+
+  isVentaOperacion(op: OperacionAgrupada): boolean {
+    return !!(op.numero_operacion && op.numero_operacion.startsWith('VTA-'));
+  }
+
+  abrirAnularHistorial(op: OperacionAgrupada) {
+    this.operacionAnular = op;
+    this.anularMotivoHist = '';
+    this.showModalAnularHist.set(true);
+  }
+
+  abrirEditarHistorial(op: OperacionAgrupada) {
+    this.operacionEditar = op;
+    this.editarNota = op.nota || '';
+    this.editarProveedorId = '';
+    this.editarNumeroFactura = op.numero_factura || '';
+    this.editarItems = op.detalles.map((d: any) => ({
+      producto_id: d.producto_id,
+      cantidad: d.cantidad,
+      precio_compra: d.precio_compra || 0,
+      precio_venta: d.precio_venta || 0,
+      nota: d.nota || ''
+    }));
+    this.editarBusqueda = '';
+    this.showModalEditarHist.set(true);
+  }
+
+  guardarEditarHistorial() {
+    if (!this.operacionEditar) return;
+    if (this.editarItems.length === 0) { this.toast('Debe haber al menos un producto', 'error'); return; }
+    this.loadingEditar.set(true);
+    const data: any = {};
+    data.nota = this.editarNota;
+    data.numero_factura = this.editarNumeroFactura;
+    if (this.editarProveedorId) data.proveedor_id = this.editarProveedorId;
+    data.items = this.editarItems.map((item: any) => ({
+      producto_id: item.producto_id,
+      cantidad: item.cantidad,
+      precio_compra: item.precio_compra,
+      precio_venta: item.precio_venta,
+      nota: item.nota
+    }));
+    
+    this.inventarioService.editarOperacion(this.operacionEditar.operacion_id!, data).subscribe({
+      next: () => {
+        this.loadingEditar.set(false);
+        this.showModalEditarHist.set(false);
+        this.toast('Operación editada correctamente');
+        this.loadHistorial();
+        this.loadData();
+      },
+      error: (err) => {
+        this.loadingEditar.set(false);
+        this.toast(getErrorMessage(err, 'Error al editar operación'), 'error');
+      }
+    });
+  }
+
+  eliminarItemEditar(index: number) {
+    this.editarItems.splice(index, 1);
+  }
+
+  getProductoNombreEditar(producto_id: string): string {
+    return this.productos().find(p => p.id === producto_id)?.nombre || producto_id;
+  }
+
+  getProductoCodigoEditar(producto_id: string): string {
+    return this.productos().find(p => p.id === producto_id)?.codigo || '';
+  }
+
+  buscarProductoEditar() {
+    const q = this.editarBusqueda.toLowerCase().trim();
+    if (!q) return [];
+    return this.productos().filter(p => 
+      p.codigo.toLowerCase().includes(q) || p.nombre.toLowerCase().includes(q)
+    ).slice(0, 5);
+  }
+
+  agregarProductoEditar(producto: any) {
+    const exists = this.editarItems.find(i => i.producto_id === producto.id);
+    if (exists) { this.toast('Producto ya existe', 'error'); return; }
+    this.editarItems.push({
+      producto_id: producto.id,
+      cantidad: 1,
+      precio_compra: producto.precio_compra || 0,
+      precio_venta: producto.precio_venta || 0,
+      nota: ''
+    });
+    this.editarBusqueda = '';
+  }
+
+  confirmarAnularHistorial() {
+    if (!this.operacionAnular || !this.anularMotivoHist.trim()) return;
+    this.loadingAnular.set(true);
+    const op = this.operacionAnular;
+    const anular = () => {
+      this.loadingAnular.set(false);
+      this.showModalAnularHist.set(false);
+      this.toast('Operación anulada');
+      this.loadHistorial();
+      this.loadData();
+    };
+    const onError = (err: any) => {
+      this.loadingAnular.set(false);
+      this.toast(getErrorMessage(err, 'Error al anular operación'), 'error');
+    };
+    if (op.tipo === 'transferencia') {
+      this.inventarioService.anularTransferencia(op.operacion_id!, this.anularMotivoHist)
+        .subscribe({ next: anular, error: onError });
+    } else {
+      this.inventarioService.anularGrupoMovimientos(op.operacion_id!, this.anularMotivoHist)
+        .subscribe({ next: anular, error: onError });
+    }
+  }
+
+  exportarHistorialExcel() {
+    const ops = this.operacionesHist();
+    if (ops.length === 0) { this.toast('No hay datos para exportar', 'error'); return; }
+    const header: DocHeader = {
+      title: 'Historial de Operaciones',
+      subtitle: 'Saavedra Colors — Inventario',
+      filters: [
+        { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
+      ]
+    }
+    const columns = [
+      { key: 'numero', header: 'N° Operación' },
+      { key: 'tipo', header: 'Tipo' },
+      { key: 'fecha', header: 'Fecha' },
+      { key: 'items', header: 'Cant. Items' },
+      { key: 'total', header: 'Total' },
+      { key: 'nota', header: 'Nota' },
+    ]
+    const data = ops.map(op => ({
+      numero: op.numero_operacion || '-',
+      tipo: op.tipo_operacion,
+      fecha: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
+      items: op.cantidad_total,
+      total: op.total ? `Bs ${Number(op.total).toFixed(2)}` : '-',
+      nota: op.nota || '-',
+    }))
+    this.reportingService.generarExcel(header, columns, data, `historial_operaciones_${this.formatDate(new Date())}.xlsx`)
+  }
+
+  onExportarPdf() {
+    const ops = this.operacionesHistFiltradas();
+    if (ops.length === 0) { this.toast('No hay datos para exportar', 'error'); return; }
+    const header: DocHeader = {
+      title: 'Historial de Operaciones',
+      subtitle: 'Saavedra Colors — Inventario',
+      filters: [
+        { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
+      ]
+    };
+    const columns = [
+      { header: 'N° Operación', width: 32 },
+      { header: 'Tipo', width: 24 },
+      { header: 'Fecha', width: 38 },
+      { header: 'Items', width: 20 },
+      { header: 'Total', width: 24 },
+      { header: 'Nota', width: 48 },
+    ];
+    const data = ops.map(op => ({
+      numero: op.numero_operacion || '-',
+      tipo: op.tipo_operacion,
+      fecha: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
+      items: String(op.cantidad_total),
+      total: op.total ? `Bs ${Number(op.total).toFixed(2)}` : '-',
+      nota: (op.nota || '-').substring(0, 30),
+    }));
+    this.reportingService.generarPdf(header, columns, data, `historial_operaciones_${this.formatDate(new Date())}.pdf`);
+  }
+
+  imprimirHistorial() {
+    const ops = this.operacionesHist();
+    if (ops.length === 0) { this.toast('No hay operaciones para imprimir', 'error'); return; }
+    const header: DocHeader = {
+      title: 'Historial de Operaciones',
+      subtitle: 'Saavedra Colors — Inventario',
+      filters: [
+        { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
+      ]
+    };
+    const columns = [
+      { header: 'N° Operación', width: 32 },
+      { header: 'Tipo', width: 24 },
+      { header: 'Fecha', width: 38 },
+      { header: 'Items', width: 20 },
+      { header: 'Total', width: 24 },
+      { header: 'Nota', width: 48 },
+    ];
+    const data = ops.map(op => ({
+      numero: op.numero_operacion || '-',
+      tipo: op.tipo_operacion,
+      fecha: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
+      items: String(op.cantidad_total),
+      total: op.total ? `Bs ${Number(op.total).toFixed(2)}` : '-',
+      nota: (op.nota || '-').substring(0, 30),
+    }));
+    this.reportingService.imprimirPdf(header, columns, data, `historial_operaciones_${this.formatDate(new Date())}.pdf`);
+  }
+
+imprimirOperacion(op: OperacionAgrupada) {
+    const subtotal = op.detalles.reduce((sum: number, d: any) => sum + (d.cantidad * (d.precio_compra || 0)), 0);
+    const tipoLabel = op.tipo === 'entrada' ? 'Entrada' : op.tipo === 'salida' ? 'Salida' : 'Transferencia';
+    const header: DocHeader = {
+      title: `Nota de ${tipoLabel}`,
+      subtitle: op.numero_operacion || '',
+      filters: [
+        { label: 'Fecha', value: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }) },
+        ...(op.almacen_nombre ? [{ label: 'Almacén', value: op.almacen_nombre }] : []),
+        ...(op.nota ? [{ label: 'Nota', value: op.nota }] : []),
+      ]
+    };
+    const colWidths = op.tipo === 'entrada'
+      ? [{ header: 'Código', width: 30 }, { header: 'Producto', width: 80 }, { header: 'Cantidad', width: 25 }, { header: 'Costo Unit.', width: 35 }, { header: 'Subtotal', width: 35 }]
+      : [{ header: 'Código', width: 30 }, { header: 'Producto', width: 100 }, { header: 'Cantidad', width: 30 }];
+    const data = op.detalles.map((d: any) => {
+      if (op.tipo === 'entrada') {
+        return {
+          0: this.getProductoCodigo(d.producto_id),
+          1: this.getProductoNombre(d.producto_id),
+          2: d.cantidad,
+          3: `Bs ${Number(d.precio_compra || 0).toFixed(2)}`,
+          4: `Bs ${Number(d.cantidad * (d.precio_compra || 0)).toFixed(2)}`,
+        };
+      } else {
+        return {
+          0: this.getProductoCodigo(d.producto_id),
+          1: this.getProductoNombre(d.producto_id),
+          2: d.cantidad,
+        };
+      }
+    });
+    if (op.tipo === 'entrada') {
+      data.push({ 0: '', 1: '', 2: '', 3: 'TOTAL:', 4: `Bs ${subtotal.toFixed(2)}` } as any);
+    }
+    this.reportingService.imprimirPdf(header, colWidths, data, `${op.numero_operacion || 'operacion'}.pdf`);
+  }
+}

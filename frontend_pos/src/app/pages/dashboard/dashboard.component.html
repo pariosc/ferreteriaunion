@@ -1,0 +1,468 @@
+<div class="dashboard-container">
+  <div *ngIf="isLoading" class="loading-overlay">
+    <mat-spinner diameter="48"></mat-spinner>
+    <p>Cargando métricas...</p>
+  </div>
+
+  <div class="dashboard-header">
+    <div class="dashboard-header-copy">
+      <h1>Dashboard Centralizado</h1>
+      <p class="header-subtitle">Saavedra Colors • Panel operativo y comercial</p>
+    </div>
+    <div class="time-filter-group">
+      <mat-button-toggle-group
+        [value]="usingCustomRange ? null : selectedPeriod"
+        (change)="onTimeFilterChange($event.value)"
+        class="time-filter-buttons">
+        <mat-button-toggle *ngFor="let opt of timeOptions" [value]="opt.value">
+          {{ opt.label }}
+        </mat-button-toggle>
+      </mat-button-toggle-group>
+      <div class="dashboard-date-range">
+        <input type="date" [(ngModel)]="fechaInicioModel" class="dashboard-date-input">
+        <span class="dashboard-date-separator">—</span>
+        <input type="date" [(ngModel)]="fechaFinModel" class="dashboard-date-input">
+        <button class="dashboard-date-apply" (click)="aplicarRangoManual()">Aplicar</button>
+      </div>
+      <span class="dashboard-range-chip" *ngIf="usingCustomRange">Rango personalizado</span>
+      <mat-form-field appearance="outline" subscriptSizing="dynamic" class="dashboard-branch-filter" *ngIf="esAdmin()">
+        <mat-label>Sucursal</mat-label>
+        <mat-select [value]="selectedSucursalId" (selectionChange)="onSucursalFilterChange($any($event.value))">
+          <mat-option value="">General</mat-option>
+          <mat-option *ngFor="let s of sucursales" [value]="s.id">{{ s.nombre }}</mat-option>
+        </mat-select>
+      </mat-form-field>
+    </div>
+  </div>
+
+  <div class="ops-kpi-grid">
+    <div class="mini-kpi mini-kpi--operativo" *ngFor="let kpi of miniKpis; let i = index">
+      <div class="mini-kpi-icon-wrap">
+        <mat-icon class="mini-kpi-icon">{{ kpi.icon }}</mat-icon>
+      </div>
+      <div class="mini-kpi-title">{{ kpi.title }}</div>
+      <div class="mini-kpi-value">{{ kpi.value }}</div>
+      <div class="mini-kpi-change" [class.is-positive]="kpi.isPositive" [class.is-negative]="!kpi.isPositive">
+        <mat-icon>{{ kpi.isPositive ? 'arrow_upward' : 'arrow_downward' }}</mat-icon>
+        {{ kpi.isPositive ? '+' : '' }}{{ kpi.change }}%
+      </div>
+      <div class="mini-kpi-sparkline">
+        <canvas [id]="'spark' + (i + 1)"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="ops-overview-grid">
+    <div class="block-card accent-blue block-card--chart">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>show_chart</mat-icon> Ventas del Período</div>
+          <p class="block-subtitle">Comparación rápida y evolución reciente de ventas.</p>
+        </div>
+        <span class="hero-badge hero-badge--light" [class.is-negative]="!heroGrowthIsPositive">
+          <mat-icon>{{ heroGrowthIcon }}</mat-icon>
+          {{ heroGrowthIsPositive ? '+' : '' }}{{ heroGrowth }}% {{ heroGrowthLabel }}
+        </span>
+      </div>
+
+      <div class="ops-sales-summary">
+        <div class="summary-box">
+          <span class="summary-label">Período actual</span>
+          <strong>Bs {{ currentSales | number }}</strong>
+        </div>
+        <div class="summary-box">
+          <span class="summary-label">Período anterior</span>
+          <strong>Bs {{ prevSales | number }}</strong>
+        </div>
+        <div class="summary-box">
+            <span class="summary-label">Ganancia ajustada</span>
+            <strong>Bs {{ heroValue | number }}</strong>
+        </div>
+      </div>
+
+      <div class="main-chart-wrapper">
+        <canvas id="mainEvolChart"></canvas>
+      </div>
+      <div class="variation-chart-wrapper">
+        <canvas id="varMesChart"></canvas>
+      </div>
+    </div>
+
+    <div class="block-card accent-amber block-card--alerts">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>warning_amber</mat-icon> Alertas Comerciales</div>
+          <p class="block-subtitle">Señales rápidas para decidir qué revisar ahora.</p>
+        </div>
+      </div>
+      <div class="alerts-list">
+        <div class="alert-row" *ngFor="let alerta of alertasComerciales" [class]="'alert-row--' + alerta.tone">
+          <mat-icon>{{ alerta.icon }}</mat-icon>
+          <div>
+            <strong>{{ alerta.title }}</strong>
+            <span>{{ alerta.detail }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="ops-mid-grid">
+    <div class="block-card accent-emerald">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>target</mat-icon> Cumplimiento y Rentabilidad</div>
+          <p class="block-subtitle">Meta, ganancia ajustada y penalización de preparados.</p>
+        </div>
+      </div>
+      <div class="cumplimiento-header">
+        <div class="cumplimiento-stat">
+          <span class="stat-label">Ganancia ajustada</span>
+          <span class="stat-value">Bs {{ gananciaActual | number }}</span>
+        </div>
+        <div class="cumplimiento-stat">
+          <span class="stat-label">Ganancia sin ajuste</span>
+          <span class="stat-value">Bs {{ gananciaActualRaw | number }}</span>
+        </div>
+        <div class="cumplimiento-stat">
+          <span class="stat-label">Penalización preparados</span>
+          <ng-container *ngIf="!editandoPenal; else penalEdit">
+            <span class="stat-value">
+              {{ penalizacionPreparadosPct | number:'1.0-2' }}%
+              <mat-icon class="edit-meta-icon" *ngIf="puedeEditarConfiguracionSucursal()" (click)="iniciarEditarPenal()">edit</mat-icon>
+            </span>
+          </ng-container>
+          <ng-template #penalEdit>
+            <div class="meta-edit-row">
+              <input type="number" class="meta-input" [(ngModel)]="penalInputValue" min="0" max="100" step="0.5">
+              <button class="meta-btn meta-btn-save" (click)="guardarPenal()" [disabled]="penalInputValue < 0 || penalInputValue > 100">✓</button>
+              <button class="meta-btn meta-btn-cancel" (click)="cancelarEditarPenal()">✗</button>
+            </div>
+          </ng-template>
+        </div>
+        <div class="cumplimiento-stat">
+          <span class="stat-label">Meta</span>
+          <ng-container *ngIf="!editandoMeta; else metaEdit">
+            <span class="stat-value">
+              Bs {{ metaGanancia | number }}
+              <mat-icon class="edit-meta-icon" *ngIf="puedeEditarConfiguracionSucursal()" (click)="iniciarEditarMeta()">edit</mat-icon>
+            </span>
+          </ng-container>
+          <ng-template #metaEdit>
+            <div class="meta-edit-row">
+              <input type="number" class="meta-input" [(ngModel)]="metaInputValue" min="0" step="100">
+              <button class="meta-btn meta-btn-save" (click)="guardarMeta()" [disabled]="metaInputValue < 0">✓</button>
+              <button class="meta-btn meta-btn-cancel" (click)="cancelarEditarMeta()">✗</button>
+            </div>
+          </ng-template>
+        </div>
+      </div>
+      <div class="config-note" *ngIf="esAdmin() && !selectedSucursalId">
+        Selecciona una sucursal específica para editar meta y penalización.
+      </div>
+      <div class="progress-wrapper">
+        <div class="custom-progress-bar">
+          <div class="custom-progress-fill" [style.width.%]="cumplimiento"></div>
+          <div class="progress-marker"></div>
+        </div>
+        <div class="progress-labels">
+          <span>0%</span>
+          <span>{{ cumplimiento }}% de meta</span>
+        </div>
+      </div>
+
+      <div class="meta-compare-block">
+        <div class="meta-compare-row">
+          <div class="meta-compare-head">
+            <span class="meta-compare-label">Meta</span>
+            <span class="meta-compare-value">Bs {{ metaGanancia | number:'1.2-2' }}</span>
+          </div>
+          <div class="meta-compare-track">
+            <div class="meta-compare-fill meta-compare-fill--meta" [style.width.%]="100"></div>
+          </div>
+        </div>
+
+        <div class="meta-compare-row">
+          <div class="meta-compare-head">
+            <span class="meta-compare-label">Ganancia ajustada</span>
+            <span class="meta-compare-value">Bs {{ gananciaActual | number:'1.2-2' }}</span>
+          </div>
+          <div class="meta-compare-track">
+            <div class="meta-compare-fill meta-compare-fill--actual" [style.width.%]="metaGanancia > 0 ? (gananciaActual / metaGanancia) * 100 : 0"></div>
+          </div>
+        </div>
+
+        <div class="meta-compare-row">
+          <div class="meta-compare-head">
+            <span class="meta-compare-label">Ganancia sin ajuste</span>
+            <span class="meta-compare-value">Bs {{ gananciaActualRaw | number:'1.2-2' }}</span>
+          </div>
+          <div class="meta-compare-track">
+            <div class="meta-compare-fill meta-compare-fill--raw" [style.width.%]="metaGanancia > 0 ? (gananciaActualRaw / metaGanancia) * 100 : 0"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="block-card accent-slate">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>palette</mat-icon> Preparados vs Estante</div>
+          <p class="block-subtitle">Separación comercial entre productos de estante y preparados.</p>
+        </div>
+      </div>
+      <div class="comparativo-grid">
+        <div class="comparativo-card">
+          <span class="variation-label">Ventas preparados</span>
+          <strong>Bs {{ ventasPreparados | number }}</strong>
+          <span class="comparativo-note">Ganancia estimada: Bs {{ gananciaPreparadosEst | number }}</span>
+        </div>
+        <div class="comparativo-card">
+          <span class="variation-label">Ventas estante</span>
+          <strong>Bs {{ ventasEstante | number }}</strong>
+          <span class="comparativo-note">Ganancia estante: Bs {{ gananciaEstante | number }}</span>
+        </div>
+      </div>
+      <div class="category-chart-wrapper category-chart-wrapper--compact">
+        <canvas id="catChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="ops-focus-grid">
+    <div class="block-card accent-blue">
+      <div class="block-title"><mat-icon>groups</mat-icon> Top Clientes</div>
+      <div class="bar-list">
+        <div class="bar-item" *ngFor="let client of topClientes">
+          <div class="bar-label-row">
+            <span class="bar-name">{{ client.name }}</span>
+            <span class="bar-vol">Bs {{ client.volumen | number }}</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" [style.width.%]="client.percentage"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="block-card accent-emerald">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>inventory_2</mat-icon> Top Productos</div>
+          <p class="block-subtitle">Rotación y rentabilidad de los productos líderes.</p>
+        </div>
+      </div>
+      <div class="dual-ranking">
+        <div>
+          <div class="dual-ranking-title">Más vendidos</div>
+          <div class="bar-list">
+            <div class="bar-item" *ngFor="let prod of topProductsVolumen">
+              <div class="bar-label-row">
+                <span class="bar-name">{{ prod.name }}</span>
+                <span class="bar-vol">{{ prod.unidades }} unds.</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" [style.width.%]="prod.percentage"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="dual-ranking-title">Mayor ganancia</div>
+          <div class="bar-list">
+            <div class="bar-item" *ngFor="let prod of topProductsGanancia">
+              <div class="bar-label-row">
+                <span class="bar-name">{{ prod.name }}</span>
+                <span class="bar-vol">Bs {{ prod.ganancia | number }}</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill bar-fill--profit" [style.width.%]="prod.percentage"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="block-card accent-blue">
+    <div class="block-card-head">
+      <div>
+        <div class="block-title"><mat-icon>bar_chart</mat-icon> Rendimiento por Sucursal</div>
+        <p class="block-subtitle">Comparación de ventas y ganancia entre sucursales para el período seleccionado.</p>
+      </div>
+    </div>
+    <div class="branches-chart-wrapper">
+      <canvas id="branchesChart"></canvas>
+    </div>
+  </div>
+
+  <div class="ops-focus-grid">
+    <div class="block-card accent-amber block-card--actionable" (click)="goToCriticalProducts()">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>warning_amber</mat-icon> Productos Críticos</div>
+          <p class="block-subtitle">Agotados y por debajo del mínimo de reposición.</p>
+        </div>
+      </div>
+      <div class="compact-list" *ngIf="criticalProducts.length > 0; else emptyCritical">
+        <div class="compact-row" *ngFor="let item of criticalProducts">
+          <div>
+            <strong>{{ item.producto }}</strong>
+            <span>{{ item.codigo || 'Sin código' }}</span>
+          </div>
+          <div class="compact-row-right">
+            <span class="estado-chip" [class.estado-chip--danger]="item.estado === 'agotado'" [class.estado-chip--warn]="item.estado === 'critico'">
+              {{ item.estado === 'agotado' ? 'Agotado' : 'Bajo mínimo' }}
+            </span>
+            <span class="compact-row-metric">{{ item.stock }} / min {{ item.min }}</span>
+          </div>
+        </div>
+      </div>
+      <ng-template #emptyCritical>
+        <div class="empty-inline">Sin productos críticos en este momento.</div>
+      </ng-template>
+      <div class="card-action-hint">Ver alertas de inventario <mat-icon>north_east</mat-icon></div>
+    </div>
+
+    <div class="block-card accent-slate block-card--actionable" (click)="goToNoRotation()">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>hourglass_bottom</mat-icon> Productos Sin Rotación</div>
+          <p class="block-subtitle">Stock inmovilizado que no tuvo ventas en el período.</p>
+        </div>
+      </div>
+      <div class="compact-list" *ngIf="noRotationProducts.length > 0; else emptyNoRotation">
+        <div class="compact-row" *ngFor="let item of noRotationProducts">
+          <div>
+            <strong>{{ item.producto }}</strong>
+            <span>{{ item.codigo || 'Sin código' }}</span>
+          </div>
+          <div class="compact-row-right">
+            <span class="compact-row-metric">Stock {{ item.stock }}</span>
+          </div>
+        </div>
+      </div>
+      <ng-template #emptyNoRotation>
+        <div class="empty-inline">No hay productos sin rotación en el período actual.</div>
+      </ng-template>
+      <div class="card-action-hint">Abrir catálogo de productos <mat-icon>north_east</mat-icon></div>
+    </div>
+  </div>
+
+  <div class="ops-focus-grid">
+    <div class="block-card accent-blue block-card--actionable" (click)="goToCaja()">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>account_balance_wallet</mat-icon> Estado de Caja</div>
+          <p class="block-subtitle">Situación actual de la caja activa de la sucursal.</p>
+        </div>
+        <span class="estado-chip" [class.estado-chip--success]="cashStatus.abierta" [class.estado-chip--danger]="!cashStatus.abierta">
+          {{ cashStatus.abierta ? 'Caja abierta' : 'Caja cerrada' }}
+        </span>
+      </div>
+      <div class="cash-grid">
+        <div class="summary-box">
+          <span class="summary-label">Efectivo esperado</span>
+          <strong>Bs {{ cashStatus.efectivoEsperado | number:'1.2-2' }}</strong>
+        </div>
+        <div class="summary-box">
+          <span class="summary-label">Ingresos efectivo</span>
+          <strong>Bs {{ cashStatus.ingresosEfectivo | number:'1.2-2' }}</strong>
+        </div>
+        <div class="summary-box">
+          <span class="summary-label">Ventas sesión</span>
+          <strong>{{ cashStatus.totalVentas }}</strong>
+        </div>
+      </div>
+      <div class="card-action-hint">Ir a operaciones de caja <mat-icon>north_east</mat-icon></div>
+    </div>
+
+    <div class="block-card accent-slate block-card--actionable" (click)="goToRecentEvents()">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>history</mat-icon> Eventos Recientes</div>
+          <p class="block-subtitle">Últimos movimientos relevantes y anulaciones del período.</p>
+        </div>
+      </div>
+      <div class="compact-list" *ngIf="recentEvents.length > 0; else emptyEvents">
+        <div class="compact-row" *ngFor="let item of recentEvents">
+          <div>
+            <strong>{{ item.titulo }}</strong>
+            <span>{{ item.detalle }}</span>
+          </div>
+          <div class="compact-row-right">
+            <span class="compact-row-metric">{{ item.fecha || item.tipo }}</span>
+          </div>
+        </div>
+      </div>
+      <ng-template #emptyEvents>
+        <div class="empty-inline">No hay eventos recientes para mostrar.</div>
+      </ng-template>
+      <div class="card-action-hint">Abrir historial de ventas <mat-icon>north_east</mat-icon></div>
+    </div>
+  </div>
+
+  <div class="block-card accent-slate block-card--toggle">
+    <button class="analysis-toggle" (click)="showAdvancedAnalysis = !showAdvancedAnalysis">
+      <span class="block-title"><mat-icon>insights</mat-icon> Más análisis</span>
+      <mat-icon>{{ showAdvancedAnalysis ? 'expand_less' : 'expand_more' }}</mat-icon>
+    </button>
+
+    <div class="advanced-analysis" *ngIf="showAdvancedAnalysis">
+      <div class="block-grid-advanced">
+        <div class="block-card accent-slate nested-card">
+          <div class="block-title"><mat-icon>local_shipping</mat-icon> Top Proveedores</div>
+          <div class="bar-list">
+            <div class="bar-item" *ngFor="let prov of topProveedores">
+              <div class="bar-label-row">
+                <span class="bar-name">{{ prov.name }}</span>
+                <span class="bar-vol">{{ prov.percentage }}%</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" [style.width.%]="prov.percentage"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="block-card accent-blue nested-card">
+          <div class="block-title"><mat-icon>stacked_bar_chart</mat-icon> Proveedores (Más Vendidos)</div>
+          <div class="bar-list">
+            <div class="bar-item" *ngFor="let prov of topProveedoresVolumen">
+              <div class="bar-label-row">
+                <span class="bar-name">{{ prov.name }}</span>
+                <span class="bar-vol">Bs {{ prov.volumen | number }}</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" [style.width.%]="prov.percentage"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="block-card accent-emerald nested-card">
+          <div class="block-title"><mat-icon>paid</mat-icon> Proveedores (Mayor Ganancia)</div>
+          <div class="bar-list">
+            <div class="bar-item" *ngFor="let prov of topProveedoresGanancia">
+              <div class="bar-label-row">
+                <span class="bar-name">{{ prov.name }}</span>
+                <span class="bar-vol">Bs {{ prov.ganancia | number }}</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill bar-fill--profit" [style.width.%]="prov.percentage"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="block-card accent-slate">
+    <div class="block-title"><mat-icon>timeline</mat-icon> Evolución Histórica (Últimos 6 meses)</div>
+    <div class="history-chart-wrapper">
+      <canvas id="histChart"></canvas>
+    </div>
+  </div>
+</div>

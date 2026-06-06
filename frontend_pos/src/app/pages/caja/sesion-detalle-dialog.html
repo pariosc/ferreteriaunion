@@ -1,0 +1,163 @@
+<div class="detalle-modal-container">
+  <header class="detalle-header">
+    <div class="header-left">
+      <div class="icon-box">
+        <mat-icon>assessment</mat-icon>
+      </div>
+      <div class="title-box">
+        <h2>Reporte de Turno</h2>
+        <div class="meta-info">
+          <span class="meta-item"><mat-icon>person</mat-icon> {{ sesion.usuario_nombre || 'Usuario' }}</span>
+          <span class="meta-item"><mat-icon>calendar_today</mat-icon> {{ formatDate(rz.apertura_en) }}</span>
+          <span class="status-badge" [class.cerrada]="rz.estado === 'cerrada'">
+            {{ rz.estado | uppercase }}
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <div class="monto-cierre">
+        <span class="label">Monto Cierre</span>
+        <span class="value">Bs {{ formatMoney(rz.monto_real) }}</span>
+      </div>
+      
+      <div class="action-buttons">
+        <button class="icon-btn" matTooltip="Imprimir Ticket" (click)="imprimir('ticket')">
+          <mat-icon>print</mat-icon>
+        </button>
+        <button class="icon-btn pdf-btn" matTooltip="Exportar PDF" (click)="imprimir('carta')">
+          <mat-icon>picture_as_pdf</mat-icon>
+        </button>
+        <button class="icon-btn close-btn" mat-dialog-close>
+          <mat-icon>close</mat-icon>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="detalle-body">
+    <mat-tab-group (selectedIndexChange)="onTabChange($event)" animationDuration="200ms" class="custom-tabs">
+      
+      <mat-tab label="Consolidado de Productos">
+        <div class="tab-content-box">
+          <div class="table-scroll">
+            <table class="simple-table">
+              <thead>
+                <tr>
+                  <th>Producto</th>
+                  <th class="center">Cantidad</th>
+                  <th class="right">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr *ngFor="let prod of rz.productos_vendidos">
+                  <td>{{ prod.producto_nombre }}</td>
+                  <td class="center mono">{{ prod.cantidad_total | number:'1.2-2' }}</td>
+                  <td class="right bold">Bs {{ formatMoney(prod.subtotal_total) }}</td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td class="bold">TOTAL CONSOLIDADO</td>
+                  <td></td>
+                  <td class="right bold text-red">Bs {{ formatMoney(rz.resumen_ventas.total_general) }}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div *ngIf="!rz.productos_vendidos || rz.productos_vendidos.length === 0" class="empty-state">
+            <mat-icon>inventory_2</mat-icon>
+            <p>No hay productos vendidos en esta sesión</p>
+          </div>
+        </div>
+      </mat-tab>
+
+      <mat-tab label="Detalle de Notas">
+        <div class="tab-content-box">
+          <div class="table-scroll">
+            <table mat-table [dataSource]="rz.ventas" multiTemplateDataRows class="simple-table">
+              
+              <ng-container matColumnDef="numero_nota">
+                <th mat-header-cell *matHeaderCellDef>NV#</th>
+                <td mat-cell *matCellDef="let element" class="center mono bold">#{{ element.numero_nota }}</td>
+              </ng-container>
+              
+              <ng-container matColumnDef="fecha">
+                <th mat-header-cell *matHeaderCellDef>Fecha/Hora</th>
+                <td mat-cell *matCellDef="let element" class="text-muted">{{ element.creado_en | date:'shortTime' }}</td>
+              </ng-container>
+              
+              <ng-container matColumnDef="cliente">
+                <th mat-header-cell *matHeaderCellDef>Cliente</th>
+                <td mat-cell *matCellDef="let element" class="italic">Varios / General</td>
+              </ng-container>
+              
+              <ng-container matColumnDef="metodo_pago">
+                <th mat-header-cell *matHeaderCellDef class="center">Método</th>
+                <td mat-cell *matCellDef="let element" class="center">
+                  <span class="method-badge" [ngClass]="element.metodo_pago">{{ element.metodo_pago }}</span>
+                </td>
+              </ng-container>
+              
+              <ng-container matColumnDef="total">
+                <th mat-header-cell *matHeaderCellDef class="right">Total</th>
+                <td mat-cell *matCellDef="let element" class="right bold text-dark">Bs {{ formatMoney(element.total) }}</td>
+              </ng-container>
+              
+              <ng-container matColumnDef="expandedDetail">
+                <td mat-cell *matCellDef="let element" [attr.colspan]="displayedColumns.length" class="p-0">
+                  <div class="example-element-detail" [class.expanded]="element === expandedElement" *ngIf="element === expandedElement">
+                    <div class="expanded-content" *ngIf="element == expandedElement">
+                      <h4>Productos en Nota {{ element.numero_nota }}</h4>
+                      <table class="inner-table">
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th class="center">Cantidad</th>
+                            <th>Producto</th>
+                            <th class="right">P. Unit.</th>
+                            <th class="right">Subtotal</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr *ngFor="let det of element.detalles; let i = index">
+                            <td>{{ i + 1 }}</td>
+                            <td class="center mono">{{ det.cantidad | number:'1.2-2' }}</td>
+                            <td>{{ det.producto_nombre }}</td>
+                            <td class="right mono">Bs {{ getPrecioUnitario(det) }}</td>
+                            <td class="right bold">Bs {{ formatMoney(det.subtotal) }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                      <div *ngIf="!element.detalles || element.detalles.length === 0" class="empty-state-small">
+                        No hay detalles de productos para esta nota.
+                      </div>
+                    </div>
+                  </div>
+                </td>
+              </ng-container>
+
+              <tr mat-header-row *matHeaderRowDef="displayedColumns; sticky: true"></tr>
+              <tr mat-row *matRowDef="let row; columns: displayedColumns;" 
+                  class="example-element-row"
+                  [class.example-expanded-row]="row == expandedElement"
+                  (click)="expandedElement = expandedElement === row ? null : row">
+              </tr>
+              <tr mat-row *matRowDef="let row; columns: ['expandedDetail']" class="example-detail-row"></tr>
+            </table>
+          </div>
+          <div *ngIf="!rz.ventas || rz.ventas.length === 0" class="empty-state">
+            <mat-icon>receipt_long</mat-icon>
+            <p>No hay notas de venta en esta sesión</p>
+          </div>
+        </div>
+      </mat-tab>
+
+    </mat-tab-group>
+  </div>
+
+  <footer class="detalle-footer">
+    <button class="btn-secondary" mat-dialog-close>Cerrar Reporte</button>
+  </footer>
+</div>

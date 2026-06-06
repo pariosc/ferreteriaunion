@@ -1,0 +1,38 @@
+<h2 mat-dialog-title>
+  {{ data.type === 'almacen' ? (data.data ? 'Editar' : 'Nuevo') + ' Almacén' : (data.data ? 'Editar' : 'Nueva') + ' Sucursal' }}
+</h2>
+<mat-dialog-content>
+  <form [formGroup]="form" class="sucursal-form">
+    
+    <mat-form-field appearance="outline" class="full-width" *ngIf="data.type === 'almacen'">
+      <mat-label>Sucursal</mat-label>
+      <mat-select formControlName="sucursal_id" required>
+        <mat-option *ngFor="let s of sucursales" [value]="s.id">
+          {{ s.nombre }}
+        </mat-option>
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="full-width">
+      <mat-label>{{ data.type === 'almacen' ? 'Nombre del Almacén' : 'Nombre de la Sucursal' }}</mat-label>
+      <input matInput formControlName="nombre" required>
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="full-width" *ngIf="data.type !== 'almacen'">
+      <mat-label>Dirección</mat-label>
+      <input matInput formControlName="direccion">
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="full-width" *ngIf="data.type !== 'almacen'">
+      <mat-label>Teléfono</mat-label>
+      <input matInput formControlName="telefono">
+    </mat-form-field>
+
+  </form>
+</mat-dialog-content>
+<mat-dialog-actions align="end">
+  <button mat-button mat-dialog-close>Cancelar</button>
+  <button mat-raised-button color="primary" [disabled]="!form.valid" (click)="onSubmit()">
+    {{ data.data ? 'Actualizar' : 'Crear' }}
+  </button>
+</mat-dialog-actions>

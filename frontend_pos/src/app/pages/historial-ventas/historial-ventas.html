@@ -1,0 +1,306 @@
+<div class="inv-page">
+  <div class="page-header">
+    <div class="header-left">
+      <div class="header-icon">
+        <mat-icon>receipt_long</mat-icon>
+      </div>
+      <div>
+        <h1 class="page-title">Historial de Ventas</h1>
+        <p class="page-sub">Notas generadas y detalle de transacciones</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi-card">
+      <div class="kpi-icon">
+        <mat-icon>payments</mat-icon>
+      </div>
+      <div class="kpi-body">
+        <div class="kpi-label">Total Ventas</div>
+        <div class="kpi-value">Bs {{ totalVentas() | number:'1.2-2' }}</div>
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-icon" style="background: #EFF6FF; mat-icon { color: #2563EB; }">
+        <mat-icon>receipt</mat-icon>
+      </div>
+      <div class="kpi-body">
+        <div class="kpi-label">Transacciones</div>
+        <div class="kpi-value">{{ totalItems() }}</div>
+      </div>
+    </div>
+  </div>
+
+<div class="main-card">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-48">
+            <mat-label>Sucursal</mat-label>
+            <mat-select [value]="selectedSucursal()" [disabled]="!esAdmin()" (selectionChange)="selectedSucursal.set($any($event.value)); filtrar()">
+              @for (suc of sucursales(); track suc.id) {
+                <mat-option [value]="suc.id">{{ suc.nombre }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+
+          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
+            <mat-label>Buscar por # nota, cliente...</mat-label>
+            <input matInput type="text" [(ngModel)]="busqueda" (keyup.enter)="onBusqueda()">
+            <mat-icon matSuffix>search</mat-icon>
+          </mat-form-field>
+
+          <div class="date-capsule">
+            <mat-icon class="date-capsule-icon">calendar_today</mat-icon>
+            <input type="date" [(ngModel)]="fechaInicioModel" (change)="onFechaInicioChange($event)" class="date-capsule-input">
+            <span class="date-capsule-sep">|</span>
+            <input type="date" [(ngModel)]="fechaFinModel" (change)="onFechaFinChange($event)" class="date-capsule-input">
+          </div>
+
+          <div class="btn-toggle-group">
+            <button class="toggle-btn" (click)="setHoy()">Hoy</button>
+            <button class="toggle-btn" (click)="setSemana()">Semana</button>
+            <button class="toggle-btn" (click)="setMes()">Mes</button>
+          </div>
+        </div>
+
+        <div class="toolbar-right">
+          <span class="result-count">{{ totalItems() }}</span>
+          <button mat-icon-button (click)="onExportPdf()" matTooltip="Exportar PDF">
+            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          </button>
+          <button mat-icon-button (click)="onExportExcel()" matTooltip="Exportar Excel">
+            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          </button>
+          <button mat-icon-button (click)="onImprimirPdf()" matTooltip="Imprimir">
+            <mat-icon style="color: #2563eb;">print</mat-icon>
+          </button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table mobile-cards">
+        <thead>
+          <tr>
+            <th class="th-sort" (click)="ordenar('nota')">Nota <span class="sort-icon" *ngIf="sortCol()==='nota'">{{ sortDir()==='asc' ? '↑' : '↓' }}</span></th>
+            <th class="th-sort" (click)="ordenar('fecha')">Fecha <span class="sort-icon" *ngIf="sortCol()==='fecha'">{{ sortDir()==='asc' ? '↑' : '↓' }}</span></th>
+            <th class="th-sort" (click)="ordenar('cliente')">Cliente <span class="sort-icon" *ngIf="sortCol()==='cliente'">{{ sortDir()==='asc' ? '↑' : '↓' }}</span></th>
+            <th class="th-sort" (click)="ordenar('total')">Total <span class="sort-icon" *ngIf="sortCol()==='total'">{{ sortDir()==='asc' ? '↑' : '↓' }}</span></th>
+            <th class="th-sort" (click)="ordenar('metodo')">Método <span class="sort-icon" *ngIf="sortCol()==='metodo'">{{ sortDir()==='asc' ? '↑' : '↓' }}</span></th>
+            <th class="th-sort" (click)="ordenar('usuario')">Usuario <span class="sort-icon" *ngIf="sortCol()==='usuario'">{{ sortDir()==='asc' ? '↑' : '↓' }}</span></th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (v of ventas(); track v.id) {
+            <tr [class.row-anulada]="v.anulada">
+              <td class="cell-nota" data-label="Nota">
+                <span *ngIf="v.anulada" class="badge-anulada-sm">ANUL</span>
+                #{{ v.numero_nota }}
+              </td>
+              <td class="cell-fecha" data-label="Fecha">{{ v.creado_en | date:'dd/MM/yyyy HH:mm' }}</td>
+              <td data-label="Cliente">{{ v.cliente_nombre || 'Consumidor Final' }}</td>
+              <td class="cell-total" data-label="Total">Bs {{ v.total | number:'1.2-2' }}</td>
+              <td data-label="Método">
+                <span class="metodo-badge" [class]="v.metodo_pago">{{ v.metodo_pago | titlecase }}</span>
+              </td>
+              <td data-label="Usuario">{{ v.usuario_nombre || '-' }}</td>
+              <td class="col-actions" data-label="Acciones">
+                <div class="actions-row">
+                  <button class="action-btn" (click)="verDetalle(v)" matTooltip="Ver detalle">
+                    <mat-icon>visibility</mat-icon>
+                  </button>
+                  <button class="action-btn" [matMenuTriggerFor]="printMenu" matTooltip="Imprimir">
+                    <mat-icon>print</mat-icon>
+                  </button>
+                  <mat-menu #printMenu="matMenu" class="print-dropdown">
+                    <button mat-menu-item (click)="imprimirTicket(v)">
+                      <mat-icon>receipt_long</mat-icon>
+                      <span>Ticket (Rollo 80mm)</span>
+                    </button>
+                    <button mat-menu-item (click)="imprimirNota(v)">
+                      <mat-icon>description</mat-icon>
+                      <span>Nota formal (Carta A4)</span>
+                    </button>
+                  </mat-menu>
+                  <button class="action-btn danger" (click)="abrirAnular(v)" matTooltip="Anular" *ngIf="!v.anulada">
+                    <mat-icon>cancel</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+              <td colspan="7">
+                <div class="empty-state">
+                  <div class="empty-icon">
+                    <mat-icon>receipt_long</mat-icon>
+                  </div>
+                  <p class="empty-title">Sin ventas registradas</p>
+                  <p class="empty-sub">No hay transacciones en el período seleccionado</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <div class="paginator">
+      <div class="pag-size">
+        <span>Filas:</span>
+        <select [value]="pageSize()" (change)="pageSize.set(+$any($event.target).value); filtrar()">
+          <option [value]="10">10</option>
+          <option [value]="20">20</option>
+          <option [value]="50">50</option>
+        </select>
+      </div>
+      <span class="pag-info">
+        {{ pageIndex() * pageSize() + 1 }}-{{ (pageIndex() + 1) * pageSize() > totalItems() ? totalItems() : (pageIndex() + 1) * pageSize() }} de {{ totalItems() }}
+      </span>
+      <button class="action-btn" (click)="pageIndex.set(pageIndex() - 1); filtrar()" [disabled]="pageIndex() === 0">
+        <mat-icon>chevron_left</mat-icon>
+      </button>
+      <button class="action-btn" (click)="pageIndex.set(pageIndex() + 1); filtrar()" [disabled]="(pageIndex() + 1) * pageSize() >= totalItems()">
+        <mat-icon>chevron_right</mat-icon>
+      </button>
+    </div>
+  </div>
+
+  <div class="loading-overlay" *ngIf="loading()">
+    <mat-spinner diameter="40"></mat-spinner>
+  </div>
+</div>
+
+<!-- Modal Detalle Venta -->
+<div class="modal-overlay" *ngIf="showDetalle()" (click)="cerrarDetalle()">
+  <div class="detalle-modal" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">
+        <mat-icon>receipt</mat-icon>
+        Venta #{{ ventaDetalle?.numero_nota }}
+      </div>
+      <button class="modal-close" (click)="cerrarDetalle()"><mat-icon>close</mat-icon></button>
+    </div>
+    
+    <div class="modal-body">
+      <div class="detalle-meta">
+        <div class="meta-item">
+          <mat-icon>calendar_today</mat-icon>
+          <span>{{ ventaDetalle?.creado_en | date:'dd/MM/yyyy HH:mm' }}</span>
+        </div>
+        <div class="meta-item">
+          <mat-icon>person</mat-icon>
+          <span>{{ ventaDetalle?.cliente_nombre || 'Consumidor Final' }}</span>
+        </div>
+        <div class="meta-item" *ngIf="ventaDetalle?.cliente_nit">
+          <mat-icon>badge</mat-icon>
+          <span>{{ ventaDetalle?.cliente_nit }}</span>
+        </div>
+        <div class="meta-item">
+          <span class="metodo-badge" [ngClass]="getMetodoBadgeClass(ventaDetalle?.metodo_pago)">
+            {{ ventaDetalle?.metodo_pago | titlecase }}
+          </span>
+        </div>
+      </div>
+
+      <table class="detalle-table mobile-detail-table">
+        <thead>
+          <tr>
+            <th>Producto</th>
+            <th>Cant.</th>
+            <th>P.U.</th>
+            <th>Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let item of ventaDetalle?.detalles">
+            <td>
+              <div class="producto-nombre">{{ item.producto_nombre || item.producto_id }}</div>
+              <div class="producto-codigo" *ngIf="item.producto_codigo">{{ item.producto_codigo }}</div>
+            </td>
+            <td class="text-right">{{ item.cantidad }}</td>
+            <td class="text-right">Bs {{ item.precio_unitario | number:'1.2-2' }}</td>
+            <td class="text-right">Bs {{ item.subtotal | number:'1.2-2' }}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="detalle-totales">
+        <div class="total-row" *ngIf="ventaDetalle?.descuento > 0">
+          <span>Descuento{{ ventaDetalle?.descuento_tipo === '%' ? ' (' + ventaDetalle.descuento + '%)' : '' }}</span>
+          <span class="text-danger">-Bs {{ (ventaDetalle?.descuento_tipo === '%' ? (ventaDetalle?.subtotal || ventaDetalle?.total) * ventaDetalle?.descuento / 100 : ventaDetalle?.descuento) | number:'1.2-2' }}</span>
+        </div>
+        <div class="total-row gran-total">
+          <span>TOTAL</span>
+          <span>Bs {{ ventaDetalle?.total | number:'1.2-2' }}</span>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn-secondary btn-sm" [matMenuTriggerFor]="printMenu">
+          <mat-icon>print</mat-icon> Imprimir
+        </button>
+        <mat-menu #printMenu="matMenu">
+          <button mat-menu-item (click)="imprimirTicket(ventaDetalle)">
+            <mat-icon>receipt_long</mat-icon>
+            <span>Ticket (Rollo 80mm)</span>
+          </button>
+          <button mat-menu-item (click)="imprimirNota(ventaDetalle)">
+            <mat-icon>description</mat-icon>
+            <span>Nota formal (Carta A4)</span>
+          </button>
+        </mat-menu>
+
+        <button class="btn-danger btn-sm" (click)="abrirAnular(ventaDetalle)" *ngIf="!ventaDetalle?.anulada && canAnularVentas()">
+          <mat-icon>cancel</mat-icon> Anular
+        </button>
+
+        <button class="btn-secondary btn-sm" (click)="cerrarDetalle()">
+          <mat-icon>close</mat-icon> Cerrar
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Anular Venta -->
+<div class="modal-overlay" *ngIf="showAnular()" (click)="cerrarAnular()">
+  <div class="detalle-modal" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">
+        <mat-icon>cancel</mat-icon>
+        Anular Venta #{{ ventaAnular?.numero_nota }}
+      </div>
+      <button class="modal-close" (click)="cerrarAnular()"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="alert-warning">
+        <mat-icon>warning</mat-icon>
+        <div>
+          <strong>¿Está seguro de anular esta venta?</strong>
+          <p>Esta acción revertirá el stock de todos los productos y no se puede deshacer.</p>
+        </div>
+      </div>
+      
+      <div class="resumen-anulacion">
+        <div><strong>Total:</strong> Bs {{ ventaAnular?.total | number:'1.2-2' }}</div>
+        <div><strong>Cliente:</strong> {{ ventaAnular?.cliente_nombre || 'Consumidor Final' }}</div>
+        <div><strong>Fecha:</strong> {{ ventaAnular?.creado_en | date:'dd/MM/yyyy HH:mm' }}</div>
+        <div><strong>Items:</strong> {{ ventaAnular?.detalles?.length }}</div>
+      </div>
+
+      <div class="form-group">
+        <label>Motivo de anulación *</label>
+        <textarea class="form-input" [(ngModel)]="motivoAnulacion" rows="3" 
+          placeholder="Ej: Producto defectuoso devuelto, error en precio..."></textarea>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-secondary" (click)="cerrarAnular()">Cancelar</button>
+      <button class="btn-danger" [disabled]="!motivoAnulacion.trim() || loadingAnular()" (click)="confirmarAnular()">
+        <mat-icon>cancel</mat-icon> Confirmar Anulación
+      </button>
+    </div>
+  </div>
+</div>

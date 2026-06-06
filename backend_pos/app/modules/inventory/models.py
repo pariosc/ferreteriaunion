@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Text, Boolean, DateTime, Numeric, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, String, Text, Boolean, DateTime, Numeric, ForeignKey, UniqueConstraint, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
@@ -48,6 +48,10 @@ class Proveedor(Base):
 
 class Producto(Base):
     __tablename__ = "productos"
+    __table_args__ = (
+        Index('ix_productos_categoria_id', 'categoria_id'),
+        Index('ix_productos_proveedor_id', 'proveedor_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     codigo = Column(String(50), unique=True, nullable=False)
     nombre = Column(String(200), nullable=False)
@@ -65,6 +69,7 @@ class Producto(Base):
     creado_en = Column(DateTime, server_default=func.now())
     historial_precios = relationship("HistorialPrecio", back_populates="producto")
     categoria = relationship("Categoria")
+    proveedor = relationship("Proveedor")
 
 
 class HistorialPrecio(Base):
@@ -80,16 +85,21 @@ class HistorialPrecio(Base):
 
 class Stock(Base):
     __tablename__ = "stock"
+    __table_args__ = (
+        UniqueConstraint('producto_id', 'almacen_id', name='uq_stock_producto_almacen'),
+        Index('ix_stock_almacen_id', 'almacen_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     cantidad = Column(Numeric(12, 3), nullable=False, default=0)
     actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
-    __table_args__ = (UniqueConstraint('producto_id', 'almacen_id', name='uq_stock_producto_almacen'),)
-
-
 class DetalleCompra(Base):
     __tablename__ = "detalle_compras"
+    __table_args__ = (
+        Index('ix_detalle_compras_compra_id', 'compra_id'),
+        Index('ix_detalle_compras_producto_id', 'producto_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     compra_id = Column(UUID(as_uuid=True), ForeignKey("compras.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
@@ -101,6 +111,11 @@ class DetalleCompra(Base):
 
 class Compra(Base):
     __tablename__ = "compras"
+    __table_args__ = (
+        Index('ix_compras_almacen_id', 'almacen_id'),
+        Index('ix_compras_proveedor_id', 'proveedor_id'),
+        Index('ix_compras_creado_en', 'creado_en'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     proveedor_id = Column(UUID(as_uuid=True), ForeignKey("proveedores.id"), nullable=False)
@@ -112,6 +127,11 @@ class Compra(Base):
 
 class Transferencia(Base):
     __tablename__ = "transferencias"
+    __table_args__ = (
+        Index('ix_transferencias_almacen_origen_id', 'almacen_origen_id'),
+        Index('ix_transferencias_almacen_destino_id', 'almacen_destino_id'),
+        Index('ix_transferencias_creado_en', 'creado_en'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     almacen_origen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
@@ -124,6 +144,10 @@ class Transferencia(Base):
 
 class DetalleTransferencia(Base):
     __tablename__ = "detalle_transferencias"
+    __table_args__ = (
+        Index('ix_detalle_transferencias_transferencia_id', 'transferencia_id'),
+        Index('ix_detalle_transferencias_producto_id', 'producto_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     transferencia_id = Column(UUID(as_uuid=True), ForeignKey("transferencias.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
@@ -131,6 +155,14 @@ class DetalleTransferencia(Base):
 
 class MovimientoStock(Base):
     __tablename__ = "movimientos_stock"
+    __table_args__ = (
+        Index('ix_movimientos_stock_almacen_creado_en', 'almacen_id', 'creado_en'),
+        Index('ix_movimientos_stock_producto_creado_en', 'producto_id', 'creado_en'),
+        Index('ix_movimientos_stock_tipo_creado_en', 'tipo', 'creado_en'),
+        Index('ix_movimientos_stock_operacion_id', 'operacion_id'),
+        Index('ix_movimientos_stock_ref_id', 'ref_id'),
+        Index('ix_movimientos_stock_anulado', 'anulado'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     operacion_id = Column(UUID(as_uuid=True))
     tipo = Column(String(20), nullable=False)  # entrada, salida, transferencia_out, transferencia_in, ajuste

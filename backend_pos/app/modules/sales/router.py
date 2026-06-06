@@ -1,14 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional
 from uuid import UUID
 from decimal import Decimal
-from datetime import datetime, date, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime, date
 import json
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
+from app.core.scope import assert_almacen_access, assert_sesion_caja_access, assert_sucursal_access, assert_venta_access, is_admin, require_user_sucursal
+from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_to_local_date, utc_to_local_iso as to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.sales import models, schemas
 from app.modules.sales.crud import (
@@ -18,8 +19,6 @@ from app.modules.auth.models import Usuario
 from app.modules.sales import models, schemas, crud
 from app.modules.inventory import models as inv_models
 from app.modules.inventory import crud as inventory_crud
-
-TZ = ZoneInfo("America/La_Paz")
 
 router = APIRouter(prefix="/sales", tags=["Sales"])
 
@@ -38,50 +37,79 @@ def _require_any_perm(user: Usuario, required: list[str], detail: str):
     if not _has_any_perm(user, required):
         raise HTTPException(status_code=403, detail=detail)
 
-def local_to_utc_range(local_date_str: str):
-    local_date = datetime.strptime(local_date_str, "%Y-%m-%d")
-    local_start = local_date.replace(hour=0, minute=0, second=0, tzinfo=TZ)
-    local_end = local_date.replace(hour=23, minute=59, second=59, tzinfo=TZ)
-    return local_start, local_end
 
-def to_local_iso(dt) -> Optional[str]:
-    """Convierte datetime UTC naive (de la DB) a hora Bolivia, retorna ISO con offset -04:00.
-    
-    Ejemplo: DB guarda 2026-05-10 05:26:58 UTC → retornamos 2026-05-10T01:26:58-04:00.
-    """
-    if dt is None:
-        return None
-    
-    if dt.tzinfo is None:
-        # La DB guarda UTC naive (ej: 05:26:58). Tratamos este valor como si fuera UTC,
-        # lo convertimos a Bolivia → resultan 01:26:58 (5AM UTC = 1AM Bolivia).
-        # Para hacer esto: construimos datetime en UTC timezone-aware, luego astimezone.
-        from datetime import timezone
-        utc_dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        utc_dt = dt.astimezone(TZ)
-    
-    bolivia_dt = utc_dt.astimezone(TZ)
-    return bolivia_dt.isoformat()
-
+def _require_module_action(user: Usuario, modules: list[str], action: str, detail: str):
+    if not _has_any_perm(user, modules) or not _has_any_perm(user, [action]):
+        raise HTTPException(status_code=403, detail=detail)
 
 @router.get("/clientes", response_model=List[schemas.Cliente])
-def listar_clientes(q: Optional[str] = None, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["ventas"], "No autorizado: clientes_leer")
+def listar_clientes(q: Optional[str] = None, incluir_inactivos: bool = False, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas", "clientes", "personas"], "No autorizado: clientes_leer")
+    query = db.query(models.Cliente)
+    if not incluir_inactivos:
+        query = query.filter(models.Cliente.esta_activo == True)
     if q and q.strip():
-        return db.query(models.Cliente).filter(
+        query = query.filter(
             models.Cliente.nombre_completo.ilike(f"%{q.strip()}%")
-        ).all()
-    return crud.get_clientes(db)
+        )
+    return query.order_by(models.Cliente.nombre_completo.asc()).all()
+
+@router.get("/clientes/{cliente_id}", response_model=schemas.Cliente)
+def obtener_cliente(cliente_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas", "clientes", "personas"], "No autorizado: clientes_leer")
+    cliente = crud.get_cliente(db, cliente_id)
+    if not cliente:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    return cliente
 
 @router.post("/clientes", response_model=schemas.Cliente, status_code=status.HTTP_201_CREATED)
 def crear_cliente(data: schemas.ClienteCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["ventas"], "No autorizado: clientes_crear")
+    if not _has_any_perm(current_user, ["ventas"]):
+        _require_module_action(current_user, ["clientes", "personas"], "editar", "No autorizado: clientes_crear")
     return crud.crear_cliente(db, data)
+
+@router.put("/clientes/{cliente_id}", response_model=schemas.Cliente)
+def actualizar_cliente(cliente_id: UUID, data: schemas.ClienteUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["clientes", "personas"], "editar", "No autorizado: clientes_editar")
+    cliente = crud.get_cliente(db, cliente_id)
+    if not cliente:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(cliente, key, value)
+    db.commit()
+    db.refresh(cliente)
+    return cliente
+
+@router.patch("/clientes/{cliente_id}/toggle-activo", response_model=schemas.Cliente)
+def toggle_cliente_activo(cliente_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["clientes", "personas"], "eliminar", "No autorizado: clientes_eliminar")
+    cliente = crud.get_cliente(db, cliente_id)
+    if not cliente:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    cliente.esta_activo = not cliente.esta_activo
+    db.commit()
+    db.refresh(cliente)
+    return cliente
+
+@router.delete("/clientes/{cliente_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_cliente(cliente_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["clientes", "personas"], "eliminar", "No autorizado: clientes_eliminar")
+    cliente = crud.get_cliente(db, cliente_id)
+    if not cliente:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    cliente.esta_activo = False
+    db.commit()
+    return None
 
 @router.post("/ventas", status_code=status.HTTP_201_CREATED)
 def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_crear")
+    if not is_admin(current_user):
+        data.sucursal_id = require_user_sucursal(current_user)
+    else:
+        assert_sucursal_access(current_user, data.sucursal_id)
+    if data.almacen_id:
+        assert_almacen_access(db, current_user, data.almacen_id)
     venta = crud.crear_venta(db, data, current_user.id)
     background_tasks.add_task(manager.broadcast, "venta_creada", {"venta_id": str(venta.id)})
     return {
@@ -180,7 +208,15 @@ def listar_ventas(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_leer")
-    query = db.query(models.Venta)
+    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
+    if not es_admin:
+        if sucursal_id and sucursal_id != current_user.sucursal_id:
+            raise HTTPException(status_code=403, detail="Solo puede consultar ventas de su sucursal asignada")
+        sucursal_id = require_user_sucursal(current_user)
+    query = db.query(models.Venta).options(
+        selectinload(models.Venta.cliente),
+        selectinload(models.Venta.usuario),
+    )
     if sucursal_id:
         query = query.filter(models.Venta.sucursal_id == sucursal_id)
     if fecha_inicio:
@@ -188,9 +224,7 @@ def listar_ventas(
         query = query.filter(models.Venta.creado_en >= local_start)
     if fecha_fin:
         _, local_end = local_to_utc_range(fecha_fin)
-        local_end_next = local_end + timedelta(days=1)
-        local_end_next = local_end_next.replace(hour=0, minute=0, second=0)
-        query = query.filter(models.Venta.creado_en < local_end_next)
+        query = query.filter(models.Venta.creado_en < local_end)
     if search and search.strip():
         search_pattern = f"%{search.strip()}%"
         try:
@@ -219,16 +253,12 @@ def listar_ventas(
             'creado_en': to_local_iso(v.creado_en),
             'sucursal_id': str(v.sucursal_id) if v.sucursal_id else None,
         }
-        if v.cliente_id:
-            cli = db.query(models.Cliente).filter(models.Cliente.id == v.cliente_id).first()
-            if cli:
-                item['cliente_nombre'] = cli.nombre_completo
-                item['cliente_nit'] = cli.nit or ''
-        if v.usuario_id:
-            usr = db.query(Usuario).filter(Usuario.id == v.usuario_id).first()
-            if usr:
-                item['usuario_nombre'] = usr.nombre_usuario
-                item['usuario_nombre_completo'] = getattr(usr, 'nombre_completo', None) or usr.nombre_usuario
+        if v.cliente:
+            item['cliente_nombre'] = v.cliente.nombre_completo
+            item['cliente_nit'] = v.cliente.nit or ''
+        if v.usuario:
+            item['usuario_nombre'] = v.usuario.nombre_usuario
+            item['usuario_nombre_completo'] = getattr(v.usuario, 'nombre_completo', None) or v.usuario.nombre_usuario
         result_ventas.append(item)
     
     return {
@@ -240,14 +270,20 @@ def listar_ventas(
 @router.get("/ventas/{venta_id}/detalles", response_model=List[schemas.DetalleVenta])
 def obtener_detalles_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_leer")
+    assert_venta_access(db, current_user, venta_id)
     return db.query(models.DetalleVenta).filter(models.DetalleVenta.venta_id == venta_id).all()
 
 @router.get("/ventas/{venta_id}", response_model=schemas.VentaConDetalles)
 def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_leer")
-    venta = db.query(models.Venta).filter(models.Venta.id == venta_id).first()
+    venta = db.query(models.Venta).options(
+        selectinload(models.Venta.detalles).selectinload(models.DetalleVenta.producto),
+        selectinload(models.Venta.cliente),
+        selectinload(models.Venta.usuario),
+    ).filter(models.Venta.id == venta_id).first()
     if not venta:
         raise HTTPException(status_code=404, detail="Venta no encontrada")
+    assert_sucursal_access(current_user, venta.sucursal_id)
     
     result = {
         **schemas.Venta.model_validate(venta).model_dump(),
@@ -258,24 +294,18 @@ def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: U
     # Enrich detalles with product info
     for d in venta.detalles:
         detalle_dict = schemas.DetalleVenta.model_validate(d).model_dump()
-        if d.producto_id:
-            prod = db.query(models.Producto).filter(models.Producto.id == d.producto_id).first()
-            if prod:
-                detalle_dict['producto_nombre'] = prod.nombre
-                detalle_dict['producto_codigo'] = prod.codigo
+        if d.producto:
+            detalle_dict['producto_nombre'] = d.producto.nombre
+            detalle_dict['producto_codigo'] = d.producto.codigo
         result['detalles'].append(detalle_dict)
     
-    if venta.cliente_id:
-        cliente = db.query(models.Cliente).filter(models.Cliente.id == venta.cliente_id).first()
-        if cliente:
-            result['cliente_nombre'] = cliente.nombre_completo
-            result['cliente_nit'] = cliente.nit
+    if venta.cliente:
+        result['cliente_nombre'] = venta.cliente.nombre_completo
+        result['cliente_nit'] = venta.cliente.nit
     
-    if venta.usuario_id:
-        usuario = db.query(Usuario).filter(Usuario.id == venta.usuario_id).first()
-        if usuario:
-            result['usuario_nombre'] = usuario.nombre_usuario
-            result['usuario_nombre_completo'] = getattr(usuario, 'nombre_completo', None) or usuario.nombre_usuario
+    if venta.usuario:
+        result['usuario_nombre'] = venta.usuario.nombre_usuario
+        result['usuario_nombre_completo'] = getattr(venta.usuario, 'nombre_completo', None) or venta.usuario.nombre_usuario
     
     result['subtotal'] = float(venta.total) + float(venta.descuento or 0)
     
@@ -288,10 +318,8 @@ def anular_venta(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    _require_any_perm(current_user, ["ventas_anular"], "No autorizado: ventas_anular")
-    venta = db.query(models.Venta).filter(models.Venta.id == venta_id).first()
-    if not venta:
-        raise HTTPException(status_code=404, detail="Venta no encontrada")
+    _require_module_action(current_user, ["ventas"], "ventas_anular", "No autorizado: ventas_anular")
+    venta = assert_venta_access(db, current_user, venta_id)
     
     if venta.anulada:
         raise HTTPException(status_code=400, detail="La venta ya está anulada")
@@ -303,6 +331,7 @@ def anular_venta(
     
     # Revertir stock: crear movimiento de entrada por cada producto
     for detalle in venta.detalles:
+        producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == detalle.producto_id).first()
         # Buscar stock
         stock = db.query(inv_models.Stock).filter(
             inv_models.Stock.producto_id == detalle.producto_id,
@@ -311,8 +340,9 @@ def anular_venta(
         
         stock_antes = float(stock.cantidad) if stock else 0
         
-        if stock:
+        if producto and producto.controlar_stock and stock:
             stock.cantidad = Decimal(str(stock_antes + float(detalle.cantidad)))
+        stock_despues = float(stock.cantidad) if stock else stock_antes
         
         # Crear movimiento de entrada en inventario
         mov = inv_models.MovimientoStock(
@@ -324,7 +354,7 @@ def anular_venta(
             numero_operacion=f"VTA-{venta.numero_nota}",
             usuario_id=current_user.id,
             stock_antes=stock_antes,
-            stock_despues=float(stock.cantidad) if stock else float(detalle.cantidad),
+            stock_despues=stock_despues,
         )
         db.add(mov)
     
@@ -341,7 +371,13 @@ def anular_venta(
 # === SESIONES DE CAJA ===
 @router.post("/sesiones-caja", response_model=schemas.SesionCajaSchema, status_code=status.HTTP_201_CREATED)
 def abrir_caja(data: schemas.SesionCajaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["caja_abrir"], "No autorizado: caja_abrir")
+    _require_module_action(current_user, ["caja"], "caja_abrir", "No autorizado: caja_abrir")
+    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
+    if not es_admin:
+        if not current_user.sucursal_id:
+            raise HTTPException(status_code=403, detail="El usuario no tiene sucursal asignada")
+        if current_user.sucursal_id != data.sucursal_id:
+            raise HTTPException(status_code=403, detail="Solo puede abrir caja en su sucursal asignada")
     existe = crud.get_sesion_caja_abierta(db, data.sucursal_id)
     if existe:
         raise HTTPException(status_code=400, detail="Ya existe una sesión de caja abierta para esta sucursal")
@@ -365,6 +401,7 @@ def abrir_caja(data: schemas.SesionCajaCreate, background_tasks: BackgroundTasks
 @router.get("/sesiones-caja/activa", response_model=schemas.SesionCajaSchema | None)
 def sesion_activa(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
+    assert_sucursal_access(current_user, sucursal_id)
     sesion = crud.get_sesion_caja_abierta(db, sucursal_id)
     if not sesion:
         return None
@@ -385,7 +422,8 @@ def sesion_activa(sucursal_id: UUID, db: Session = Depends(get_db), current_user
 
 @router.post("/sesiones-caja/{sesion_id}/cerrar", response_model=schemas.SesionCajaSchema)
 def cerrar_caja(sesion_id: UUID, data: schemas.CierreCajaSchema, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["caja_cerrar"], "No autorizado: caja_cerrar")
+    _require_module_action(current_user, ["caja"], "caja_cerrar", "No autorizado: caja_cerrar")
+    assert_sesion_caja_access(db, current_user, sesion_id)
     sesion = crud.cerrar_sesion_caja(db, sesion_id, Decimal(str(data.monto_real)), data.nota)
     if not sesion:
         raise HTTPException(status_code=400, detail="Sesión de caja no encontrada o ya está cerrada")
@@ -409,13 +447,14 @@ def cerrar_caja(sesion_id: UUID, data: schemas.CierreCajaSchema, background_task
 # === MOVIMIENTOS DE CAJA ===
 @router.post("/movimientos-caja", response_model=schemas.MovimientoCaja, status_code=status.HTTP_201_CREATED)
 def crear_movimiento(data: schemas.MovimientoCajaCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["caja_abrir"], "No autorizado: caja_abrir")
+    _require_module_action(current_user, ["caja"], "caja_abrir", "No autorizado: caja_abrir")
     sesion = db.query(models.SesionCaja).filter(
         models.SesionCaja.id == data.sesion_caja_id,
         models.SesionCaja.estado == "abierta"
     ).first()
     if not sesion:
         raise HTTPException(status_code=400, detail="Sesión de caja no encontrada o cerrada")
+    assert_sucursal_access(current_user, sesion.sucursal_id)
     
     movimiento = models.MovimientoCaja(
         sesion_caja_id=data.sesion_caja_id,
@@ -433,6 +472,7 @@ def crear_movimiento(data: schemas.MovimientoCajaCreate, db: Session = Depends(g
 @router.get("/movimientos-caja/{sesion_id}", response_model=List[schemas.MovimientoCaja])
 def listar_movimientos(sesion_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
+    assert_sesion_caja_access(db, current_user, sesion_id)
     return db.query(models.MovimientoCaja).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.desc()).all()
@@ -441,18 +481,20 @@ def listar_movimientos(sesion_id: UUID, db: Session = Depends(get_db), current_u
 @router.get("/sesiones-caja/{sesion_id}/reporte-z", response_model=schemas.ReporteZResponse)
 def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
-    sesion = db.query(models.SesionCaja).filter(models.SesionCaja.id == sesion_id).first()
-    if not sesion:
-        raise HTTPException(status_code=404, detail="Sesión de caja no encontrada")
+    sesion = assert_sesion_caja_access(db, current_user, sesion_id)
 
     # Obtener ventas de la sesión con detalles
-    ventas = db.query(models.Venta).filter(
+    ventas = db.query(models.Venta).options(
+        selectinload(models.Venta.detalles).selectinload(models.DetalleVenta.producto),
+    ).filter(
         models.Venta.sesion_caja_id == sesion_id,
         models.Venta.anulada == False
     ).order_by(models.Venta.numero_nota.asc()).all()
 
     # Obtener movimientos manuales
-    movimientos = db.query(models.MovimientoCaja).filter(
+    movimientos = db.query(models.MovimientoCaja).options(
+        selectinload(models.MovimientoCaja.usuario),
+    ).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.asc()).all()
 
@@ -495,14 +537,7 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
 
     # Convertir ventas a tickets CON detalles anidados
     tickets = []
-    from app.modules.inventory.models import Producto
     for v in ventas:
-        detalles = db.query(models.DetalleVenta).filter(
-            models.DetalleVenta.venta_id == v.id
-        ).join(
-            Producto, Producto.id == models.DetalleVenta.producto_id
-        ).order_by(models.DetalleVenta.id).all()
-
         ticket_detalles = [
             schemas.DetalleTicketVenta(
                 producto_nombre=d.producto.nombre if d.producto else 'N/A',
@@ -510,7 +545,7 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
                 cantidad=float(d.cantidad),
                 subtotal=float(d.subtotal)
             )
-            for d in detalles
+            for d in v.detalles
         ]
 
         tickets.append(schemas.TicketVentaSchema(
@@ -561,9 +596,7 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
 @router.get("/caja/{sesion_id}/resumen", response_model=schemas.ResumenCaja)
 def obtener_resumen_caja(sesion_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
-    sesion = db.query(models.SesionCaja).filter(models.SesionCaja.id == sesion_id).first()
-    if not sesion:
-        raise HTTPException(status_code=404, detail="Sesión no encontrada")
+    sesion = assert_sesion_caja_access(db, current_user, sesion_id)
     
     # Ventas NO anuladas de la sesión
     ventas = db.query(models.Venta).filter(
@@ -604,6 +637,11 @@ def obtener_reporte_ventas_diarias(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
+    _require_any_perm(current_user, ["reportes", "ventas"], "No autorizado: reportes")
+    if not is_admin(current_user):
+        if sucursal_id and sucursal_id != current_user.sucursal_id:
+            raise HTTPException(status_code=403, detail="Solo puede consultar reportes de su sucursal asignada")
+        sucursal_id = require_user_sucursal(current_user)
     # Validate date range
     if fecha_inicio > fecha_fin:
         raise HTTPException(status_code=400, detail="La fecha de inicio no puede ser mayor que la fecha de fin")
@@ -631,9 +669,7 @@ def obtener_reporte_ventas_diarias(
     local_start, _ = local_to_utc_range(fecha_inicio.isoformat())
     query = query.filter(models.Venta.creado_en >= local_start)
     _, local_end = local_to_utc_range(fecha_fin.isoformat())
-    local_end_next = local_end + timedelta(days=1)
-    local_end_next = local_end_next.replace(hour=0, minute=0, second=0)
-    query = query.filter(models.Venta.creado_en < local_end_next)
+    query = query.filter(models.Venta.creado_en < local_end)
     
     # Apply sucursal filter if provided
     if sucursal_id:
@@ -645,12 +681,7 @@ def obtener_reporte_ventas_diarias(
     # Group results by date and sucursal
     grouped_data = {}
     for venta, detalle, producto, almacen, sucursal in results:
-        # Get local date by subtracting 4 hours from UTC
-        if venta.creado_en.tzinfo:
-            local_dt = venta.creado_en.astimezone(TZ)
-        else:
-            local_dt = venta.creado_en.replace(tzinfo=TZ)
-        fecha_key = local_dt.date()
+        fecha_key = utc_to_local_date(venta.creado_en)
         sucursal_key = sucursal.id
         group_key = (fecha_key, sucursal_key)
         
@@ -730,6 +761,12 @@ def historial_cajas(skip: int = 0, limit: int = 100000, sucursal_id: Optional[UU
     fecha_desde: str = None, fecha_hasta: str = None,
     db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     from app.modules.inventory.models import Sucursal
+
+    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
+    if not es_admin:
+        if sucursal_id and sucursal_id != current_user.sucursal_id:
+            raise HTTPException(status_code=403, detail="Solo puede consultar historial de caja de su sucursal asignada")
+        sucursal_id = require_user_sucursal(current_user)
     
     query = db.query(models.SesionCaja).outerjoin(Usuario, models.SesionCaja.usuario_id == Usuario.id).outerjoin(Sucursal, models.SesionCaja.sucursal_id == Sucursal.id)
     if sucursal_id:
@@ -739,8 +776,6 @@ def historial_cajas(skip: int = 0, limit: int = 100000, sucursal_id: Optional[UU
         query = query.filter(models.SesionCaja.apertura_en >= s)
     if fecha_hasta:
         _, e = local_to_utc_range(fecha_hasta)
-        e = e + timedelta(days=1)
-        e = e.replace(hour=0, minute=0, second=0)
         query = query.filter(models.SesionCaja.apertura_en < e)
     
     sesiones = query.order_by(models.SesionCaja.apertura_en.desc()).offset(skip).limit(limit).all()

@@ -1,15 +1,17 @@
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from typing import Optional, List
 from uuid import UUID
 from datetime import datetime, date, timedelta
 from decimal import Decimal
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from app.modules.reports import schemas as report_schemas
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
+from app.core.scope import assert_almacen_access, assert_sesion_caja_access, assert_sucursal_access, is_admin, require_user_sucursal
+from app.core.timezone import local_day_to_utc_range as _local_day_to_utc_range
 from app.modules.auth.models import Usuario
 from app.modules.sales.models import Venta, DetalleVenta, SesionCaja, Cliente
 from app.modules.inventory.models import Stock, Producto, Almacen, Sucursal, MovimientoStock, Categoria, Compra, DetalleCompra, Proveedor
@@ -33,12 +35,25 @@ def _require_any_perm(user: Usuario, required: list[str], detail: str):
         raise HTTPException(status_code=403, detail=detail)
 
 
-def _local_day_to_utc_range(d: date):
-    # Bolivia (America/La_Paz) is UTC-4. We keep it simple like the other modules.
-    start = datetime(d.year, d.month, d.day, 0, 0, 0)
-    end = start + timedelta(days=1)
-    # Convert local naive to UTC naive by adding 4 hours
-    return start + timedelta(hours=4), end + timedelta(hours=4)
+def _scope_report_filters(db: Session, user: Usuario, sucursal_id: Optional[UUID], almacen_id: Optional[UUID]) -> tuple[Optional[UUID], Optional[UUID]]:
+    if is_admin(user):
+        return sucursal_id, almacen_id
+    if almacen_id:
+        assert_almacen_access(db, user, almacen_id)
+        return None, almacen_id
+    if sucursal_id:
+        assert_sucursal_access(user, sucursal_id)
+    return require_user_sucursal(user), None
+
+
+def _scoped_almacen_ids(db: Session, user: Usuario, sucursal_id: Optional[UUID], almacen_id: Optional[UUID]) -> list[UUID]:
+    sucursal_id, almacen_id = _scope_report_filters(db, user, sucursal_id, almacen_id)
+    q = db.query(Almacen.id).filter(Almacen.esta_activo == True)
+    if almacen_id:
+        q = q.filter(Almacen.id == almacen_id)
+    elif sucursal_id:
+        q = q.filter(Almacen.sucursal_id == sucursal_id)
+    return [r[0] for r in q.all()]
 
 
 @router.get("/comparativo-litros", response_model=report_schemas.ReporteComparativoLitrosResponse)
@@ -54,6 +69,7 @@ def reporte_comparativo_litros(
     current_user: Usuario = Depends(get_current_user),
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    sucursal_id, almacen_id = _scope_report_filters(db, current_user, sucursal_id, almacen_id)
     if desde > hasta:
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
@@ -288,6 +304,7 @@ def reporte_producto_por_cliente(
     current_user: Usuario = Depends(get_current_user),
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    sucursal_id, almacen_id = _scope_report_filters(db, current_user, sucursal_id, almacen_id)
     if desde > hasta:
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
@@ -358,6 +375,7 @@ def reporte_compras_por_proveedor(
     current_user: Usuario = Depends(get_current_user),
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    sucursal_id, almacen_id = _scope_report_filters(db, current_user, sucursal_id, almacen_id)
     if desde > hasta:
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
@@ -370,23 +388,25 @@ def reporte_compras_por_proveedor(
         db.query(
             Proveedor.id.label('proveedor_id'),
             Proveedor.nombre.label('proveedor_nombre'),
-            func.count(Compra.id).label('compras_count'),
-            func.coalesce(func.sum(Compra.total), 0).label('total_bs'),
+            func.count(MovimientoStock.id).label('compras_count'),
+            func.coalesce(func.sum(MovimientoStock.cantidad * MovimientoStock.precio_compra), 0).label('total_bs'),
         )
-        .select_from(Compra)
-        .join(Proveedor, Compra.proveedor_id == Proveedor.id)
-        .filter(Compra.creado_en >= start_utc)
-        .filter(Compra.creado_en < end_utc)
+        .select_from(MovimientoStock)
+        .join(Proveedor, MovimientoStock.proveedor_id == Proveedor.id)
+        .filter(MovimientoStock.tipo == 'entrada')
+        .filter(MovimientoStock.anulado == False)
+        .filter(MovimientoStock.creado_en >= start_utc)
+        .filter(MovimientoStock.creado_en < end_utc)
     )
 
     if almacen_id:
-        q = q.filter(Compra.almacen_id == almacen_id)
+        q = q.filter(MovimientoStock.almacen_id == almacen_id)
     elif sucursal_id:
-        q = q.join(Almacen, Compra.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
+        q = q.join(Almacen, MovimientoStock.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
 
     prov_rows = (
         q.group_by(Proveedor.id, Proveedor.nombre)
-        .order_by(func.sum(Compra.total).desc())
+        .order_by(func.sum(MovimientoStock.cantidad * MovimientoStock.precio_compra).desc())
         .all()
     )
 
@@ -403,31 +423,32 @@ def reporte_compras_por_proveedor(
     resumen_total_bs = float(sum(r.total_bs for r in prov_rows) or 0)
     resumen_compras_count = int(sum(r.compras_count for r in prov_rows) or 0)
 
-    # Top productos comprados (por proveedor)
+    # Top productos ingresados (por proveedor)
     qtp = (
         db.query(
             Proveedor.id.label('proveedor_id'),
             Producto.id.label('producto_id'),
             Producto.codigo.label('producto_codigo'),
             Producto.nombre.label('producto_nombre'),
-            func.coalesce(func.sum(DetalleCompra.cantidad), 0).label('cantidad_total'),
-            func.coalesce(func.sum(DetalleCompra.subtotal), 0).label('total_bs'),
+            func.coalesce(func.sum(MovimientoStock.cantidad), 0).label('cantidad_total'),
+            func.coalesce(func.sum(MovimientoStock.cantidad * MovimientoStock.precio_compra), 0).label('total_bs'),
         )
-        .select_from(DetalleCompra)
-        .join(Compra, DetalleCompra.compra_id == Compra.id)
-        .join(Proveedor, Compra.proveedor_id == Proveedor.id)
-        .join(Producto, DetalleCompra.producto_id == Producto.id)
-        .filter(Compra.creado_en >= start_utc)
-        .filter(Compra.creado_en < end_utc)
+        .select_from(MovimientoStock)
+        .join(Proveedor, MovimientoStock.proveedor_id == Proveedor.id)
+        .join(Producto, MovimientoStock.producto_id == Producto.id)
+        .filter(MovimientoStock.tipo == 'entrada')
+        .filter(MovimientoStock.anulado == False)
+        .filter(MovimientoStock.creado_en >= start_utc)
+        .filter(MovimientoStock.creado_en < end_utc)
     )
     if almacen_id:
-        qtp = qtp.filter(Compra.almacen_id == almacen_id)
+        qtp = qtp.filter(MovimientoStock.almacen_id == almacen_id)
     elif sucursal_id:
-        qtp = qtp.join(Almacen, Compra.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
+        qtp = qtp.join(Almacen, MovimientoStock.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
 
     top_rows = (
         qtp.group_by(Proveedor.id, Producto.id, Producto.codigo, Producto.nombre)
-        .order_by(func.sum(DetalleCompra.subtotal).desc())
+        .order_by(func.sum(MovimientoStock.cantidad * MovimientoStock.precio_compra).desc())
         .limit(top_n)
         .all()
     )
@@ -465,6 +486,7 @@ def reporte_margen_por_producto(
     current_user: Usuario = Depends(get_current_user),
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    sucursal_id, almacen_id = _scope_report_filters(db, current_user, sucursal_id, almacen_id)
     if desde > hasta:
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
@@ -525,6 +547,449 @@ def reporte_margen_por_producto(
 
     return report_schemas.ReporteMargenProductoResponse(desde=desde, hasta=hasta, rows=out)
 
+
+@router.get("/top-clientes", response_model=report_schemas.ReporteTopClientesResponse)
+def reporte_top_clientes(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 20,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    sucursal_id, almacen_id = _scope_report_filters(db, current_user, sucursal_id, almacen_id)
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    top_n = max(1, min(100, top_n))
+
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+
+    q = (
+        db.query(
+            Venta.cliente_id.label('cliente_id'),
+            func.coalesce(Cliente.nombre_completo, 'Consumidor Final').label('cliente_nombre'),
+            Cliente.nit.label('cliente_documento'),
+            Cliente.telefono.label('cliente_telefono'),
+            func.count(Venta.id).label('ventas_count'),
+            func.coalesce(func.sum(Venta.total), 0).label('total_bs'),
+            func.max(Venta.creado_en).label('ultima_compra'),
+        )
+        .select_from(Venta)
+        .outerjoin(Cliente, Venta.cliente_id == Cliente.id)
+        .filter(Venta.anulada == False)
+        .filter(Venta.creado_en >= start_utc)
+        .filter(Venta.creado_en < end_utc)
+    )
+    if almacen_id:
+        q = q.filter(Venta.almacen_id == almacen_id)
+    elif sucursal_id:
+        q = q.join(Almacen, Venta.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
+
+    rows = (
+        q.group_by(Venta.cliente_id, Cliente.nombre_completo, Cliente.nit, Cliente.telefono)
+        .order_by(func.sum(Venta.total).desc())
+        .limit(top_n)
+        .all()
+    )
+
+    out = []
+    for r in rows:
+        ventas_count = int(r.ventas_count or 0)
+        total = float(r.total_bs or 0)
+        out.append(report_schemas.TopClienteRow(
+            cliente_id=r.cliente_id,
+            cliente_nombre=r.cliente_nombre,
+            cliente_documento=r.cliente_documento,
+            cliente_telefono=r.cliente_telefono,
+            ventas_count=ventas_count,
+            total_bs=round(total, 2),
+            ticket_promedio_bs=round(total / ventas_count, 2) if ventas_count else 0,
+            ultima_compra=r.ultima_compra.date() if r.ultima_compra else None,
+        ))
+
+    return report_schemas.ReporteTopClientesResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/top-proveedores-ventas", response_model=report_schemas.ReporteTopProveedoresVentasResponse)
+def reporte_top_proveedores_ventas(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 20,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    sucursal_id, almacen_id = _scope_report_filters(db, current_user, sucursal_id, almacen_id)
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    top_n = max(1, min(100, top_n))
+
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+
+    q = (
+        db.query(
+            Proveedor.id.label('proveedor_id'),
+            Proveedor.nombre.label('proveedor_nombre'),
+            func.coalesce(func.sum(DetalleVenta.cantidad), 0).label('unidades_total'),
+            func.coalesce(func.sum(DetalleVenta.subtotal), 0).label('ventas_bs'),
+            func.coalesce(func.sum((DetalleVenta.precio_unitario - DetalleVenta.costo_unitario) * DetalleVenta.cantidad), 0).label('ganancia_bs'),
+        )
+        .select_from(DetalleVenta)
+        .join(Venta, DetalleVenta.venta_id == Venta.id)
+        .join(Producto, DetalleVenta.producto_id == Producto.id)
+        .join(Proveedor, Producto.proveedor_id == Proveedor.id)
+        .filter(Venta.anulada == False)
+        .filter(Venta.creado_en >= start_utc)
+        .filter(Venta.creado_en < end_utc)
+    )
+    if almacen_id:
+        q = q.filter(Venta.almacen_id == almacen_id)
+    elif sucursal_id:
+        q = q.join(Almacen, Venta.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
+
+    rows = (
+        q.group_by(Proveedor.id, Proveedor.nombre)
+        .order_by(func.sum(DetalleVenta.subtotal).desc())
+        .limit(top_n)
+        .all()
+    )
+
+    out = []
+    for r in rows:
+        ventas = float(r.ventas_bs or 0)
+        ganancia = float(r.ganancia_bs or 0)
+        out.append(report_schemas.TopProveedorVentaRow(
+            proveedor_id=r.proveedor_id,
+            proveedor_nombre=r.proveedor_nombre,
+            unidades_total=float(r.unidades_total or 0),
+            ventas_bs=round(ventas, 2),
+            ganancia_bs=round(ganancia, 2),
+            margen_pct=round((ganancia / ventas * 100), 1) if ventas else 0,
+        ))
+
+    return report_schemas.ReporteTopProveedoresVentasResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/ventas-anuladas", response_model=report_schemas.ReporteVentasAnuladasResponse)
+def reporte_ventas_anuladas(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 100,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
+    if not almacen_ids:
+        return report_schemas.ReporteVentasAnuladasResponse(desde=desde, hasta=hasta, rows=[])
+    top_n = max(1, min(500, top_n))
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+
+    anulador = aliased(Usuario)
+    rows = (
+        db.query(Venta, Cliente, Usuario, anulador)
+        .outerjoin(Cliente, Venta.cliente_id == Cliente.id)
+        .join(Usuario, Venta.usuario_id == Usuario.id)
+        .outerjoin(anulador, Venta.anulada_por == anulador.id)
+        .filter(Venta.anulada == True)
+        .filter(Venta.anulada_en >= start_utc)
+        .filter(Venta.anulada_en < end_utc)
+        .filter(Venta.almacen_id.in_(almacen_ids))
+        .order_by(Venta.anulada_en.desc())
+        .limit(top_n)
+        .all()
+    )
+    out = [
+        report_schemas.VentaAnuladaRow(
+            venta_id=v.id,
+            numero_nota=v.numero_nota,
+            creado_en=v.creado_en.date() if v.creado_en else desde,
+            anulada_en=v.anulada_en.date() if v.anulada_en else None,
+            cliente_nombre=c.nombre_completo if c else 'Consumidor Final',
+            vendedor_nombre=u.nombre_completo or u.nombre_usuario,
+            anulador_nombre=(a.nombre_completo or a.nombre_usuario) if a else None,
+            motivo=v.anulada_motivo,
+            metodo_pago=v.metodo_pago,
+            total_bs=float(v.total or 0),
+        )
+        for v, c, u, a in rows
+    ]
+    return report_schemas.ReporteVentasAnuladasResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/productos-sin-rotacion", response_model=report_schemas.ReporteProductosSinRotacionResponse)
+def reporte_productos_sin_rotacion(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 100,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
+    if not almacen_ids:
+        return report_schemas.ReporteProductosSinRotacionResponse(desde=desde, hasta=hasta, rows=[])
+    top_n = max(1, min(500, top_n))
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+
+    rows = db.execute(text("""
+        SELECT p.id AS producto_id, p.codigo AS producto_codigo, p.nombre AS producto_nombre,
+               c.nombre AS categoria_nombre, pr.nombre AS proveedor_nombre,
+               COALESCE(SUM(s.cantidad), 0) AS stock_total,
+               p.precio_venta AS precio_venta,
+               COALESCE(SUM(s.cantidad), 0) * p.precio_venta AS valor_stock_bs
+        FROM productos p
+        JOIN stock s ON s.producto_id = p.id
+        LEFT JOIN categorias c ON c.id = p.categoria_id
+        LEFT JOIN proveedores pr ON pr.id = p.proveedor_id
+        WHERE p.esta_activo = TRUE
+          AND p.controlar_stock = TRUE
+          AND s.almacen_id = ANY(:almacen_ids)
+          AND NOT EXISTS (
+              SELECT 1
+              FROM detalle_ventas dv
+              JOIN ventas v ON v.id = dv.venta_id
+              WHERE dv.producto_id = p.id
+                AND v.anulada = FALSE
+                AND v.creado_en >= :start
+                AND v.creado_en < :end
+                AND v.almacen_id = ANY(:almacen_ids)
+          )
+        GROUP BY p.id, p.codigo, p.nombre, c.nombre, pr.nombre, p.precio_venta
+        HAVING COALESCE(SUM(s.cantidad), 0) > 0
+        ORDER BY valor_stock_bs DESC
+        LIMIT :top_n
+    """), {"almacen_ids": almacen_ids, "start": start_utc, "end": end_utc, "top_n": top_n}).mappings().all()
+    out = [report_schemas.ProductoSinRotacionRow(**{**r, "stock_total": float(r["stock_total"] or 0), "precio_venta": float(r["precio_venta"] or 0), "valor_stock_bs": float(r["valor_stock_bs"] or 0)}) for r in rows]
+    return report_schemas.ReporteProductosSinRotacionResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/clientes-inactivos", response_model=report_schemas.ReporteClientesInactivosResponse)
+def reporte_clientes_inactivos(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 100,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
+    if not almacen_ids:
+        return report_schemas.ReporteClientesInactivosResponse(desde=desde, hasta=hasta, rows=[])
+    top_n = max(1, min(500, top_n))
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+
+    rows = db.execute(text("""
+        SELECT c.id AS cliente_id, c.nombre_completo AS cliente_nombre, c.nit AS cliente_documento,
+               c.telefono AS cliente_telefono, MAX(v.creado_en) AS ultima_compra,
+               COUNT(v.id) AS compras_historicas, COALESCE(SUM(v.total), 0) AS total_historico_bs
+        FROM clientes c
+        JOIN ventas v ON v.cliente_id = c.id
+        WHERE c.esta_activo = TRUE
+          AND v.anulada = FALSE
+          AND v.creado_en < :start
+          AND v.almacen_id = ANY(:almacen_ids)
+          AND NOT EXISTS (
+              SELECT 1 FROM ventas vx
+              WHERE vx.cliente_id = c.id
+                AND vx.anulada = FALSE
+                AND vx.creado_en >= :start
+                AND vx.creado_en < :end
+                AND vx.almacen_id = ANY(:almacen_ids)
+          )
+        GROUP BY c.id, c.nombre_completo, c.nit, c.telefono
+        ORDER BY ultima_compra ASC
+        LIMIT :top_n
+    """), {"almacen_ids": almacen_ids, "start": start_utc, "end": end_utc, "top_n": top_n}).mappings().all()
+    out = []
+    for r in rows:
+        ultima = r["ultima_compra"].date() if r["ultima_compra"] else None
+        out.append(report_schemas.ClienteInactivoRow(
+            cliente_id=r["cliente_id"],
+            cliente_nombre=r["cliente_nombre"],
+            cliente_documento=r["cliente_documento"],
+            cliente_telefono=r["cliente_telefono"],
+            ultima_compra=ultima,
+            dias_inactivo=(hasta - ultima).days if ultima else None,
+            compras_historicas=int(r["compras_historicas"] or 0),
+            total_historico_bs=float(r["total_historico_bs"] or 0),
+        ))
+    return report_schemas.ReporteClientesInactivosResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/vendedores", response_model=report_schemas.ReporteVendedoresResponse)
+def reporte_vendedores(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 50,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
+    if not almacen_ids:
+        return report_schemas.ReporteVendedoresResponse(desde=desde, hasta=hasta, rows=[])
+    top_n = max(1, min(200, top_n))
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+
+    rows = db.execute(text("""
+        WITH sale_profit AS (
+            SELECT v.id, v.usuario_id, v.total,
+                   COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS ganancia
+            FROM ventas v
+            JOIN detalle_ventas dv ON dv.venta_id = v.id
+            WHERE v.anulada = FALSE
+              AND v.creado_en >= :start
+              AND v.creado_en < :end
+              AND v.almacen_id = ANY(:almacen_ids)
+            GROUP BY v.id, v.usuario_id, v.total
+        )
+        SELECT u.id AS vendedor_id, COALESCE(u.nombre_completo, u.nombre_usuario) AS vendedor_nombre,
+               COUNT(sp.id) AS tickets, COALESCE(SUM(sp.total), 0) AS ventas_bs,
+               COALESCE(SUM(sp.ganancia), 0) AS ganancia_bs
+        FROM sale_profit sp
+        JOIN usuarios u ON u.id = sp.usuario_id
+        GROUP BY u.id, u.nombre_completo, u.nombre_usuario
+        ORDER BY ventas_bs DESC
+        LIMIT :top_n
+    """), {"almacen_ids": almacen_ids, "start": start_utc, "end": end_utc, "top_n": top_n}).mappings().all()
+    out = []
+    for r in rows:
+        tickets = int(r["tickets"] or 0)
+        ventas = float(r["ventas_bs"] or 0)
+        ganancia = float(r["ganancia_bs"] or 0)
+        out.append(report_schemas.VendedorRendimientoRow(
+            vendedor_id=r["vendedor_id"], vendedor_nombre=r["vendedor_nombre"], tickets=tickets,
+            ventas_bs=round(ventas, 2), ganancia_bs=round(ganancia, 2),
+            ticket_promedio_bs=round(ventas / tickets, 2) if tickets else 0,
+            margen_pct=round((ganancia / ventas * 100), 1) if ventas else 0,
+        ))
+    return report_schemas.ReporteVendedoresResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/descuentos", response_model=report_schemas.ReporteDescuentosResponse)
+def reporte_descuentos(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 100,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
+    if not almacen_ids:
+        return report_schemas.ReporteDescuentosResponse(desde=desde, hasta=hasta, rows=[])
+    top_n = max(1, min(500, top_n))
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+    rows = (
+        db.query(Venta, Cliente, Usuario)
+        .outerjoin(Cliente, Venta.cliente_id == Cliente.id)
+        .join(Usuario, Venta.usuario_id == Usuario.id)
+        .filter(Venta.anulada == False)
+        .filter(Venta.creado_en >= start_utc)
+        .filter(Venta.creado_en < end_utc)
+        .filter(Venta.almacen_id.in_(almacen_ids))
+        .filter(Venta.descuento > 0)
+        .order_by(Venta.descuento.desc())
+        .limit(top_n)
+        .all()
+    )
+    out = [report_schemas.DescuentoVentaRow(
+        venta_id=v.id, numero_nota=v.numero_nota, creado_en=v.creado_en.date() if v.creado_en else desde,
+        cliente_nombre=c.nombre_completo if c else 'Consumidor Final', vendedor_nombre=u.nombre_completo or u.nombre_usuario,
+        total_bs=float(v.total or 0), descuento_bs=float(v.descuento or 0), descuento_tipo=v.descuento_tipo, metodo_pago=v.metodo_pago,
+    ) for v, c, u in rows]
+    return report_schemas.ReporteDescuentosResponse(desde=desde, hasta=hasta, rows=out)
+
+
+@router.get("/rentabilidad-categorias", response_model=report_schemas.ReporteRentabilidadCategoriasResponse)
+def reporte_rentabilidad_categorias(
+    desde: date,
+    hasta: date,
+    sucursal_id: Optional[UUID] = None,
+    almacen_id: Optional[UUID] = None,
+    top_n: int = 100,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if desde > hasta:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+    almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
+    if not almacen_ids:
+        return report_schemas.ReporteRentabilidadCategoriasResponse(desde=desde, hasta=hasta, rows=[])
+    top_n = max(1, min(200, top_n))
+    start_utc, _ = _local_day_to_utc_range(desde)
+    _, end_utc = _local_day_to_utc_range(hasta)
+    rows = db.execute(text("""
+        SELECT c.id AS categoria_id, COALESCE(c.nombre, '(Sin categoria)') AS categoria_nombre,
+               COALESCE(SUM(dv.cantidad), 0) AS unidades_total,
+               COALESCE(SUM(dv.subtotal), 0) AS ventas_bs,
+               COALESCE(SUM(dv.costo_unitario * dv.cantidad), 0) AS costo_bs,
+               COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS ganancia_bs
+        FROM detalle_ventas dv
+        JOIN ventas v ON v.id = dv.venta_id
+        JOIN productos p ON p.id = dv.producto_id
+        LEFT JOIN categorias c ON c.id = p.categoria_id
+        WHERE v.anulada = FALSE
+          AND v.creado_en >= :start
+          AND v.creado_en < :end
+          AND v.almacen_id = ANY(:almacen_ids)
+        GROUP BY c.id, c.nombre
+        ORDER BY ganancia_bs DESC
+        LIMIT :top_n
+    """), {"almacen_ids": almacen_ids, "start": start_utc, "end": end_utc, "top_n": top_n}).mappings().all()
+    out = []
+    for r in rows:
+        ventas = float(r["ventas_bs"] or 0)
+        ganancia = float(r["ganancia_bs"] or 0)
+        out.append(report_schemas.RentabilidadCategoriaRow(
+            categoria_id=r["categoria_id"], categoria_nombre=r["categoria_nombre"],
+            unidades_total=float(r["unidades_total"] or 0), ventas_bs=round(ventas, 2),
+            costo_bs=float(r["costo_bs"] or 0), ganancia_bs=round(ganancia, 2),
+            margen_pct=round((ganancia / ventas * 100), 1) if ventas else 0,
+        ))
+    return report_schemas.ReporteRentabilidadCategoriasResponse(desde=desde, hasta=hasta, rows=out)
+
 @router.get("/ventas")
 def reporte_ventas(
     sucursal_id: Optional[UUID] = None,
@@ -534,6 +999,10 @@ def reporte_ventas(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if not is_admin(current_user):
+        if sucursal_id:
+            assert_sucursal_access(current_user, sucursal_id)
+        sucursal_id = require_user_sucursal(current_user)
     query = db.query(Venta)
     if sucursal_id:
         query = query.join(Almacen, Venta.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
@@ -558,6 +1027,10 @@ def reporte_stock_bajo(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    if not is_admin(current_user):
+        if sucursal_id:
+            assert_sucursal_access(current_user, sucursal_id)
+        sucursal_id = require_user_sucursal(current_user)
     query = db.query(Stock).join(Producto).filter(Producto.esta_activo == True)
     if sucursal_id:
         query = query.join(Almacen, Stock.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
@@ -571,9 +1044,7 @@ def reporte_corte_caja(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
-    sesion = db.query(SesionCaja).filter(SesionCaja.id == sesion_id).first()
-    if not sesion:
-        return {"error": "Sesión no encontrada"}
+    sesion = assert_sesion_caja_access(db, current_user, sesion_id)
     
     query = db.query(Venta).filter(
         Venta.sesion_caja_id == sesion.id,
