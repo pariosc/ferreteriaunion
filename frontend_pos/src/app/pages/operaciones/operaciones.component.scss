@@ -211,6 +211,13 @@ textarea.form-input {
   &:hover { color: var(--red); }
 }
 
+.add-product-warning {
+  width: 100%;
+  color: var(--danger);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
 // table
 .table-wrap {
   overflow-x: auto;
@@ -493,9 +500,14 @@ textarea.form-input {
 
 .sugerencia-item {
   display: flex;
+  width: 100%;
   gap: 12px;
   padding: 10px 14px;
+  border: none;
+  background: var(--white);
+  text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
   border-bottom: 1px solid var(--border);
   transition: background 150ms;
 

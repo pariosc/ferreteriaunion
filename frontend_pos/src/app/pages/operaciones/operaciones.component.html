@@ -64,6 +64,7 @@
             </label>
           </div>
         </div>
+        <div class="add-product-warning" *ngIf="mensajeAgregarProducto()">{{ mensajeAgregarProducto() }}</div>
       </div>
 
       <!-- Buscador -->
@@ -84,14 +85,17 @@
               <mat-icon>add</mat-icon>
             </button>
           </div>
-          <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0">
-            <div class="sugerencia-item" *ngFor="let p of sugerencias()" 
-              (click)="seleccionarProducto(p, activeTab())">
+          <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0"
+            (pointerdown)="seleccionarSugerenciaDesdeEvento($event, activeTab())"
+            (click)="seleccionarSugerenciaDesdeEvento($event, activeTab())">
+            <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
+              [attr.data-product-id]="p.id">
               <span class="sug-codigo">{{ p.codigo }}</span>
               <span class="sug-nombre">{{ p.nombre }}</span>
-            </div>
+            </button>
           </div>
         </div>
+        <div class="add-product-warning" *ngIf="mensajeAgregarProducto()">{{ mensajeAgregarProducto() }}</div>
       </div>
 
       <!-- Tabla -->
@@ -196,6 +200,7 @@
             <textarea class="form-input" [ngModel]="salidaObservaciones()" (ngModelChange)="salidaObservaciones.set($event)" rows="2" placeholder="Justificación..."></textarea>
           </div>
         </div>
+        <div class="add-product-warning" *ngIf="mensajeAgregarProducto()">{{ mensajeAgregarProducto() }}</div>
       </div>
 
       <!-- Buscador -->
@@ -217,14 +222,17 @@
               <mat-icon>add</mat-icon>
             </button>
           </div>
-          <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0">
-            <div class="sugerencia-item" *ngFor="let p of sugerencias()" 
-              (click)="seleccionarProducto(p, activeTab())">
+          <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0"
+            (pointerdown)="seleccionarSugerenciaDesdeEvento($event, activeTab())"
+            (click)="seleccionarSugerenciaDesdeEvento($event, activeTab())">
+            <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
+              [attr.data-product-id]="p.id">
               <span class="sug-codigo">{{ p.codigo }}</span>
               <span class="sug-nombre">{{ p.nombre }}</span>
-            </div>
+            </button>
           </div>
         </div>
+        <div class="add-product-warning" *ngIf="mensajeAgregarProducto()">{{ mensajeAgregarProducto() }}</div>
       </div>
 
       <!-- Tabla -->
@@ -345,14 +353,17 @@
               <mat-icon>add</mat-icon>
             </button>
           </div>
-          <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0">
-            <div class="sugerencia-item" *ngFor="let p of sugerencias()" 
-              (click)="seleccionarProducto(p, activeTab())">
+          <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0"
+            (pointerdown)="seleccionarSugerenciaDesdeEvento($event, activeTab())"
+            (click)="seleccionarSugerenciaDesdeEvento($event, activeTab())">
+            <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
+              [attr.data-product-id]="p.id">
               <span class="sug-codigo">{{ p.codigo }}</span>
               <span class="sug-nombre">{{ p.nombre }}</span>
-            </div>
+            </button>
           </div>
         </div>
+        <div class="add-product-warning" *ngIf="mensajeAgregarProducto()">{{ mensajeAgregarProducto() }}</div>
       </div>
 
       <!-- Tabla -->

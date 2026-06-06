@@ -39,6 +39,15 @@ export class Operaciones {
   trackByItemId(_index: number, item: ItemOperacion) {
     return item.id;
   }
+
+  private generarItemId(): string {
+    if (globalThis.crypto?.randomUUID) {
+      return globalThis.crypto.randomUUID();
+    }
+
+    return `item-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
   private inventarioService = inject(InventarioService);
   private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
@@ -57,12 +66,15 @@ export class Operaciones {
   proveedores = signal<Proveedor[]>([]);
   stockPorAlmacen = signal<any[]>([]);
 
+  private ultimaSeleccionSugerencia = { key: '', time: 0 };
+
   activeTab = signal(0);
 
   // Formularios
   buscarCodigo = signal('');
   sugerencias = signal<Producto[]>([]);
   mostrarSugerencias = signal(false);
+  mensajeAgregarProducto = signal('');
 
   // Entrada
   entradaAlmacen = signal<string>('');
@@ -196,53 +208,90 @@ export class Operaciones {
   }
 
   seleccionarProducto(producto: Producto, tab: number) {
-    this.buscarCodigo.set('');
-    this.mostrarSugerencias.set(false);
-    this.sugerencias.set([]);
     this.agregarProducto(producto, tab);
   }
 
+  seleccionarProductoTouch(event: Event, producto: Producto, tab: number) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const now = Date.now();
+    const key = `${tab}:${producto.id}`;
+    if (this.ultimaSeleccionSugerencia.key === key && now - this.ultimaSeleccionSugerencia.time < 500) {
+      return;
+    }
+    this.ultimaSeleccionSugerencia = { key, time: now };
+
+    this.seleccionarProducto(producto, tab);
+  }
+
+  seleccionarSugerenciaDesdeEvento(event: Event, tab: number) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const target = event.target as HTMLElement | null;
+    const item = target?.closest<HTMLElement>('[data-product-id]');
+    const productoId = item?.dataset['productId'];
+    if (!productoId) return;
+
+    const producto = this.productos().find(p => p.id === productoId);
+    if (!producto) return;
+
+    const now = Date.now();
+    const key = `${tab}:${producto.id}`;
+    if (this.ultimaSeleccionSugerencia.key === key && now - this.ultimaSeleccionSugerencia.time < 500) {
+      return;
+    }
+    this.ultimaSeleccionSugerencia = { key, time: now };
+
+    this.seleccionarProducto(producto, tab);
+  }
+
   agregarProducto(producto: Producto, tab: number) {
-    this.buscarCodigo.set('');
-    this.mostrarSugerencias.set(false);
-    this.sugerencias.set([]);
-    
     // Validar si es servicio/color preparado
     if (producto.controlar_stock === false) {
       this.toast('Este es un producto de libre stock/servicio y no puede procesarse en movimientos físicos', 'error');
       return;
     }
-    
-    this.agregarProductoALista(producto, tab);
+
+    if (this.agregarProductoALista(producto, tab)) {
+      this.mensajeAgregarProducto.set('');
+      this.buscarCodigo.set('');
+      this.mostrarSugerencias.set(false);
+      this.sugerencias.set([]);
+    }
   }
 
-  agregarProductoALista(producto: Producto, tab: number) {
+  agregarProductoALista(producto: Producto, tab: number): boolean {
     let targetItems: ItemOperacion[];
 
     switch (tab) {
       case 0: // Entrada
         if (!this.entradaAlmacen()) {
+          this.mensajeAgregarProducto.set('Seleccione un almacén destino primero.');
           this.toast('Seleccione un almacén primero', 'error');
-          return;
+          return false;
         }
         targetItems = [...this.entradaItems()];
         break;
       case 1: // Salida
         if (!this.salidaAlmacen()) {
+          this.mensajeAgregarProducto.set('Seleccione un almacén origen primero.');
           this.toast('Seleccione un almacén primero', 'error');
-          return;
+          return false;
         }
         targetItems = [...this.salidaItems()];
         break;
       case 2: // Transferencia
         if (!this.tfOrigen()) {
+          this.mensajeAgregarProducto.set('Seleccione almacén de origen primero.');
           this.toast('Seleccione almacén de origen primero', 'error');
-          return;
+          return false;
         }
         targetItems = [...this.tfItems()];
         break;
       default:
-        return;
+        return false;
     }
 
     // Verificar si ya existe - sumar cantidad
@@ -254,7 +303,7 @@ export class Operaciones {
                         tab === 1 ? this.getStock(producto.id, this.salidaAlmacen()) : 0;
 
       const nuevoItem: ItemOperacion = {
-        id: crypto.randomUUID(),
+        id: this.generarItemId(),
         producto_id: producto.id,
         codigo: producto.codigo,
         nombre: producto.nombre,
@@ -279,6 +328,8 @@ export class Operaciones {
         this.tfItems.set(targetItems);
         break;
     }
+
+    return true;
   }
 
   cerrarSugerencias() {
@@ -289,7 +340,7 @@ export class Operaciones {
     const codigo = this.buscarCodigo().trim().toLowerCase();
     if (!codigo) return;
 
-    const producto = this.productos().find(p => 
+    const producto = this.sugerencias()[0] || this.productos().find(p => 
       p.codigo.toLowerCase() === codigo || 
       p.nombre.toLowerCase().includes(codigo)
     );
@@ -344,7 +395,7 @@ export class Operaciones {
                           tab === 1 ? this.getStock(producto.id, this.salidaAlmacen()) : 0;
 
       const nuevoItem: ItemOperacion = {
-        id: crypto.randomUUID(),
+        id: this.generarItemId(),
         producto_id: producto.id,
         codigo: producto.codigo,
         nombre: producto.nombre,

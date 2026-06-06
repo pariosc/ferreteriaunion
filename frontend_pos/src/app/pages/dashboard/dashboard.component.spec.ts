@@ -48,6 +48,12 @@ function buildMockState(overrides?: Partial<DashboardState>): DashboardState {
     metaGanancia: 10000,
     cumplimiento: 84.2,
     sixMonthData: [18435, 20156, 19660, 22368, 23843, 24580],
+    operationalAlerts: [],
+    criticalProducts: [],
+    noRotationProducts: [],
+    cashStatus: { abierta: false, efectivoEsperado: 0, ingresosEfectivo: 0, totalVentas: 0 },
+    recentEvents: [],
+    branchPerformance: [],
     ...overrides,
   };
 }
@@ -112,7 +118,7 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
-    const heroValueEl = compiled.querySelector('.hero-value');
+    const heroValueEl = compiled.querySelector('.ops-sales-summary .summary-box:nth-child(3) strong');
     expect(heroValueEl).toBeTruthy();
     expect(heroValueEl?.textContent).toContain('8,420');
   });
@@ -142,14 +148,18 @@ describe('DashboardComponent', () => {
 
   it('should render Block 5 card titles', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.componentInstance.showAdvancedAnalysis = true;
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
     const blockTitles = compiled.querySelectorAll('.block-title');
     const titleTexts = Array.from(blockTitles).map(el => (el.textContent || '').replace(/\s+/g, ' ').trim());
 
-    expect(titleTexts.some(text => text.includes('Top Productos (Más Vendidos)'))).toBe(true);
-    expect(titleTexts.some(text => text.includes('Top Productos (Mayor Ganancia)'))).toBe(true);
+    const rankingTitles = Array.from(compiled.querySelectorAll('.dual-ranking-title')).map(el => (el.textContent || '').replace(/\s+/g, ' ').trim());
+
+    expect(titleTexts.some(text => text.includes('Top Productos'))).toBe(true);
+    expect(rankingTitles.some(text => text.includes('Más vendidos'))).toBe(true);
+    expect(rankingTitles.some(text => text.includes('Mayor ganancia'))).toBe(true);
     expect(titleTexts.some(text => text.includes('Proveedores (Más Vendidos)'))).toBe(true);
     expect(titleTexts.some(text => text.includes('Proveedores (Mayor Ganancia)'))).toBe(true);
     expect(titleTexts.some(text => text.includes('Top Proveedores'))).toBe(true);
