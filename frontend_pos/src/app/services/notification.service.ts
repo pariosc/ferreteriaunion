@@ -48,7 +48,8 @@ export class NotificationService {
       next: res => {
         this.notificaciones.set(res.items);
         this.noLeidas.set(res.no_leidas);
-      }
+      },
+      error: () => {}
     });
   }
 
@@ -59,7 +60,8 @@ export class NotificationService {
           list.map(n => n.id === id ? { ...n, leida: true } : n)
         );
         this.noLeidas.update(c => Math.max(0, c - 1));
-      }
+      },
+      error: () => {}
     });
   }
 
@@ -70,7 +72,8 @@ export class NotificationService {
           list.map(n => ({ ...n, leida: true }))
         );
         this.noLeidas.set(0);
-      }
+      },
+      error: () => {}
     });
   }
 }
