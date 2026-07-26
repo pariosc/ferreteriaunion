@@ -15,11 +15,10 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatSelectModule } from '@angular/material/select';
 import { MatToolbarModule } from '@angular/material/toolbar';
 import { MatTabsModule } from '@angular/material/tabs';
-import { Usuario, Rol, Permiso, UsuariosService } from '../../services/usuarios.service';
+import { Usuario, UsuariosService } from '../../services/usuarios.service';
 import { Cliente, ClientesService } from '../../services/clientes.service';
 import { InventarioService, Proveedor } from '../../services/inventario.service';
 import { UsuarioDialog } from '../usuarios/usuario-dialog';
-import { RolDialog } from '../usuarios/rol-dialog';
 import { ClienteDialog } from '../clientes/cliente-dialog';
 import { ProveedorDialog } from './proveedor-dialog';
 import { AuthService } from '../../services/auth.service';
@@ -50,8 +49,6 @@ export class Personas implements OnInit {
   rolesList: string[] = [];
   filterEstado = 'todos';
   filterRol = 'todos';
-  roles: Rol[] = [];
-  permisos: Permiso[] = [];
 
   private _allClientes: Cliente[] = [];
   clientesDataSource = new MatTableDataSource<Cliente>();
@@ -74,14 +71,8 @@ export class Personas implements OnInit {
   canVerUsuarios(): boolean { return this.authService.canAccess(['personas']); }
   canVerClientes(): boolean { return this.authService.canAccess(['personas', 'clientes']); }
   canVerProveedores(): boolean { return this.authService.canAccess(['personas']); }
-  canVerRoles(): boolean { return this.authService.canAccess(['personas']); }
   canCrearUsuarios(): boolean { return this.authService.canModuleAction('personas', 'editar'); }
   canCrearClientes(): boolean { return this.authService.canModuleAction(['personas', 'clientes'], 'editar'); }
-  canCrearRoles(): boolean { return this.authService.canModuleAction('personas', 'editar'); }
-
-  canEditarRol(rol: Rol): boolean {
-    return this.canEditar() && rol.nombre !== 'admin';
-  }
 
   isAdminUser(): boolean {
     return this.authService.isAdmin();
@@ -100,7 +91,7 @@ export class Personas implements OnInit {
     if (this.canVerUsuarios()) {
       this.loadUsuarios();
     }
-    if (this.canVerUsuarios() || this.canVerRoles()) {
+    if (this.canVerUsuarios()) {
       this.loadRoles();
     }
     if (this.canVerClientes()) {
@@ -116,9 +107,6 @@ export class Personas implements OnInit {
       this.selectedTab = 1;
     } else if (this.canVerProveedores()) {
       this.selectedTab = 2;
-    } else if (this.canVerRoles()) {
-      this.selectedTab = 3;
-      this.loadRolesAndPermisos();
     }
   }
 
@@ -130,33 +118,7 @@ export class Personas implements OnInit {
       this.loadClientes();
     } else if (index === 2 && this.canVerProveedores()) {
       this.loadProveedores();
-    } else if (index === 3 && this.canVerRoles()) {
-      this.loadRolesAndPermisos();
     }
-  }
-
-  loadRolesAndPermisos() {
-    this.usuariosService.getRoles().subscribe({
-      next: (roles) => {
-        this.roles = roles;
-        this.rolesList = roles.map(r => r.nombre);
-        this.cdRef.detectChanges();
-      },
-      error: (err) => {
-        console.error('Error loading roles:', err);
-        this.snackBar.open('Error al cargar roles', 'Cerrar', { duration: 3000 });
-      }
-    });
-    this.usuariosService.getPermisos().subscribe({
-      next: (permisos) => {
-        this.permisos = permisos;
-        this.cdRef.detectChanges();
-      },
-      error: (err) => {
-        console.error('Error loading permisos:', err);
-        this.snackBar.open('Error al cargar permisos', 'Cerrar', { duration: 3000 });
-      }
-    });
   }
 
   loadUsuarios() {
@@ -461,73 +423,6 @@ export class Personas implements OnInit {
         },
         error: (err) => {
           this.snackBar.open(getErrorMessage(err, 'Error al cambiar estado del proveedor'), 'Cerrar', { duration: 3000 });
-        }
-      });
-    });
-  }
-
-  openRolDialog(rol?: Rol) {
-    if (rol && !this.canEditarRol(rol)) return;
-    setTimeout(() => {
-      const dialogRef = this.dialog.open(RolDialog, {
-        width: '600px',
-        data: { rol: rol || null, permisos: this.permisos }
-      });
-
-      dialogRef.afterClosed().subscribe(result => {
-        if (result) {
-          if (rol && rol.id) {
-            this.usuariosService.updateRol(rol.id, result).subscribe({
-              next: () => {
-                this.snackBar.open('Rol actualizado', 'Cerrar', { duration: 3000 });
-                this.loadRolesAndPermisos();
-              },
-              error: (err) => {
-                console.error('Error updating role:', err);
-                this.snackBar.open(getErrorMessage(err, 'Error al actualizar rol'), 'Cerrar', { duration: 3000 });
-              }
-            });
-          } else {
-            this.usuariosService.createRol(result).subscribe({
-              next: () => {
-                this.snackBar.open('Rol creado', 'Cerrar', { duration: 3000 });
-                this.loadRolesAndPermisos();
-              },
-              error: (err) => {
-                console.error('Error creating role:', err);
-                this.snackBar.open(getErrorMessage(err, 'Error al crear rol'), 'Cerrar', { duration: 3000 });
-              }
-            });
-          }
-        }
-      });
-    }, 0);
-  }
-
-  deleteRol(rol: Rol) {
-    if (rol.nombre === 'admin') {
-      this.snackBar.open('No se puede eliminar el rol de Administrador', 'Cerrar', { duration: 3000 });
-      return;
-    }
-    this.dialog.open(ConfirmDialog, {
-      width: '420px',
-      data: {
-        title: 'Eliminar rol',
-        message: `¿Eliminar el rol "${rol.nombre}"?`,
-        confirmText: 'Eliminar',
-        tone: 'danger',
-        icon: 'delete'
-      }
-    }).afterClosed().subscribe(confirmed => {
-      if (!confirmed) return;
-      this.usuariosService.deleteRol(rol.id).subscribe({
-        next: () => {
-          this.snackBar.open('Rol eliminado', 'Cerrar', { duration: 3000 });
-          this.loadRolesAndPermisos();
-        },
-        error: (err) => {
-          console.error('Error deleting role:', err);
-          this.snackBar.open(getErrorMessage(err, 'Error al eliminar rol'), 'Cerrar', { duration: 3000 });
         }
       });
     });

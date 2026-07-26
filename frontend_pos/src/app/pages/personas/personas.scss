@@ -356,29 +356,3 @@
 }
 
   .mono { font-family: 'JetBrains Mono', monospace; }
-
-  // Roles Tab Styles
-  .permisos-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    max-width: 400px;
-  }
-
-  .permiso-chip {
-    display: inline-block;
-    padding: 3px 8px;
-    border-radius: 12px;
-    font-size: 0.7rem;
-    font-weight: 500;
-    background: var(--surface);
-    color: var(--text2);
-    border: 1px solid var(--border);
-    white-space: nowrap;
-  }
-
-  .no-permisos {
-    font-size: 0.82rem;
-    color: var(--muted);
-    font-style: italic;
-  }

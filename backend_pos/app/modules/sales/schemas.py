@@ -27,6 +27,7 @@ class Cliente(ClienteBase):
 class DetalleVentaBase(BaseModel):
     producto_id: UUID
     cantidad: Decimal
+    cantidad_devuelta: Optional[Decimal] = Decimal("0")
     costo_unitario: Optional[Decimal] = None
     precio_unitario: Decimal
     subtotal: Decimal
@@ -47,6 +48,10 @@ class VentaBase(BaseModel):
     sucursal_id: UUID
     almacen_id: Optional[UUID] = None
     cliente_id: Optional[UUID] = None
+    orden_preparado_id: Optional[UUID] = None
+    orden_preparado_ids: Optional[List[UUID]] = None
+    total_bruto: Optional[Decimal] = None
+    acuenta_aplicado: Optional[Decimal] = Decimal("0")
     total: Decimal
     descuento: Optional[Decimal] = Decimal("0")
     descuento_tipo: Optional[str] = "bs"
@@ -57,6 +62,7 @@ class VentaCreate(VentaBase):
 
 class AnularVentaRequest(BaseModel):
     motivo: str
+    solicitud_id: Optional[UUID] = None
 
 class Venta(VentaBase):
     id: UUID
@@ -145,6 +151,9 @@ class SesionCajaCompleta(BaseModel):
     nota_cierre: Optional[str] = None
     sucursal_nombre: Optional[str] = None
     usuario_nombre: Optional[str] = None
+
+class SesionCajaConResumen(SesionCajaSchema):
+    resumen: Optional[ResumenCaja] = None
 
 
 # === REPORTE Z / CIERRE DE CAJA ===
@@ -239,6 +248,83 @@ class OrdenEnEsperaResponse(OrdenEnEsperaBase):
         from_attributes = True
 
 
+class PosSessionItemCreate(BaseModel):
+    producto_id: UUID
+    cantidad: Decimal
+    costo_unitario: Optional[Decimal] = Decimal("0")
+    precio_unitario: Decimal
+    subtotal: Decimal
+    nota_adicional: Optional[str] = None
+    codigo_manual: Optional[str] = None
+    cantidad_libre_litros: Optional[bool] = False
+    line_id: Optional[str] = None
+
+
+class PosSessionItemUpdate(BaseModel):
+    cantidad: Optional[Decimal] = None
+    costo_unitario: Optional[Decimal] = None
+    precio_unitario: Optional[Decimal] = None
+    subtotal: Optional[Decimal] = None
+    nota_adicional: Optional[str] = None
+    codigo_manual: Optional[str] = None
+    cantidad_libre_litros: Optional[bool] = None
+    version: Optional[int] = None
+
+
+class PosSessionUpdate(BaseModel):
+    cliente_id: Optional[UUID] = None
+    metodo_pago: Optional[str] = None
+    descuento: Optional[Decimal] = None
+    descuento_tipo: Optional[str] = None
+    version: Optional[int] = None
+
+
+class PosSessionReplace(BaseModel):
+    cliente_id: Optional[UUID] = None
+    metodo_pago: str = "efectivo"
+    descuento: Optional[Decimal] = None
+    descuento_tipo: str = "bs"
+    version: Optional[int] = None
+    items: List[PosSessionItemCreate] = []
+
+
+class PosSessionItemResponse(BaseModel):
+    id: UUID
+    producto_id: UUID
+    cantidad: Decimal
+    costo_unitario: Decimal
+    precio_unitario: Decimal
+    subtotal: Decimal
+    nota_adicional: Optional[str] = None
+    codigo_manual: Optional[str] = None
+    cantidad_libre_litros: bool = False
+    line_id: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class PosSessionResponse(BaseModel):
+    id: UUID
+    usuario_id: UUID
+    sucursal_id: UUID
+    almacen_id: UUID
+    cliente_id: Optional[UUID] = None
+    metodo_pago: str = "efectivo"
+    descuento: Optional[Decimal] = None
+    descuento_tipo: str = "bs"
+    estado: str
+    version: int
+    items: List[PosSessionItemResponse] = []
+
+    class Config:
+        from_attributes = True
+
+
+class PosSessionCheckout(BaseModel):
+    version: Optional[int] = None
+
+
 class ReporteVentasDiarias(BaseModel):
     fecha: date
     sucursal_id: UUID
@@ -255,3 +341,60 @@ class ResumenReporteVentas(BaseModel):
     total_ventas: int
     monto_total: Decimal = Decimal("0")
     promedio_ventas_diario: Decimal = Decimal("0")
+
+
+# === DEVOLUCIONES ===
+class DetalleDevolucionCreate(BaseModel):
+    detalle_venta_id: UUID
+    producto_id: UUID
+    cantidad: Decimal
+    costo_unitario: Decimal
+    precio_unitario: Decimal
+    subtotal: Decimal
+
+
+class DevolucionCreate(BaseModel):
+    venta_id: UUID
+    sucursal_id: UUID
+    total: Decimal
+    motivo: str
+    tipo_reembolso: str = "efectivo"
+    solicitud_id: Optional[UUID] = None
+    detalles: List[DetalleDevolucionCreate]
+
+
+class AnularDevolucionRequest(BaseModel):
+    motivo: str
+
+
+class DetalleDevolucionResponse(BaseModel):
+    id: UUID
+    devolucion_id: UUID
+    detalle_venta_id: UUID
+    producto_id: UUID
+    cantidad: Decimal
+    costo_unitario: Decimal
+    precio_unitario: Decimal
+    subtotal: Decimal
+    producto_nombre: Optional[str] = None
+    producto_codigo: Optional[str] = None
+    class Config:
+        from_attributes = True
+
+
+class DevolucionResponse(BaseModel):
+    id: UUID
+    numero_nota: int
+    venta_id: UUID
+    venta_numero_nota: Optional[int] = None
+    sucursal_id: UUID
+    usuario_id: UUID
+    total: Decimal
+    motivo: str
+    tipo_reembolso: str
+    anulada: bool
+    creado_en: Optional[datetime] = None
+    usuario_nombre: Optional[str] = None
+    detalles: List[DetalleDevolucionResponse] = []
+    class Config:
+        from_attributes = True

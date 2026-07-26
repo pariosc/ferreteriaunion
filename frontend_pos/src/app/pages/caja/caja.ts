@@ -7,7 +7,7 @@ import { MatTabsModule } from '@angular/material/tabs';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { CajaService, SesionCaja, ResumenCaja, MovimientoCajaSchema, ReporteZ } from '../../services/caja.service';
+import { CajaService, SesionCaja, SesionCajaConResumen, ResumenCaja, MovimientoCajaSchema, ReporteZ } from '../../services/caja.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { SesionDetalleDialog } from './sesion-detalle-dialog';
@@ -16,6 +16,7 @@ import { finalize, timeout } from 'rxjs/operators';
 import { AuthService } from '../../services/auth.service';
 import { WebSocketService } from '../../services/websocket.service';
 import { ActivatedRoute } from '@angular/router';
+import { SucursalContextService } from '../../services/sucursal-context.service';
 
 interface ResumenData {
   monto_apertura: number;
@@ -44,6 +45,7 @@ export class Caja implements OnInit, OnDestroy {
   private reportingService = inject(ReportingService);
   private dialog = inject(MatDialog);
   public authService = inject(AuthService);
+  private sucursalContext = inject(SucursalContextService);
 
   canAbrirCaja(): boolean {
     return this.authService.canModuleAction('caja', 'caja_abrir');
@@ -64,6 +66,8 @@ export class Caja implements OnInit, OnDestroy {
   }
 
   sesionActual = signal<SesionCaja | null>(null);
+  sesionesActivas = signal<SesionCajaConResumen[]>([]);
+  sesionActivaSeleccionada = signal<SesionCaja | null>(null);
   resumen = signal<ResumenData | null>(null);
   historial = signal<SesionCaja[]>([]);
   historialSortCol = signal<'apertura' | 'estado' | 'aperturaMonto' | 'cierreMonto' | 'diferencia'>('apertura');
@@ -102,31 +106,57 @@ export class Caja implements OnInit, OnDestroy {
     this.histFechaInicioModel = this.formatDate(this.histFechaInicio());
     this.histFechaFinModel = this.formatDate(this.histFechaFin());
     if (this.canVerOperaciones()) this.activeTab.set(0);
-    else if (this.canVerHistorial()) this.activeTab.set(1);
-    this.cajaService.getSucursales().subscribe(sucursales => {
-      this.sucursales = sucursales;
-      const sucursalId = localStorage.getItem('sucursal_id');
-      if (sucursalId) {
-        this.selectedSucursal = sucursalId;
-      } else if (sucursales.length > 0) {
-        this.selectedSucursal = sucursales[0].id;
+    else if (this.canVerHistorial()) this.activeTab.set(2);
+
+    const sucursalId = this.sucursalContext.id;
+    if (sucursalId) {
+      this.selectedSucursal = sucursalId;
+    }
+
+    this.subscriptions.push(this.sucursalContext.sucursal$.subscribe(sucursal => {
+      const nextId = sucursal?.id || '';
+      if (nextId && nextId !== this.selectedSucursal) {
+        this.selectedSucursal = nextId;
+        this.cargarSesionActiva();
+        this.cargarHistorial();
       }
-      this.cargarSesionActiva();
+    }));
+
+    this.cajaService.getSucursales().subscribe({
+      next: (sucursales) => {
+        this.sucursales = sucursales;
+        if (!this.selectedSucursal && sucursales.length > 0) {
+          const activa = this.sucursalContext.ensureSucursal(sucursales);
+          this.selectedSucursal = activa?.id || '';
+          this.cargarSesionActiva();
+          this.cargarHistorial();
+        }
+      },
+      error: () => {
+        console.warn('[Caja] No se pudieron cargar sucursales');
+      }
     });
+
+    this.cargarSesionActiva();
     this.cargarHistorial();
 
-    this.route.queryParams.subscribe(params => {
+    const querySub = this.route.queryParams.subscribe(params => {
       const tab = params['tab'];
-      if (tab === 'historial' && this.canVerHistorial()) this.activeTab.set(1);
+      if (tab === 'historial' && this.canVerHistorial()) this.activeTab.set(2);
       if (tab === 'operaciones' && this.canVerOperaciones()) this.activeTab.set(0);
     });
+    this.subscriptions.push(querySub);
 
     this.ws.connect();
     this.subscriptions.push(
-      this.ws.on('caja_abierta').subscribe(() => this.cargarSesionActiva()),
+      this.ws.on('caja_abierta').subscribe(() => {
+        this.cargarSesionActiva();
+        if (this.esAdmin() && this.activeTab() === 1) this.cargarSesionesActivas();
+      }),
       this.ws.on('caja_cerrada').subscribe(() => {
         this.cargarSesionActiva();
         this.cargarHistorial();
+        if (this.esAdmin() && this.activeTab() === 1) this.cargarSesionesActivas();
       }),
       this.ws.on('venta_creada').subscribe(() => this.cargarSesionActiva()),
       this.ws.on('stock_actualizado').subscribe(() => this.cargarSesionActiva()),
@@ -198,24 +228,145 @@ export class Caja implements OnInit, OnDestroy {
   }
 
   cargarSesionActiva() {
-    if (!this.selectedSucursal) return;
+    if (!this.selectedSucursal) {
+      console.warn('[Caja] cargarSesionActiva: sin sucursal seleccionada, abortando');
+      return;
+    }
+    console.log('[Caja] cargarSesionActiva: consultando sesion activa para sucursal', this.selectedSucursal);
     this.loading.set(true);
     this.cajaService.getSesionActiva(this.selectedSucursal).subscribe({
       next: (sesion) => {
+        console.log('[Caja] cargarSesionActiva: respuesta', sesion ? 'sesion encontrada ' + sesion.id : 'sin sesion activa');
         this.sesionActual.set(sesion);
         if (sesion) {
           this.cargarResumen();
         } else {
           this.resumen.set({ monto_apertura: 0, ingresos_efectivo: 0, ingresos_transferencia: 0, ingresos_qr: 0, ingresos_tarjeta: 0, egresos: 0, efectivo_esperado: 0, total_ventas: 0 });
-          this.loading.set(false);
+          if (this.esAdmin()) {
+            this.cargarSesionesActivas();
+          } else {
+            this.loading.set(false);
+          }
         }
       },
-      error: () => {
+      error: (err) => {
+        console.error('[Caja] cargarSesionActiva: error', err);
         this.sesionActual.set(null);
         this.resumen.set({ monto_apertura: 0, ingresos_efectivo: 0, ingresos_transferencia: 0, ingresos_qr: 0, ingresos_tarjeta: 0, egresos: 0, efectivo_esperado: 0, total_ventas: 0 });
+        if (this.esAdmin()) {
+          this.cargarSesionesActivas();
+        } else {
+          this.loading.set(false);
+        }
+      }
+    });
+  }
+
+  cargarSesionesActivas() {
+    if (!this.selectedSucursal) return;
+    this.loading.set(true);
+    this.cajaService.getSesionesActivasConResumen(this.selectedSucursal).subscribe({
+      next: (sesiones) => {
+        this.sesionesActivas.set(sesiones || []);
+        this.loading.set(false);
+      },
+      error: () => {
+        this.sesionesActivas.set([]);
         this.loading.set(false);
       }
     });
+  }
+
+  seleccionarCajaAdmin(sesion: SesionCaja) {
+    this.verDetalleSesion(sesion);
+  }
+
+  cerrarCajaAdmin(sesion: SesionCaja) {
+    this.sesionActivaSeleccionada.set(sesion);
+    this.loading.set(true);
+    this.cajaService.getResumen(sesion.id).pipe(
+      finalize(() => this.loading.set(false))
+    ).subscribe({
+      next: (data) => {
+        this.resumen.set({
+          monto_apertura: Number(data.monto_apertura) || 0,
+          ingresos_efectivo: Number(data.ingresos_efectivo) || 0,
+          ingresos_transferencia: Number(data.ingresos_transferencia) || 0,
+          ingresos_qr: Number(data.ingresos_qr) || 0,
+          ingresos_tarjeta: Number(data.ingresos_tarjeta) || 0,
+          egresos: Number(data.egresos) || 0,
+          efectivo_esperado: Number(data.efectivo_esperado) || 0,
+          total_ventas: Number(data.total_ventas) || 0
+        });
+        this.montoReal = data.efectivo_esperado;
+        this.notaCierre = '';
+        this.calcularDiferencia();
+        this.showArqueoModal.set(true);
+      },
+      error: () => {
+        this.toast('Error al cargar resumen de caja', 'error');
+      }
+    });
+  }
+
+  ejecutarCierreAdmin() {
+    const sesion = this.sesionActivaSeleccionada();
+    if (!sesion) { this.toast('No hay sesión seleccionada', 'error'); return; }
+    if (this.diferencia !== 0 && !this.notaCierre?.trim()) {
+      this.toast('Ingrese nota justificando la diferencia', 'error');
+      return;
+    }
+    if (this.loading()) return;
+    this.loading.set(true);
+    const sub = this.cajaService.cerrarCaja(sesion.id, {
+      monto_real: this.montoReal,
+      nota: this.notaCierre || undefined
+    }).pipe(timeout(10000), finalize(() => this.loading.set(false))).subscribe({
+      next: () => {
+        this.showArqueoModal.set(false);
+        this.toast('Caja cerrada correctamente', 'success');
+        this.sesionActivaSeleccionada.set(null);
+        this.cargarSesionActiva();
+        this.cargarSesionesActivas();
+        this.cargarHistorial();
+
+        this.loading.set(true);
+        this.cajaService.getReporteZ(sesion.id).pipe(
+          finalize(() => this.loading.set(false))
+        ).subscribe({
+          next: (reporte) => {
+            this.dialog.open(SesionDetalleDialog, {
+              width: '90vw',
+              maxWidth: '1200px',
+              maxHeight: '90vh',
+              autoFocus: false,
+              data: { reporteZ: reporte, sesion: sesion }
+            });
+          },
+          error: () => {
+            this.toast('Turno cerrado. No se pudo cargar el resumen.', 'error');
+          }
+        });
+      },
+      error: (err) => {
+        let mensaje = 'Error al cerrar caja';
+        if (err.status === 401) mensaje = 'Sesión expirada. Haga login nuevamente.';
+        else if (err.status === 400) {
+          if (err.error?.detail?.includes('cerrada') || err.error?.detail?.includes('ya está')) {
+            mensaje = 'Esta sesión ya está cerrada. Actualizando...';
+            this.sesionActivaSeleccionada.set(null);
+            this.cargarSesionActiva();
+            this.cargarSesionesActivas();
+            this.cargarHistorial();
+          } else {
+            mensaje = getErrorMessage(err, 'Datos inválidos');
+          }
+        } else if (err.status === 404) mensaje = 'Sesión no encontrada';
+        else mensaje = getErrorMessage(err, mensaje);
+        this.toast(mensaje, 'error');
+      }
+    });
+    this.subscriptions.push(sub);
   }
 
   cargarResumen() {
@@ -243,27 +394,27 @@ export class Caja implements OnInit, OnDestroy {
     });
   }
 
-cargarHistorial() {
+ cargarHistorial() {
     const params: any = {};
     if (this.selectedSucursal) params.sucursal_id = this.selectedSucursal;
     
-    // Obtenemos las fechas limpias (YYYY-MM-DD)
     const desdeStr = this.formatDate(this.histFechaInicio());
     const hastaStr = this.formatDate(this.histFechaFin());
     
-    // Las enviamos exactamente como tu backend las espera
     if (desdeStr) params.fecha_desde = desdeStr;
     if (hastaStr) params.fecha_hasta = hastaStr;
 
-    // Activamos la animación de carga
+    console.log('[Caja] cargarHistorial: params', params);
     this.loading.set(true);
     
     this.cajaService.getHistorial(params).subscribe({
       next: (historial) => {
+        console.log('[Caja] cargarHistorial:', historial?.length || 0, 'sesiones');
         this.historial.set(this.ordenarArrayHistorial(historial || []));
         this.loading.set(false);
       },
-      error: () => {
+      error: (err) => {
+        console.error('[Caja] cargarHistorial: error', err);
         this.historial.set([]);
         this.loading.set(false);
       }
@@ -315,7 +466,17 @@ cargarHistorial() {
 
   onTabChange(tab: number) {
     this.activeTab.set(tab);
-    if (tab === 1) this.cargarHistorial();
+    if (tab === 1 && this.esAdmin()) this.cargarSesionesActivas();
+    if (tab === 2) this.cargarHistorial();
+  }
+
+  onSucursalChange() {
+    const sucursal = this.sucursales.find(s => s.id === this.selectedSucursal);
+    if (sucursal) {
+      this.sucursalContext.setSucursal(sucursal);
+    }
+    this.cargarSesionActiva();
+    this.cargarHistorial();
   }
 
   abrirCaja() {
@@ -477,7 +638,10 @@ cargarHistorial() {
   }
 
   cerrarCaja() {
-    const sesion = this.sesionActual();
+    const sesionSeleccionada = this.sesionActivaSeleccionada();
+    const sesion = sesionSeleccionada || this.sesionActual();
+    const esAdminCerrandoOtra = !!sesionSeleccionada;
+
     if (!sesion) { this.toast('No hay sesion activa', 'error'); return; }
     if (!sesion.id) { this.toast('ID de sesion no valido', 'error'); return; }
     if (this.diferencia !== 0 && !this.notaCierre?.trim()) {
@@ -497,16 +661,20 @@ cargarHistorial() {
 
         const sesionId = sesion.id;
         this.cargarHistorial();
-        this.sesionActual.set(null);
-        this.resumen.set(null);
-        this.cargarSesionActiva();
+        if (esAdminCerrandoOtra) {
+          this.sesionActivaSeleccionada.set(null);
+          this.cargarSesionesActivas();
+        } else {
+          this.sesionActual.set(null);
+          this.resumen.set(null);
+          this.cargarSesionActiva();
+        }
 
         this.loading.set(true);
         this.cajaService.getReporteZ(sesionId).pipe(
           finalize(() => this.loading.set(false))
         ).subscribe({
           next: (reporte) => {
-            // Open the SesionDetalleDialog
             this.dialog.open(SesionDetalleDialog, {
               width: '90vw',
               maxWidth: '1200px',
@@ -524,14 +692,16 @@ cargarHistorial() {
         let mensaje = 'Error al cerrar caja';
         if (err.status === 401) mensaje = 'Sesion expirada. Haga login nuevamente.';
         else if (err.status === 400) {
-          if (err.error?.detail?.includes('cerrada') || err.error?.detail?.includes('ya esta')) {
+          if (err.error?.detail?.includes('cerrada') || err.error?.detail?.includes('ya está')) {
             mensaje = 'Esta sesion ya esta cerrada. Actualizando...';
             this.sesionActual.set(null);
             this.resumen.set(null);
+            this.sesionActivaSeleccionada.set(null);
             this.cargarSesionActiva();
+            this.cargarSesionesActivas();
             this.cargarHistorial();
           } else {
-            mensaje = getErrorMessage(err, 'Datos invalidos');
+            mensaje = getErrorMessage(err, 'Datos inválidos');
           }
         } else if (err.status === 404) mensaje = 'Sesion no encontrada';
         else mensaje = getErrorMessage(err, mensaje);

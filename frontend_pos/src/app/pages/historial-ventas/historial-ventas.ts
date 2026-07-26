@@ -14,9 +14,14 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatInputModule } from '@angular/material/input';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
+import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { getErrorMessage } from '../../utils/http-error';
 import { AuthService } from '../../services/auth.service';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
+import { FilterPersistenceService } from '../../services/filter-persistence.service';
+import { SucursalContextService } from '../../services/sucursal-context.service';
+import { SolicitudesService } from '../../services/solicitudes.service';
+import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 
 
 @Component({
@@ -35,7 +40,8 @@ import { ActivatedRoute } from '@angular/router';
     MatSelectModule,
     MatInputModule,
     MatFormFieldModule,
-    MatButtonToggleModule
+    MatButtonToggleModule,
+    MatDialogModule
   ],
   templateUrl: './historial-ventas.html',
   styleUrls: ['./historial-ventas.scss']
@@ -46,6 +52,34 @@ export class HistorialVentas implements OnInit {
   private reportingService = inject(ReportingService);
   public authService = inject(AuthService);
   private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private filterPersistence = inject(FilterPersistenceService);
+  private sucursalContext = inject(SucursalContextService);
+  private solicitudesService = inject(SolicitudesService);
+  private dialog = inject(MatDialog);
+
+  constructor() {
+    effect(() => {
+      this.filterPersistence.save('historial_ventas', {
+        selectedSucursal: this.selectedSucursal(),
+        sortCol: this.sortCol(),
+        sortDir: this.sortDir(),
+        fechaInicio: this.fechaInicio()?.toISOString() ?? null,
+        fechaFin: this.fechaFin()?.toISOString() ?? null,
+        busqueda: this.busqueda,
+        pageSize: this.pageSize(),
+        pageIndex: this.pageIndex(),
+      });
+    });
+    this.sucursalContext.sucursal$.subscribe(sucursal => {
+      const nextId = sucursal?.id || '';
+      if (nextId && nextId !== this.selectedSucursal()) {
+        this.selectedSucursal.set(nextId);
+        this.pageIndex.set(0);
+        this.loadVentas();
+      }
+    });
+  }
 
   ventasRaw = signal<any[]>([])
   sortCol = signal<'nota' | 'fecha' | 'cliente' | 'total' | 'metodo' | 'usuario'>('fecha')
@@ -98,6 +132,25 @@ export class HistorialVentas implements OnInit {
   ventaAnular: any = null
   motivoAnulacion = '';
   loadingAnular = signal(false)
+
+  showDevolucion = signal(false)
+  ventaDevolucion: any = null
+  devolucionItems: { detalle_venta_id: string; producto_id: string; producto_nombre: string; cantidad_original: number; cantidad_devuelta: number; precio_unitario: number; costo_unitario: number; cantidad_a_devolver: number; subtotal: number }[] = []
+  devolucionTipoReembolso = 'efectivo'
+  devolucionMotivo = ''
+  loadingDevolucion = signal(false)
+  devolucionTotal = 0
+
+  showDevoluciones = signal(false)
+  devolucionesRaw = signal<any[]>([])
+  loadingDevoluciones = signal(false)
+
+  showSolicitud = signal(false)
+  solicitudTipo: 'correccion_venta' | 'anulacion_venta' | 'devolucion_venta' = 'correccion_venta'
+  solicitudMotivo = ''
+  loadingSolicitud = signal(false)
+  solicitudEjecucionId: string | null = null
+
   busqueda = '';
   
   pageSize = signal(20)
@@ -107,24 +160,51 @@ export class HistorialVentas implements OnInit {
     return this.authService.isAdmin();
   }
 
+  esPaginaVendedor(): boolean {
+    return window.location.pathname.startsWith('/vendedor');
+  }
+
   canAnularVentas(): boolean {
     return this.authService.canModuleAction('ventas', 'ventas_anular');
   }
 
+  canDevolucion(): boolean {
+    return this.authService.canModuleAction('ventas', 'ventas_devolucion');
+  }
+
+  canCorregir(): boolean {
+    return this.canAnularVentas();
+  }
+
 ngOnInit() {
-    this.loadSucursales()
+    this.restoreFilters();
+    this.loadSucursales();
+  }
+
+  private restoreFilters() {
+    const saved = this.filterPersistence.restore('historial_ventas');
+    if (!saved) return;
+    this.sortCol.set(saved['sortCol'] ?? 'fecha');
+    this.sortDir.set(saved['sortDir'] ?? 'desc');
+    if (saved['fechaInicio']) this.fechaInicio.set(new Date(saved['fechaInicio']));
+    if (saved['fechaFin']) this.fechaFin.set(new Date(saved['fechaFin']));
+    this.busqueda = saved['busqueda'] ?? '';
+    this.pageSize.set(saved['pageSize'] ?? 20);
+    this.pageIndex.set(saved['pageIndex'] ?? 0);
+    if (saved['selectedSucursal']) this.selectedSucursal.set(saved['selectedSucursal']);
   }
 
   loadSucursales() {
     this.ventasService.getSucursales().subscribe({
       next: (data) => {
         this.sucursales.set(data)
-        const sucursalId = localStorage.getItem('sucursal_id')
+        const sucursalId = this.sucursalContext.id
         if (sucursalId) {
           const found = data.find((s: any) => s.id === sucursalId)
           this.selectedSucursal.set(found ? found.id : data[0]?.id || '')
         } else if (data.length > 0) {
-          this.selectedSucursal.set(data[0].id)
+          const activa = this.sucursalContext.ensureSucursal(data)
+          this.selectedSucursal.set(activa?.id || data[0].id)
         }
         this.fechaInicioModel = this.formatDate(this.fechaInicio())
         this.fechaFinModel = this.formatDate(this.fechaFin())
@@ -133,6 +213,10 @@ ngOnInit() {
           if (params['period'] === 'week') this.setSemana();
           if (params['period'] === 'month') this.setMes();
           if (params['search']) this.busqueda = params['search'];
+          if (params['accion'] === 'devolucion' && params['venta_id'] && params['solicitud_id']) {
+            this.solicitudEjecucionId = params['solicitud_id'];
+            this.abrirDevolucionAutorizada(params['venta_id']);
+          }
         })
         this.loadVentas()
       }
@@ -259,9 +343,92 @@ ngOnInit() {
     })
   }
 
+  cantidadNeta(item: any): number {
+    return Math.max(0, Number(item?.cantidad || 0) - Number(item?.cantidad_devuelta || 0));
+  }
+
+  subtotalDevuelto(item: any): number {
+    return Number(item?.cantidad_devuelta || 0) * Number(item?.precio_unitario || 0);
+  }
+
+  totalDevueltoDetalle(): number {
+    return (this.ventaDetalle?.detalles || []).reduce((sum: number, item: any) => sum + this.subtotalDevuelto(item), 0);
+  }
+
+  totalNetoDetalle(): number {
+    return Math.max(0, Number(this.ventaDetalle?.total || 0) - this.totalDevueltoDetalle());
+  }
+
   cerrarDetalle() {
     this.showDetalle.set(false)
     this.ventaDetalle = null
+    this.cerrarSolicitud()
+  }
+
+  abrirSolicitud(tipo: 'correccion_venta' | 'anulacion_venta' | 'devolucion_venta') {
+    this.solicitudTipo = tipo;
+    this.solicitudMotivo = '';
+    this.showSolicitud.set(true);
+  }
+
+  cerrarSolicitud() {
+    this.showSolicitud.set(false);
+    this.solicitudMotivo = '';
+    this.loadingSolicitud.set(false);
+  }
+
+  solicitudTipoLabel(): string {
+    const labels = {
+      correccion_venta: 'corrección',
+      anulacion_venta: 'anulación',
+      devolucion_venta: 'devolución',
+    };
+    return labels[this.solicitudTipo];
+  }
+
+  solicitudTipoIcon(): string {
+    return ({
+      correccion_venta: 'edit_note',
+      anulacion_venta: 'block',
+      devolucion_venta: 'assignment_return',
+    } as const)[this.solicitudTipo];
+  }
+
+  solicitudAyuda(): string {
+    return ({
+      correccion_venta: 'La corrección requiere anular esta venta y emitir una nueva. La venta original queda como comprobante histórico.',
+      anulacion_venta: 'La anulación solo aplica si la caja de la venta sigue abierta. Si el turno ya cerró, corresponde solicitar devolución.',
+      devolucion_venta: 'Después de la aprobación podrás seleccionar productos y cantidades a devolver desde el flujo autorizado.',
+    } as const)[this.solicitudTipo];
+  }
+
+  enviarSolicitudVenta() {
+    if (!this.ventaDetalle) return;
+    if (!this.solicitudMotivo.trim()) {
+      this.toast('Completa el motivo de la solicitud para continuar', 'error');
+      return;
+    }
+    this.loadingSolicitud.set(true);
+    const nota = this.ventaDetalle.numero_nota || this.ventaDetalle.id;
+    this.solicitudesService.crear({
+      tipo: this.solicitudTipo,
+      modulo: 'ventas',
+      titulo: `Solicitud de ${this.solicitudTipoLabel()} para venta #${nota}`,
+      descripcion: this.solicitudMotivo.trim(),
+      prioridad: this.solicitudTipo === 'anulacion_venta' ? 'alta' : 'normal',
+      referencia_id: this.ventaDetalle.id,
+      referencia_label: `Venta #${nota}`,
+    }).subscribe({
+      next: () => {
+        this.loadingSolicitud.set(false);
+        this.cerrarSolicitud();
+        this.toast('Solicitud enviada al buzón de administración');
+      },
+      error: (err) => {
+        this.loadingSolicitud.set(false);
+        this.toast(getErrorMessage(err, 'No se pudo enviar la solicitud'), 'error');
+      }
+    });
   }
 
   onExportPdf() {
@@ -425,12 +592,14 @@ imprimirTicket(venta: any) {
   .footer { text-align: center; font-size: 10px; color: #000; margin-top: 10px; padding-top: 5px; border-top: 1px dashed #000; }
   .footer p { margin: 2px 0; }
   .nota-label { font-size: 9px; color: #000; text-align: center; margin: 2px 0; }
+  .fiscal-label { font-size: 10px; font-weight: bold; text-align: center; margin: 4px 0; text-transform: uppercase; }
 </style>
 </head><body>
 <div class="header">
   <h2>SAAVEDRA COLORS</h2>
   <p>Matizado de Pinturas Automotrices</p>
 </div>
+<div class="fiscal-label">Recibo sin valor fiscal</div>
 <div class="nota-label">— ${detalle.numero_nota} —</div>
 <div class="info-row"><strong>Fecha:</strong><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
 <div class="info-row"><strong>Atendido:</strong><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || '-'}</span></div>
@@ -453,6 +622,7 @@ ${items.map((i: any) => `
 <div class="info-row"><strong>Metodo:</strong><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
 <div class="footer">
   <p>Gracias por su compra!</p>
+  <p><strong>Recibo sin valor fiscal</strong></p>
   <p>conserva su ticket como comprobante</p>
 </div>
 </body></html>`;
@@ -574,7 +744,7 @@ ${detalle.cliente_nombre ? `
   }
 
   abrirAnular(venta: any) {
-    if (!this.canAnularVentas()) return;
+    if (!this.canAnularVentas() && !this.solicitudEjecucionId) return;
     this.ventasService.getVentaCompleta(venta.id).subscribe({
       next: (detalle) => {
         this.ventaAnular = detalle
@@ -595,10 +765,11 @@ ${detalle.cliente_nombre ? `
       return
     }
     this.loadingAnular.set(true)
-    this.ventasService.anularVenta(this.ventaAnular.id, this.motivoAnulacion).subscribe({
+    this.ventasService.anularVenta(this.ventaAnular.id, this.motivoAnulacion, this.solicitudEjecucionId || undefined).subscribe({
       next: () => {
         this.loadingAnular.set(false)
         this.cerrarAnular()
+        this.solicitudEjecucionId = null
         this.loadVentas()
         this.toast('Venta anulada correctamente')
       },
@@ -607,6 +778,187 @@ ${detalle.cliente_nombre ? `
         this.toast(getErrorMessage(err, 'Error al anular venta'), 'error')
       }
     })
+  }
+
+  corregirVenta(venta: any) {
+    if (!this.canCorregir() && !this.solicitudEjecucionId) return;
+    this.dialog.open(ConfirmDialog, {
+      width: '540px',
+      data: {
+        title: 'Anular y corregir venta',
+        message: 'La venta se anulará y se abrirá en el POS para editar los productos y cobrar de nuevo. La venta original queda como historial.',
+        confirmText: 'Continuar',
+        cancelText: 'Cancelar',
+        icon: 'edit_note',
+      }
+    }).afterClosed().subscribe(ok => {
+      if (!ok) return;
+      this.ventasService.getVentaCompleta(venta.id).subscribe({
+        next: (completa) => {
+          this.ventasService.anularVenta(venta.id, 'Corrección de venta', this.solicitudEjecucionId || undefined).subscribe({
+            next: () => {
+              const data = {
+                cliente: venta.cliente_nombre ? {
+                  id: venta.cliente_id,
+                  nombre_completo: venta.cliente_nombre,
+                  nit: venta.cliente_nit || '',
+                } : null,
+                descuento: venta.descuento ?? null,
+                descuentoTipo: venta.descuento_tipo ?? 'bs',
+                metodoPago: venta.metodo_pago || 'efectivo',
+                detalles: (completa.detalles || []).map((d: any) => ({
+                  producto_id: d.producto_id,
+                  cantidad: Number(d.cantidad),
+                  precioUnitario: Number(d.precio_unitario),
+                  subtotal: Number(d.subtotal),
+                  nota_adicional: d.nota_adicional || '',
+                  codigo_manual: d.producto_codigo || '',
+                })),
+              };
+              sessionStorage.setItem('corregir_venta', JSON.stringify(data));
+              this.loadVentas();
+              this.solicitudEjecucionId = null;
+              this.toast('Venta anulada. Abriendo en POS para corrección...');
+              setTimeout(() => {
+                this.router.navigate([this.esPaginaVendedor() ? '/vendedor/ventas' : '/admin/ventas'], { queryParams: { corregir: '1' } });
+              }, 600);
+            },
+            error: (err) => this.toast(getErrorMessage(err, 'Error al anular venta'), 'error'),
+          });
+        },
+        error: () => this.toast('Error al cargar detalles de la venta', 'error'),
+      });
+    });
+  }
+
+  abrirDevolucion(venta: any) {
+    if (!this.canDevolucion() && !this.solicitudEjecucionId) return;
+    this.ventasService.getVentaCompleta(venta.id).subscribe({
+      next: (detalle) => {
+        this.ventaDevolucion = detalle;
+        this.devolucionItems = (detalle.detalles || []).map((d: any) => ({
+          detalle_venta_id: d.id,
+          producto_id: d.producto_id,
+          producto_nombre: d.producto_nombre || d.producto_codigo || d.producto_id,
+          cantidad_original: Number(d.cantidad),
+          cantidad_devuelta: Number(d.cantidad_devuelta || 0),
+          precio_unitario: Number(d.precio_unitario),
+          costo_unitario: Number(d.costo_unitario || 0),
+          cantidad_a_devolver: 0,
+          subtotal: 0,
+        }));
+        this.devolucionTipoReembolso = 'efectivo';
+        this.devolucionMotivo = '';
+        this.devolucionTotal = 0;
+        this.showDevolucion.set(true);
+      },
+      error: (err) => this.toast('Error cargando venta para devolución', 'error')
+    });
+  }
+
+  abrirDevolucionAutorizada(ventaId: string) {
+    this.ventasService.getVentaCompleta(ventaId).subscribe({
+      next: (detalle) => this.abrirDevolucion(detalle),
+      error: (err) => this.toast(getErrorMessage(err, 'No se pudo cargar la venta autorizada'), 'error')
+    });
+  }
+
+  onDevolucionItemChange() {
+    let total = 0;
+    for (const item of this.devolucionItems) {
+      const disponible = item.cantidad_original - item.cantidad_devuelta;
+      if (item.cantidad_a_devolver > disponible) {
+        item.cantidad_a_devolver = disponible;
+      }
+      if (item.cantidad_a_devolver < 0) {
+        item.cantidad_a_devolver = 0;
+      }
+      item.subtotal = item.cantidad_a_devolver * item.precio_unitario;
+      total += item.subtotal;
+    }
+    this.devolucionTotal = total;
+  }
+
+  cerrarDevolucion() {
+    this.showDevolucion.set(false);
+    this.ventaDevolucion = null;
+    this.devolucionItems = [];
+    this.devolucionMotivo = '';
+    if (this.solicitudEjecucionId) {
+      this.solicitudEjecucionId = null;
+      this.router.navigate([], { queryParams: {} });
+    }
+  }
+
+  confirmarDevolucion() {
+    if (!this.devolucionMotivo.trim()) {
+      this.toast('Completa el motivo de la devolución para continuar', 'error');
+      return;
+    }
+    if (this.devolucionTotal <= 0) {
+      this.toast('Selecciona al menos un producto y una cantidad a devolver', 'error');
+      return;
+    }
+    const itemsADevolver = this.devolucionItems.filter(i => i.cantidad_a_devolver > 0);
+    if (itemsADevolver.length === 0) {
+      this.toast('Selecciona al menos un producto y una cantidad a devolver', 'error');
+      return;
+    }
+    this.loadingDevolucion.set(true);
+    const sucursalId = this.ventaDevolucion.sucursal_id || this.selectedSucursal();
+
+    this.ventasService.createDevolucion({
+      venta_id: this.ventaDevolucion.id,
+      sucursal_id: sucursalId,
+      total: this.devolucionTotal,
+      motivo: this.devolucionMotivo,
+      tipo_reembolso: this.devolucionTipoReembolso,
+      solicitud_id: this.solicitudEjecucionId || undefined,
+      detalles: itemsADevolver.map(i => ({
+        detalle_venta_id: i.detalle_venta_id,
+        producto_id: i.producto_id,
+        cantidad: i.cantidad_a_devolver,
+        costo_unitario: i.costo_unitario,
+        precio_unitario: i.precio_unitario,
+        subtotal: i.subtotal,
+      })),
+    }).subscribe({
+      next: () => {
+        this.loadingDevolucion.set(false);
+        this.cerrarDevolucion();
+        this.loadVentas();
+        this.toast('Devolución procesada correctamente');
+      },
+      error: (err) => {
+        this.loadingDevolucion.set(false);
+        this.toast(getErrorMessage(err, 'Error al procesar devolución'), 'error');
+      }
+    });
+  }
+
+  loadDevoluciones() {
+    this.loadingDevoluciones.set(true);
+    const params: any = { skip: 0, limit: 1000 };
+    if (this.selectedSucursal()) params.sucursal_id = this.selectedSucursal();
+    if (this.fechaInicio()) params.fecha_inicio = this.formatDate(this.fechaInicio());
+    if (this.fechaFin()) params.fecha_fin = this.formatDate(this.fechaFin());
+
+    this.ventasService.getDevoluciones(params).subscribe({
+      next: (data) => {
+        this.devolucionesRaw.set(data.devoluciones || []);
+        this.loadingDevoluciones.set(false);
+      },
+      error: (err) => {
+        this.loadingDevoluciones.set(false);
+        console.error('Error loading devoluciones:', err);
+      }
+    });
+  }
+
+  toggleTabDevoluciones() {
+    const nuevo = !this.showDevoluciones();
+    this.showDevoluciones.set(nuevo);
+    if (nuevo) this.loadDevoluciones();
   }
 
   toast(msg: string, tipo: 'success' | 'error' = 'success') {

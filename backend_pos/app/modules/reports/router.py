@@ -82,7 +82,7 @@ def reporte_comparativo_litros(
     q_consumo = (
         db.query(
             Producto.categoria_id.label("categoria_id"),
-            func.coalesce(func.sum(DetalleVenta.cantidad * Producto.equivalencia_litros), 0).label("litros"),
+            func.coalesce(func.sum(DetalleVenta.cantidad), 0).label("litros"),
         )
         .select_from(DetalleVenta)
         .join(Venta, DetalleVenta.venta_id == Venta.id)
@@ -110,7 +110,7 @@ def reporte_comparativo_litros(
             Producto.id.label("producto_id"),
             Producto.codigo.label("codigo"),
             Producto.nombre.label("nombre"),
-            func.coalesce(func.sum(DetalleVenta.cantidad * Producto.equivalencia_litros), 0).label("litros"),
+            func.coalesce(func.sum(DetalleVenta.cantidad), 0).label("litros"),
         )
         .select_from(DetalleVenta)
         .join(Venta, DetalleVenta.venta_id == Venta.id)
@@ -235,7 +235,7 @@ def reporte_comparativo_litros(
     while cur <= hasta:
         day_start, day_end = _local_day_to_utc_range(cur)
         consumo_day_q = (
-            db.query(func.coalesce(func.sum(DetalleVenta.cantidad * Producto.equivalencia_litros), 0))
+            db.query(func.coalesce(func.sum(DetalleVenta.cantidad), 0))
             .select_from(DetalleVenta)
             .join(Venta, DetalleVenta.venta_id == Venta.id)
             .join(Producto, DetalleVenta.producto_id == Producto.id)

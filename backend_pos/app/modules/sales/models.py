@@ -5,9 +5,10 @@ from sqlalchemy.orm import relationship
 from decimal import Decimal
 from app.core.database import Base
 from app.modules.auth.models import Usuario
-from app.modules.inventory.models import Almacen, Producto, Sucursal
+from app.modules.inventory.models import Almacen, Producto, Sucursal, Lote
 
 venta_numero_seq = Sequence('venta_numero_seq')
+devolucion_numero_seq = Sequence('devolucion_numero_seq')
 
 class Cliente(Base):
     __tablename__ = "clientes"
@@ -19,6 +20,11 @@ class Cliente(Base):
 
 class SesionCaja(Base):
     __tablename__ = "sesiones_caja"
+    __table_args__ = (
+        Index('ix_sesiones_caja_sucursal_estado', 'sucursal_id', 'estado'),
+        Index('ix_sesiones_caja_usuario_estado', 'usuario_id', 'estado'),
+        Index('ix_sesiones_caja_apertura_en', 'apertura_en'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
@@ -36,6 +42,10 @@ class SesionCaja(Base):
 
 class MovimientoCaja(Base):
     __tablename__ = "movimientos_caja"
+    __table_args__ = (
+        Index('ix_movimientos_caja_sesion_id', 'sesion_caja_id'),
+        Index('ix_movimientos_caja_created_at', 'created_at'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     sesion_caja_id = Column(UUID(as_uuid=True), ForeignKey("sesiones_caja.id"), nullable=False)
     tipo = Column(String(20), nullable=False)  # 'ingreso' o 'egreso'
@@ -61,7 +71,10 @@ class Venta(Base):
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     cliente_id = Column(UUID(as_uuid=True), ForeignKey("clientes.id"))
+    orden_preparado_id = Column(UUID(as_uuid=True), ForeignKey("ordenes_preparados.id"), nullable=True)
     sesion_caja_id = Column(UUID(as_uuid=True), ForeignKey("sesiones_caja.id"))
+    total_bruto = Column(Numeric(12, 2), nullable=True)
+    acuenta_aplicado = Column(Numeric(12, 2), nullable=False, default=Decimal("0"))
     total = Column(Numeric(12, 2), nullable=False)
     descuento = Column(Numeric(12, 2), default=Decimal("0"))
     descuento_tipo = Column(String(10), default="bs")
@@ -90,6 +103,7 @@ class DetalleVenta(Base):
     venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     cantidad = Column(Numeric(12, 3), nullable=False)
+    cantidad_devuelta = Column(Numeric(12, 3), default=Decimal("0"), nullable=False)
     costo_unitario = Column(Numeric(12, 2), nullable=False)
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
@@ -97,6 +111,70 @@ class DetalleVenta(Base):
     
     venta = relationship("Venta", back_populates="detalles")
     producto = relationship("Producto")
+    lotes_consumidos = relationship("DetalleVentaLote", back_populates="detalle_venta")
+
+
+class DetalleVentaLote(Base):
+    __tablename__ = "detalle_venta_lotes"
+    __table_args__ = (
+        Index('ix_detalle_venta_lotes_detalle_id', 'detalle_venta_id'),
+        Index('ix_detalle_venta_lotes_lote_item_id', 'lote_item_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    detalle_venta_id = Column(UUID(as_uuid=True), ForeignKey("detalle_ventas.id"), nullable=False)
+    lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    cantidad = Column(Numeric(12, 3), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=False)
+
+    detalle_venta = relationship("DetalleVenta", back_populates="lotes_consumidos")
+    lote_item = relationship("LoteItem")
+
+
+class Devolucion(Base):
+    __tablename__ = "devoluciones"
+    __table_args__ = (
+        Index('ix_devoluciones_sucursal_creado_en', 'sucursal_id', 'creado_en'),
+        Index('ix_devoluciones_venta_id', 'venta_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    numero_nota = Column(Integer, Sequence('devolucion_numero_seq'), unique=True, nullable=False)
+    venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=False)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    total = Column(Numeric(12, 2), nullable=False)
+    motivo = Column(String(500), nullable=False)
+    tipo_reembolso = Column(String(20), default="efectivo")
+    anulada = Column(Boolean, default=False)
+    anulada_en = Column(DateTime, nullable=True)
+    anulada_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
+    anulada_motivo = Column(String(500), nullable=True)
+    creado_en = Column(DateTime, server_default=func.now())
+
+    venta = relationship("Venta", foreign_keys=[venta_id])
+    usuario = relationship("Usuario", foreign_keys=[usuario_id])
+    anulador = relationship("Usuario", foreign_keys=[anulada_por])
+    sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
+    detalles = relationship("DetalleDevolucion", back_populates="devolucion")
+
+
+class DetalleDevolucion(Base):
+    __tablename__ = "detalle_devoluciones"
+    __table_args__ = (
+        Index('ix_detalle_devoluciones_devolucion_id', 'devolucion_id'),
+        Index('ix_detalle_devoluciones_producto_id', 'producto_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    devolucion_id = Column(UUID(as_uuid=True), ForeignKey("devoluciones.id"), nullable=False)
+    detalle_venta_id = Column(UUID(as_uuid=True), ForeignKey("detalle_ventas.id"), nullable=False)
+    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    cantidad = Column(Numeric(12, 3), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=False)
+    precio_unitario = Column(Numeric(12, 2), nullable=False)
+    subtotal = Column(Numeric(12, 2), nullable=False)
+
+    devolucion = relationship("Devolucion", back_populates="detalles")
+    producto = relationship("Producto")
+    detalle_venta = relationship("DetalleVenta", foreign_keys=[detalle_venta_id])
 
 
 class OrdenEnEspera(Base):
@@ -114,3 +192,52 @@ class OrdenEnEspera(Base):
 
     usuario = relationship("Usuario")
     sucursal = relationship("Sucursal")
+
+
+class PosSession(Base):
+    __tablename__ = "pos_sessions"
+    __table_args__ = (
+        Index('ix_pos_sessions_usuario_scope_estado', 'usuario_id', 'sucursal_id', 'almacen_id', 'estado'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
+    almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
+    cliente_id = Column(UUID(as_uuid=True), ForeignKey("clientes.id"), nullable=True)
+    metodo_pago = Column(String(20), default="efectivo")
+    descuento = Column(Numeric(12, 2), nullable=True)
+    descuento_tipo = Column(String(10), default="bs")
+    estado = Column(String(20), default="abierta", nullable=False)
+    version = Column(Integer, default=1, nullable=False)
+    creado_en = Column(DateTime, nullable=False, server_default=func.now())
+    actualizado_en = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+
+    usuario = relationship("Usuario")
+    sucursal = relationship("Sucursal")
+    almacen = relationship("Almacen")
+    cliente = relationship("Cliente")
+    items = relationship("PosSessionItem", back_populates="session", cascade="all, delete-orphan")
+
+
+class PosSessionItem(Base):
+    __tablename__ = "pos_session_items"
+    __table_args__ = (
+        Index('ix_pos_session_items_session_id', 'session_id'),
+        Index('ix_pos_session_items_producto_id', 'producto_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    session_id = Column(UUID(as_uuid=True), ForeignKey("pos_sessions.id"), nullable=False)
+    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    cantidad = Column(Numeric(12, 3), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    precio_unitario = Column(Numeric(12, 2), nullable=False)
+    subtotal = Column(Numeric(12, 2), nullable=False)
+    nota_adicional = Column(String(200), nullable=True)
+    codigo_manual = Column(String(100), nullable=True)
+    cantidad_libre_litros = Column(Boolean, default=False)
+    line_id = Column(String(80), nullable=True)
+    creado_en = Column(DateTime, nullable=False, server_default=func.now())
+    actualizado_en = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+
+    session = relationship("PosSession", back_populates="items")
+    producto = relationship("Producto")

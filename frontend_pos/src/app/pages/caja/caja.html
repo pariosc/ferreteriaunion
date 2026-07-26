@@ -12,9 +12,13 @@
   <div class="tabs-bar">
     <button class="tab-btn" *ngIf="canVerOperaciones()" [class.active]="activeTab()===0" (click)="onTabChange(0)">
       <mat-icon>dashboard</mat-icon>
-      <span>Operaciones</span>
+      <span>Mi Caja</span>
     </button>
-    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===1" (click)="onTabChange(1)">
+    <button class="tab-btn" *ngIf="esAdmin()" [class.active]="activeTab()===1" (click)="onTabChange(1)">
+      <mat-icon>group</mat-icon>
+      <span>Cajas activas</span>
+    </button>
+    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===2" (click)="onTabChange(2)">
       <mat-icon>history</mat-icon>
       <span>Historial</span>
     </button>
@@ -30,7 +34,7 @@
         <div class="open-form">
           <div class="form-group">
             <label>Sucursal</label>
-            <select class="form-input" [(ngModel)]="selectedSucursal" (ngModelChange)="cargarSesionActiva()" [disabled]="!esAdmin()">
+            <select class="form-input" [(ngModel)]="selectedSucursal" (ngModelChange)="onSucursalChange()" [disabled]="!esAdmin()">
               <option value="">Seleccionar...</option>
               <option *ngFor="let s of sucursales" [value]="s.id">{{ s.nombre }}</option>
             </select>
@@ -116,7 +120,77 @@
       </div>
     </div>
 
-      <div *ngIf="activeTab()===1 && canVerHistorial()">
+    <div *ngIf="esAdmin() && activeTab()===1" class="mt-2">
+      <div class="panel-header">
+        <h3>Cajas abiertas en la sucursal</h3>
+        <button class="btn-secondary btn-sm" (click)="cargarSesionesActivas()" [disabled]="loading()">
+          <mat-icon>refresh</mat-icon> Actualizar
+        </button>
+      </div>
+      <div class="cajas-grid" *ngIf="sesionesActivas().length > 0">
+        <div class="caja-card" *ngFor="let c of sesionesActivas()" [class.caja-propia]="c.usuario_id === sesionActual()?.usuario_id">
+          <div class="caja-card-header">
+            <mat-icon>account_balance_wallet</mat-icon>
+            <div>
+              <strong>
+                {{ c.usuario_nombre_completo || c.usuario_nombre || 'Usuario' }}
+                <span class="caja-propia-tag" *ngIf="c.usuario_id === sesionActual()?.usuario_id">Tu caja</span>
+              </strong>
+              <span class="caja-date">Abierta: {{ formatDateStr(c.apertura_en) }}</span>
+            </div>
+          </div>
+          <div class="caja-card-kpis" *ngIf="c.resumen">
+            <div class="caja-mini-kpi">
+              <span class="mini-label">Apertura</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.monto_apertura) }}</span>
+            </div>
+            <div class="caja-mini-kpi positive">
+              <span class="mini-label">Ingresos</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.ingresos_efectivo) }}</span>
+            </div>
+            <div class="caja-mini-kpi negative">
+              <span class="mini-label">Egresos</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.egresos) }}</span>
+            </div>
+            <div class="caja-mini-kpi highlight" [class.text-green]="c.resumen.efectivo_esperado >= 0" [class.text-red]="c.resumen.efectivo_esperado < 0">
+              <span class="mini-label">Efectivo esperado</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.efectivo_esperado) }}</span>
+            </div>
+            <div class="caja-mini-kpi">
+              <span class="mini-label">Ventas</span>
+              <span class="mini-value">{{ c.resumen.total_ventas }}</span>
+            </div>
+            <div class="caja-mini-kpi">
+              <span class="mini-label">QR</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.ingresos_qr) }}</span>
+            </div>
+            <div class="caja-mini-kpi">
+              <span class="mini-label">Transf.</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.ingresos_transferencia) }}</span>
+            </div>
+            <div class="caja-mini-kpi">
+              <span class="mini-label">Tarjeta</span>
+              <span class="mini-value">Bs {{ formatMoney(c.resumen.ingresos_tarjeta) }}</span>
+            </div>
+          </div>
+          <div class="caja-card-actions">
+            <button class="btn-primary btn-sm" (click)="seleccionarCajaAdmin(c)">Ver detalle</button>
+            <button class="btn-danger btn-sm" (click)="cerrarCajaAdmin(c)">Cerrar caja</button>
+          </div>
+        </div>
+      </div>
+      <div class="empty-state" *ngIf="sesionesActivas().length === 0 && !loading()">
+        <mat-icon>group_off</mat-icon>
+        <p class="empty-title">Sin cajas activas</p>
+        <p class="empty-sub">No hay otras cajas abiertas en esta sucursal</p>
+      </div>
+      <div class="loading-state" *ngIf="loading()">
+        <mat-icon>hourglass_empty</mat-icon>
+        <p>Cargando cajas activas...</p>
+      </div>
+    </div>
+
+      <div *ngIf="activeTab()===2 && canVerHistorial()">
        
       <div class="toolbar">
          <div class="toolbar-left">

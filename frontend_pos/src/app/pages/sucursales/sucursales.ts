@@ -31,8 +31,8 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
 })
 export class SucursalesPage implements OnInit {
   selectedTab = 0;
-  sucursalColumns = ['nombre', 'direccion', 'telefono', 'estado', 'acciones'];
-  almacenColumns = ['nombre', 'sucursal', 'estado', 'acciones'];
+  sucursalColumns = ['nombre', 'direccion', 'telefono', 'principal', 'estado', 'acciones'];
+  almacenColumns = ['nombre', 'sucursal', 'principal', 'estado', 'acciones'];
 
   sucursalesDataSource = new MatTableDataSource<Sucursal>();
   almacenesDataSource = new MatTableDataSource<Almacen>();
@@ -74,6 +74,27 @@ export class SucursalesPage implements OnInit {
     } else {
       this.almacenesDataSource.filter = filterValue;
     }
+  }
+
+  getAlmacenPrincipalNombre(sucursal: Sucursal): string {
+    if (!sucursal.almacen_principal_id) return '-';
+    return this.almacenesDataSource.data.find(a => a.id === sucursal.almacen_principal_id)?.nombre || '-';
+  }
+
+  isAlmacenPrincipal(almacen: Almacen): boolean {
+    return this.sucursalesDataSource.data.some(s => s.id === almacen.sucursal_id && s.almacen_principal_id === almacen.id);
+  }
+
+  setAlmacenPrincipal(almacen: Almacen) {
+    if (!almacen.esta_activo) {
+      this.snackBar.open('No se puede asignar un almacén inactivo como principal', 'Cerrar', { duration: 3000 });
+      return;
+    }
+
+    this.sucursalesService.updateSucursal(almacen.sucursal_id, { almacen_principal_id: almacen.id }).subscribe({
+      next: () => { this.loadData(); this.snackBar.open('Almacén principal actualizado', 'Cerrar', { duration: 3000 }); },
+      error: (err) => this.snackBar.open(getErrorMessage(err, 'Error al actualizar almacén principal'), 'Cerrar', { duration: 3000 })
+    });
   }
 
   openSucursalDialog(sucursal?: Sucursal) {

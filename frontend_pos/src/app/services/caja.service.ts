@@ -8,6 +8,7 @@ export interface SesionCaja {
   sucursal_id: string;
   sucursal_nombre?: string;
   usuario_nombre?: string;
+  usuario_nombre_completo?: string;
   apertura_en: string;
   cierre_en?: string;
   monto_apertura: number;
@@ -18,6 +19,10 @@ export interface SesionCaja {
 
 export interface SesionCajaCompleta extends SesionCaja {
   // Same structure, just adding the extra fields from backend
+}
+
+export interface SesionCajaConResumen extends SesionCaja {
+  resumen: ResumenCaja;
 }
 
 export interface DetalleTicketVenta {
@@ -118,6 +123,18 @@ export class CajaService {
 
   getSesionActiva(sucursalId: string): Observable<SesionCaja> {
     return this.http.get<SesionCaja>(`${this.apiUrl}/sesiones-caja/activa?sucursal_id=${sucursalId}`);
+  }
+
+  getSesionesActivas(sucursalId: string): Observable<SesionCaja[]> {
+    return this.http.get<SesionCaja[]>(`${this.apiUrl}/sesiones-caja/activas?sucursal_id=${sucursalId}`);
+  }
+
+  getSesionesActivasConResumen(sucursalId: string): Observable<SesionCajaConResumen[]> {
+    return this.http.get<SesionCajaConResumen[]>(`${this.apiUrl}/sesiones-caja/activas-resumen?sucursal_id=${sucursalId}`);
+  }
+
+  getResumenRapido(sesionId: string): Observable<ResumenCaja> {
+    return this.http.get<ResumenCaja>(`${this.apiUrl}/caja/${sesionId}/resumen`);
   }
 
   abrirCaja(sucursalId: string, montoApertura: number): Observable<SesionCaja> {

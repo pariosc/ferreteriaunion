@@ -7,14 +7,21 @@ export interface ItemVenta {
   producto_id: string;
   nombre?: string;
   cantidad: number;
+  costo_unitario?: number;
   precio_unitario: number;
   subtotal: number;
+  nota_adicional?: string;
+  codigo_manual?: string;
 }
 
 export interface VentaRequest {
   sucursal_id: string;
   almacen_id?: string;
   cliente_id?: string;
+  orden_preparado_id?: string;
+  orden_preparado_ids?: string[];
+  total_bruto?: number;
+  acuenta_aplicado?: number;
   total: number;
   descuento?: number;
   descuento_tipo?: string;
@@ -34,6 +41,7 @@ export interface ClienteBusqueda {
   id: string;
   nombre_completo: string;
   nit?: string;
+  telefono?: string;
 }
 
 export interface Venta {
@@ -78,6 +86,25 @@ export interface OrdenEnEsperaRequest {
 export interface OrdenEnEsperaResponse extends OrdenEnEsperaRequest {
   id: string;
   fecha: string;
+}
+
+export interface DetalleDevolucionRequest {
+  detalle_venta_id: string;
+  producto_id: string;
+  cantidad: number;
+  costo_unitario: number;
+  precio_unitario: number;
+  subtotal: number;
+}
+
+export interface DevolucionRequest {
+  venta_id: string;
+  sucursal_id: string;
+  total: number;
+  motivo: string;
+  tipo_reembolso: string;
+  solicitud_id?: string;
+  detalles: DetalleDevolucionRequest[];
 }
 
 @Injectable({
@@ -152,6 +179,10 @@ export class VentasService {
       sucursal_id: venta.sucursal_id,
       almacen_id: venta.almacen_id,
       cliente_id: venta.cliente_id,
+      orden_preparado_id: venta.orden_preparado_id,
+      orden_preparado_ids: venta.orden_preparado_ids,
+      total_bruto: venta.total_bruto,
+      acuenta_aplicado: venta.acuenta_aplicado || 0,
       total: venta.total,
       descuento: venta.descuento || 0,
       descuento_tipo: venta.descuento_tipo || 'bs',
@@ -159,8 +190,10 @@ export class VentasService {
       detalles: venta.detalles.map(d => ({
         producto_id: d.producto_id,
         cantidad: d.cantidad,
+        costo_unitario: d.costo_unitario,
         precio_unitario: d.precio_unitario,
-        subtotal: d.subtotal
+        subtotal: d.subtotal,
+        nota_adicional: d.nota_adicional || d.codigo_manual || undefined,
       }))
     }).pipe(tap(() => this.invalidateAfterVentaChange()));
   }
@@ -189,8 +222,8 @@ export class VentasService {
     return this.ventaDetalleCache.get(ventaId)!;
   }
 
-  anularVenta(ventaId: string, motivo: string): Observable<any> {
-    return this.http.post<any>(`${this.apiUrl}/ventas/${ventaId}/anular`, { motivo }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
+  anularVenta(ventaId: string, motivo: string, solicitudId?: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/ventas/${ventaId}/anular`, { motivo, solicitud_id: solicitudId }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
   }
 
   getOrdenesEnEspera(): Observable<OrdenEnEsperaResponse[]> {
@@ -203,6 +236,36 @@ export class VentasService {
 
   deleteOrdenEnEspera(id: string): Observable<void> {
     return this.http.delete<void>(`${this.apiUrl}/ordenes-espera/${id}`).pipe(tap(() => this.invalidateOrdenesEnEspera()));
+  }
+
+  createDevolucion(data: DevolucionRequest): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/devoluciones`, data).pipe(tap(() => this.invalidateAfterVentaChange()));
+  }
+
+  getDevoluciones(params: any): Observable<{ devoluciones: any[]; total: number }> {
+    let httpParams = new HttpParams()
+      .set('skip', params.skip || 0)
+      .set('limit', params.limit || 100);
+    if (params.sucursal_id) httpParams = httpParams.set('sucursal_id', params.sucursal_id);
+    if (params.fecha_inicio) httpParams = httpParams.set('fecha_inicio', params.fecha_inicio);
+    if (params.fecha_fin) httpParams = httpParams.set('fecha_fin', params.fecha_fin);
+    if (params.venta_id) httpParams = httpParams.set('venta_id', params.venta_id);
+    return this.http.get<{ devoluciones: any[]; total: number }>(`${this.apiUrl}/devoluciones`, { params: httpParams });
+  }
+
+  getDevolucionCompleta(devolucionId: string): Observable<any> {
+    return this.http.get<any>(`${this.apiUrl}/devoluciones/${devolucionId}`);
+  }
+
+  getDevolucionesPorVenta(ventaId: string): Observable<any[]> {
+    return this.http.get<any[]>(`${this.apiUrl}/ventas/${ventaId}/devoluciones`);
+  }
+
+  anularDevolucion(devolucionId: string, motivo: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/devoluciones/${devolucionId}/anular`, { motivo })
+      .pipe(tap(() => {
+        this.cacheInvalidation.invalidateMany(['stock', 'ventas']);
+      }));
   }
 
   invalidateStock(): void {

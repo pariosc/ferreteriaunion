@@ -1,4 +1,4 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, inject, signal, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpParams } from '@angular/common/http';
@@ -15,6 +15,7 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { InventarioService, Categoria, Producto } from '../../services/inventario.service';
 import { SucursalesService, Sucursal, Almacen } from '../../services/sucursales.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
+import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { getErrorMessage } from '../../utils/http-error';
 
 type ComparativoLitrosResp = {
@@ -126,6 +127,7 @@ export class Reportes {
   private inv = inject(InventarioService);
   private sucSrv = inject(SucursalesService);
   private reporting = inject(ReportingService);
+  private filterPersistence = inject(FilterPersistenceService);
 
   categorias = signal<Categoria[]>([]);
   productos = signal<Producto[]>([]);
@@ -174,6 +176,8 @@ export class Reportes {
   margenCategoriaIds = signal<string[]>([]);
 
   constructor() {
+    this.restoreFilters();
+
     const today = new Date();
     const yyyy = today.getFullYear();
     const mm = String(today.getMonth() + 1).padStart(2, '0');
@@ -211,6 +215,34 @@ export class Reportes {
     this.sucSrv.getAlmacenes(true).subscribe({
       next: (a) => this.almacenes.set(a || []),
     });
+
+    effect(() => {
+      this.filterPersistence.save('reportes', {
+        fechaInicioModel: this.fechaInicioModel,
+        fechaFinModel: this.fechaFinModel,
+        selectedSucursal: this.selectedSucursal(),
+        selectedAlmacen: this.selectedAlmacen(),
+        categoriasConsumo: this.categoriasConsumo(),
+        categoriasSalidas: this.categoriasSalidas(),
+        topN: this.topN(),
+        productosSeleccionados: this.productosSeleccionados(),
+        margenCategoriaIds: this.margenCategoriaIds(),
+      });
+    });
+  }
+
+  private restoreFilters() {
+    const saved = this.filterPersistence.restore('reportes');
+    if (!saved) return;
+    if (saved['fechaInicioModel']) this.fechaInicioModel = saved['fechaInicioModel'];
+    if (saved['fechaFinModel']) this.fechaFinModel = saved['fechaFinModel'];
+    if (saved['selectedSucursal']) this.selectedSucursal.set(saved['selectedSucursal']);
+    if (saved['selectedAlmacen']) this.selectedAlmacen.set(saved['selectedAlmacen']);
+    if (saved['categoriasConsumo']) this.categoriasConsumo.set(saved['categoriasConsumo']);
+    if (saved['categoriasSalidas']) this.categoriasSalidas.set(saved['categoriasSalidas']);
+    if (saved['topN']) this.topN.set(saved['topN']);
+    if (saved['productosSeleccionados']) this.productosSeleccionados.set(saved['productosSeleccionados']);
+    if (saved['margenCategoriaIds']) this.margenCategoriaIds.set(saved['margenCategoriaIds']);
   }
 
   onSucursalChange(id: string) {

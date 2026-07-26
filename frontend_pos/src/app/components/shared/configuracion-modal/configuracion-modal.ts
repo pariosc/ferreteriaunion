@@ -10,6 +10,7 @@ import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { HttpClient } from '@angular/common/http';
 import { ReportingService, ConfigPOS } from '../../../services/reporting.service';
+import { AuthService } from '../../../services/auth.service';
 import { getErrorMessage } from '../../../utils/http-error';
 import { ConfirmDialog } from '../confirm-dialog/confirm-dialog';
 
@@ -30,6 +31,7 @@ export class ConfiguracionModalComponent implements OnInit {
   private dialog = inject(MatDialog);
   private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
+  private authService = inject(AuthService);
 
   showModal = signal(false);
   selectedTab = signal(0);
@@ -38,6 +40,19 @@ export class ConfiguracionModalComponent implements OnInit {
   restoreFile: File | null = null;
   backupPassword = '';
   restorePassword = '';
+  loadingWhatsApp = signal(false);
+  whatsappConfig = signal({
+    enabled: false,
+    mode: 'manual',
+    access_token: '',
+    access_token_masked: '',
+    has_access_token: false,
+    phone_number_id: '',
+    api_version: 'v20.0',
+    template_preparado_listo: 'preparado_listo',
+    template_language: 'es',
+    default_country_code: '591',
+  });
 
   posConfig = signal<ConfigPOS>({
     formatoImpresion: 'ticket',
@@ -61,6 +76,7 @@ export class ConfiguracionModalComponent implements OnInit {
 
   private cargarConfig() {
     this.posConfig.set(this.reportingService.getConfig());
+    if (this.authService.isAdmin()) this.cargarWhatsAppConfig();
   }
 
   private formatLocalDate(d: Date): string {
@@ -73,6 +89,42 @@ export class ConfiguracionModalComponent implements OnInit {
   guardarConfigPOS() {
     this.reportingService.saveConfig(this.posConfig());
     this.toast('Configuración guardada correctamente');
+  }
+
+  cargarWhatsAppConfig() {
+    this.http.get<any>('/config/whatsapp').subscribe({
+      next: (cfg) => this.whatsappConfig.update(current => ({
+        ...current,
+        ...cfg,
+        access_token: '',
+      })),
+      error: () => {}
+    });
+  }
+
+  guardarWhatsAppConfig() {
+    const cfg = this.whatsappConfig();
+    this.loadingWhatsApp.set(true);
+    this.http.put<any>('/config/whatsapp', {
+      enabled: cfg.enabled,
+      mode: cfg.mode,
+      access_token: cfg.access_token?.trim() || undefined,
+      phone_number_id: cfg.phone_number_id,
+      api_version: cfg.api_version,
+      template_preparado_listo: cfg.template_preparado_listo,
+      template_language: cfg.template_language,
+      default_country_code: cfg.default_country_code,
+    }).subscribe({
+      next: (saved) => {
+        this.loadingWhatsApp.set(false);
+        this.whatsappConfig.update(current => ({ ...current, ...saved, access_token: '' }));
+        this.toast('Configuración de WhatsApp guardada');
+      },
+      error: (err) => {
+        this.loadingWhatsApp.set(false);
+        this.toast(getErrorMessage(err, 'Error al guardar WhatsApp'), 'error');
+      }
+    });
   }
 
   descargarBackup() {

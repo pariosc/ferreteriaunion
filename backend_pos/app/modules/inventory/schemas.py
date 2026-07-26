@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Any
 from uuid import UUID
 from datetime import datetime
 from decimal import Decimal
@@ -8,6 +8,7 @@ class SucursalBase(BaseModel):
     nombre: str
     direccion: Optional[str] = None
     telefono: Optional[str] = None
+    almacen_principal_id: Optional[UUID] = None
 
 class SucursalCreate(SucursalBase):
     pass
@@ -16,12 +17,14 @@ class SucursalUpdate(BaseModel):
     nombre: Optional[str] = None
     direccion: Optional[str] = None
     telefono: Optional[str] = None
+    almacen_principal_id: Optional[UUID] = None
     meta_ganancia: Optional[float] = None
     penalizacion_preparados_pct: Optional[float] = None
     esta_activo: Optional[bool] = None
 
 class Sucursal(SucursalBase):
     id: UUID
+    almacen_principal_id: Optional[UUID] = None
     meta_ganancia: Optional[float] = None
     penalizacion_preparados_pct: Optional[float] = None
     esta_activo: bool
@@ -106,13 +109,18 @@ class ProductoBase(BaseModel):
     stock_minimo: Decimal = Decimal("0")
     controlar_stock: Optional[bool] = None
     equivalencia_litros: float = 1.0
+    usa_conversion: bool = False
+    unidad_venta: str = "unidad"
+    factor_conversion: float = 1.0
     imagen_url: Optional[str] = None
+    codigo_barras: Optional[str] = None
 
 class ProductoCreate(ProductoBase):
     pass
 
 class ProductoUpdate(BaseModel):
     codigo: Optional[str] = None
+    codigo_barras: Optional[str] = None
     nombre: Optional[str] = None
     categoria_id: Optional[UUID] = None
     proveedor_id: Optional[UUID] = None
@@ -122,6 +130,9 @@ class ProductoUpdate(BaseModel):
     stock_minimo: Optional[Decimal] = None
     controlar_stock: Optional[bool] = None
     equivalencia_litros: Optional[float] = None
+    usa_conversion: Optional[bool] = None
+    unidad_venta: Optional[str] = None
+    factor_conversion: Optional[float] = None
     esta_activo: Optional[bool] = None
     imagen_url: Optional[str] = None
 
@@ -130,6 +141,9 @@ class Producto(ProductoBase):
     unidad: str
     controlar_stock: bool
     equivalencia_litros: float
+    usa_conversion: bool
+    unidad_venta: str
+    factor_conversion: float
     esta_activo: bool
     imagen_url: Optional[str] = None
     categoria: Optional[Categoria] = None
@@ -151,6 +165,75 @@ class HistorialPrecio(HistorialPrecioBase):
     creado_en: datetime
     class Config:
         from_attributes = True
+
+class LoteItemCreate(BaseModel):
+    producto_id: UUID
+    costo_unitario: Decimal
+    precio_venta: Optional[Decimal] = None
+    cantidad: Decimal
+    fecha_vencimiento: Optional[datetime] = None
+
+class LoteCreate(BaseModel):
+    almacen_id: UUID
+    numero_lote: Optional[str] = None
+    items: list[LoteItemCreate]
+
+class LoteUpdate(BaseModel):
+    precio_venta: Optional[Decimal] = None
+
+class LoteItem(BaseModel):
+    id: UUID
+    lote_id: UUID
+    producto_id: UUID
+    costo_unitario: Decimal
+    precio_venta: Optional[Decimal] = None
+    cantidad_original: Decimal
+    cantidad_restante: Decimal
+    compra_id: Optional[UUID] = None
+    fecha_vencimiento: Optional[datetime] = None
+    producto_nombre: Optional[str] = None
+    producto_codigo: Optional[str] = None
+    class Config:
+        from_attributes = True
+
+class Lote(BaseModel):
+    id: UUID
+    almacen_id: UUID
+    numero_lote: Optional[str] = None
+    movimiento_id: Optional[UUID] = None
+    usuario_id: Optional[UUID] = None
+    nota: Optional[str] = None
+    esta_activo: bool
+    creado_en: datetime
+    almacen_nombre: Optional[str] = None
+    items: list[LoteItem] = []
+    class Config:
+        from_attributes = True
+
+class LoteConProducto(Lote):
+    pass
+
+class LoteConsumo(BaseModel):
+    detalle_venta_id: UUID
+    lote_item_id: UUID
+    venta_id: UUID
+    numero_nota: int
+    cantidad: Decimal
+    costo_unitario: Decimal
+    creado_en: datetime
+    cliente_nombre: Optional[str] = None
+
+class LoteOrigen(BaseModel):
+    tipo: str
+    numero_operacion: Optional[str] = None
+    usuario_nombre: Optional[str] = None
+    nota: Optional[str] = None
+    creado_en: Optional[datetime] = None
+
+class LoteHistorial(BaseModel):
+    lote: Lote
+    origen: Optional[LoteOrigen] = None
+    consumo: list[LoteConsumo] = []
 
 class ProductoConCategoria(Producto):
     categoria: Optional[Categoria] = None
@@ -262,6 +345,7 @@ class MovimientoStockCreate(BaseModel):
     precio_venta: Optional[Decimal] = None
     nota: Optional[str] = None
     actualizar_precios_producto: bool = False
+    crear_lote: bool = False
 
 class MovimientoStock(MovimientoStockBase):
     id: UUID
@@ -339,6 +423,7 @@ class EntradaBulkItem(BaseModel):
     precio_venta: Optional[Decimal] = None
     nota: Optional[str] = None
     actualizar_precios: bool = False
+    crear_lote: bool = False
 
 class EntradaBulkCreate(BaseModel):
     almacen_id: UUID
@@ -365,3 +450,56 @@ class OperacionBulkResponse(BaseModel):
     fallidos: int
     mensajes: list[str]
     detalles: list[MovimientoStock]
+
+class AjusteItem(BaseModel):
+    producto_id: UUID
+    stock_real: Decimal
+
+class AjusteRequest(BaseModel):
+    almacen_id: UUID
+    motivo: str
+    items: list[AjusteItem]
+
+class AjusteResponse(BaseModel):
+    operacion_id: UUID
+    numero_operacion: str
+    exitosos: int
+    fallidos: int
+    mensajes: list[str]
+    detalles: list[MovimientoStock]
+
+
+class OperacionBorradorBase(BaseModel):
+    tipo_operacion: str
+    titulo: str
+    payload: dict[str, Any]
+
+
+class OperacionBorradorCreate(OperacionBorradorBase):
+    estado: str = "borrador"
+
+
+class OperacionBorradorUpdate(BaseModel):
+    tipo_operacion: Optional[str] = None
+    titulo: Optional[str] = None
+    payload: Optional[dict[str, Any]] = None
+
+
+class OperacionBorradorRevision(BaseModel):
+    respuesta: Optional[str] = None
+
+
+class OperacionBorrador(OperacionBorradorBase):
+    id: UUID
+    usuario_id: UUID
+    usuario_nombre: Optional[str] = None
+    revisado_por: Optional[UUID] = None
+    revisor_nombre: Optional[str] = None
+    estado: str
+    respuesta: Optional[str] = None
+    creado_en: datetime
+    actualizado_en: datetime
+    enviado_en: Optional[datetime] = None
+    revisado_en: Optional[datetime] = None
+    class Config:
+        from_attributes = True

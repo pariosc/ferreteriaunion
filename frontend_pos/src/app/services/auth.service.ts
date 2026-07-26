@@ -2,6 +2,8 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, tap, BehaviorSubject } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
+import { CacheInvalidationService } from './cache-invalidation.service';
+import { SucursalContextService } from './sucursal-context.service';
 
 export interface User {
   id: string;
@@ -18,21 +20,39 @@ export class AuthService {
   private apiUrl = '/auth';
   private userSubject = new BehaviorSubject<User | null>(null);
   user$ = this.userSubject.asObservable();
-  private readonly defaultRoutes = [
+  private readonly adminDefaultRoutes = [
     { permission: 'dashboard', route: '/admin/dashboard' },
     { permission: 'ventas', route: '/admin/ventas' },
     { permission: 'caja', route: '/admin/caja' },
     { permission: 'ventas_historial', route: '/admin/historial-ventas' },
+    { permission: 'solicitudes', route: '/admin/solicitudes' },
     { permission: 'operaciones', route: '/admin/operaciones' },
     { permission: 'inventario', route: '/admin/inventario' },
     { permission: 'personas', route: '/admin/personas' },
     { permission: 'clientes', route: '/admin/personas' },
     { permission: 'sucursales', route: '/admin/sucursales' },
     { permission: 'reportes', route: '/admin/reportes' },
+    { permission: 'preparados', route: '/admin/preparados' },
+    { permission: 'calculadora', route: '/admin/calculadora' },
     { permission: 'configuracion', route: '/admin/configuracion' },
   ];
+  private readonly vendedorDefaultRoutes = [
+    { permission: 'dashboard', route: '/vendedor/dashboard' },
+    { permission: 'ventas', route: '/vendedor/ventas' },
+    { permission: 'caja', route: '/vendedor/caja' },
+    { permission: 'ventas_historial', route: '/vendedor/historial-ventas' },
+    { permission: 'solicitudes', route: '/vendedor/solicitudes' },
+    { permission: 'inventario', route: '/vendedor/stock' },
+    { permission: 'operaciones', route: '/vendedor/ordenes-inventario' },
+    { permission: 'preparados', route: '/vendedor/preparados' },
+    { permission: 'calculadora', route: '/vendedor/calculadora' },
+  ];
 
-  constructor(private http: HttpClient) {
+  constructor(
+    private http: HttpClient,
+    private cacheInvalidation: CacheInvalidationService,
+    private sucursalContext: SucursalContextService,
+  ) {
     this.loadUserFromToken();
   }
 
@@ -41,16 +61,17 @@ export class AuthService {
     if (token) {
       try {
         const payload = JSON.parse(atob(token.split('.')[1]));
-        this.fetchUserData(payload.sub);
+        this.refreshContext();
       } catch {
         this.logout();
       }
     }
   }
 
-  private fetchUserData(userId: string) {
+  refreshContext() {
     this.http.get<any>(`${this.apiUrl}/me/context`).subscribe({
       next: (user) => {
+        const previousSucursalId = localStorage.getItem('sucursal_id') || '';
         const rolNombre = (user.rol || 'vendedor').toLowerCase();
         const permisos = Array.isArray(user.permisos) ? user.permisos : [];
         this.userSubject.next({
@@ -66,9 +87,16 @@ export class AuthService {
         if (user.sucursal_id) {
           localStorage.setItem('sucursal_id', user.sucursal_id);
           localStorage.setItem('sucursal_nombre', user.sucursal_nombre || '');
-        } else {
+          this.sucursalContext.syncAssignedSucursal({ id: user.sucursal_id, nombre: user.sucursal_nombre || 'Sucursal' });
+        } else if (rolNombre !== 'admin') {
           localStorage.removeItem('sucursal_id');
           localStorage.removeItem('sucursal_nombre');
+          this.sucursalContext.syncAssignedSucursal(null);
+        }
+        const nextSucursalId = user.sucursal_id || '';
+        if (previousSucursalId !== nextSucursalId) {
+          this.cacheInvalidation.invalidateMany(['almacenes', 'stock', 'ventas']);
+          sessionStorage.removeItem('pos_filtros_pos_carrito');
         }
       },
       error: () => {
@@ -86,6 +114,7 @@ export class AuthService {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
     }).pipe(
       tap((res: any) => {
+        const previousSucursalId = localStorage.getItem('sucursal_id') || '';
         sessionStorage.setItem('access_token', res.access_token);
         sessionStorage.setItem('token_type', res.token_type);
         localStorage.setItem('debe_cambiar_password', res.debe_cambiar_password ? 'true' : 'false');
@@ -98,6 +127,16 @@ export class AuthService {
         if (res.sucursal_id) {
           localStorage.setItem('sucursal_id', res.sucursal_id);
           localStorage.setItem('sucursal_nombre', res.sucursal_nombre || '');
+          this.sucursalContext.syncAssignedSucursal({ id: res.sucursal_id, nombre: res.sucursal_nombre || 'Sucursal' });
+        } else if ((res.userRole || '').toLowerCase() !== 'admin') {
+          localStorage.removeItem('sucursal_id');
+          localStorage.removeItem('sucursal_nombre');
+          this.sucursalContext.syncAssignedSucursal(null);
+        }
+        const nextSucursalId = res.sucursal_id || '';
+        if (previousSucursalId !== nextSucursalId) {
+          this.cacheInvalidation.invalidateMany(['almacenes', 'stock', 'ventas']);
+          sessionStorage.removeItem('pos_filtros_pos_carrito');
         }
         this.loadUserFromToken();
       })
@@ -154,9 +193,13 @@ export class AuthService {
   }
 
   getDefaultRoute(): string {
-    if (this.isAdmin()) return '/admin/dashboard';
-    const match = this.defaultRoutes.find(item => this.hasPermission(item.permission));
+    const routes = this.isAdmin() ? this.adminDefaultRoutes : this.vendedorDefaultRoutes;
+    const match = routes.find(item => this.hasPermission(item.permission));
     return match?.route || '/acceso-denegado';
+  }
+
+  getActiveUsers(): Observable<any> {
+    return this.http.get(`${this.apiUrl}/usuarios-activos`);
   }
 
   logout() {

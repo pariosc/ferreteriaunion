@@ -1,6 +1,7 @@
-import { Component, OnInit, signal, computed, ViewChild, ElementRef, inject } from '@angular/core';
+import { Component, OnInit, signal, computed, ViewChild, ElementRef, inject, effect, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import JsBarcode from 'jsbarcode';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -10,16 +11,19 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatCheckboxModule } from '@angular/material/checkbox';
-import { InventarioService, Producto, MovimientoStock, Transferencia } from '../../services/inventario.service';
+import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial } from '../../services/inventario.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AuthService } from '../../services/auth.service';
+import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { ActivatedRoute } from '@angular/router';
+import { BarcodeScannerDialog } from '../../components/shared/barcode-scanner-dialog/barcode-scanner-dialog';
 
 export interface StockItem {
   id: string;
   producto_id: string; producto: string; codigo: string;
+  codigo_barras?: string;
   almacen_id: string; almacen: string; sucursal: string;
   cantidad: number; stock_minimo: number; unidad: string; precio_venta: number;
   imagen_url?: string;
@@ -29,7 +33,7 @@ export interface Categoria { id: string; nombre: string; padre_id?: string; cont
 export interface Proveedor  { id: string; nombre: string; }
 export interface Almacen    { id: string; nombre: string; sucursal_id: string; sucursal?: string; }
 
-export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias';
+export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes';
 
 export interface FormEntrada {
   producto_id: string;
@@ -38,7 +42,9 @@ export interface FormEntrada {
   precio_compra?: number;
   precio_venta?: number;
   nota:        string;
+  observacion: string;
   actualizar_precios: boolean;
+  crear_lote: boolean;
 }
 
 export interface FormSalida {
@@ -52,6 +58,7 @@ export interface FormTransferencia {
   almacen_origen_id:  string;
   almacen_destino_id: string;
   nota:               string;
+  observacion:        string;
   detalles: { producto_id: string; cantidad: number; nombre: string }[];
   itemProducto_id: string;
   itemCantidad:    number;
@@ -80,10 +87,12 @@ export class InventarioComponent implements OnInit {
   busqueda        = signal('');
   filtroCategoria = signal('todas');
   filtroAlmacen   = signal('todos');
+  filtroCategoriaStock = signal('todas');
   pageSize        = signal(10);
   paginaProductos = signal(1);
   paginaStock     = signal(1);
   paginaMovimientos = signal(1);
+  inlineEditing   = signal(false);
   searchFocused   = false;
   searchFocusedMov = false;
   busquedaMov = signal('');
@@ -103,6 +112,31 @@ export class InventarioComponent implements OnInit {
   operacionAnularId = '';
   anularMotivo = '';
   loadingAnular = signal(false);
+
+  showModalAjustes = signal(false);
+  ajusteAlmacenId = '';
+  ajusteMotivo = '';
+  ajusteBusqueda = signal('');
+  ajusteFiltroCat = signal('todas');
+  ajusteItems = signal<{ producto_id: string; nombre: string; codigo: string; codigo_barras?: string; categoria_id?: string; categoria?: string; stock_actual: number; stock_real: number }[]>([]);
+  loadingAjustes = signal(false);
+
+  // Lotes
+  lotes = signal<Lote[]>([]);
+  showModalCrearLote = signal(false);
+  loteEditandoId = signal<string | null>(null);
+  loteEditPrecio: number | null = null;
+  loteForm: { almacen_id: string; numero_lote: string; items: { producto_id: string; costo_unitario: number; precio_venta?: number; cantidad: number }[] } = { almacen_id: '', numero_lote: '', items: [] };
+  loteExpandidoId = signal<string | null>(null);
+  historiales = signal<Record<string, LoteHistorial>>({});
+  cargandoHistorial = signal<Record<string, boolean>>({});
+  // Lote filters
+  loteFiltroProducto = signal('');
+  loteFiltroAlmacen = signal('');
+  loteFiltroSearch = signal('');
+  loteFiltroFechaDesde = signal('');
+  loteFiltroFechaHasta = signal('');
+  loadingLotes = signal(false);
 
   filtroMovTipo    = signal('');
   filtroMovAlmacen = signal('todos');
@@ -127,10 +161,10 @@ export class InventarioComponent implements OnInit {
   productoDeleting: Producto | null = null;
   imagenFile: File | null = null;
 
-  entrada: FormEntrada = { producto_id: '', almacen_id: '', cantidad: 0, nota: '', actualizar_precios: false };
+  entrada: FormEntrada = { producto_id: '', almacen_id: '', cantidad: 0, nota: '', observacion: '', actualizar_precios: false, crear_lote: false };
   salida: FormSalida = { producto_id: '', almacen_id: '', cantidad: 0, nota: '' };
   transferencia: FormTransferencia = {
-    almacen_origen_id: '', almacen_destino_id: '', nota: '',
+    almacen_origen_id: '', almacen_destino_id: '', nota: '', observacion: '',
     detalles: [], itemProducto_id: '', itemCantidad: 0,
   };
 
@@ -175,6 +209,7 @@ export class InventarioComponent implements OnInit {
       const ok = !q ||
         (p.nombre  || '').toLowerCase().includes(q) ||
         (p.codigo  || '').toLowerCase().includes(q) ||
+        (p.codigo_barras || '').toLowerCase().includes(q) ||
         (p.proveedor || '').toLowerCase().includes(q);
       return ok && (cat === 'todas' || p.categoria_id === cat);
     });
@@ -183,11 +218,15 @@ export class InventarioComponent implements OnInit {
   stockFiltrado = computed(() => {
     const q   = this.busqueda().toLowerCase().trim();
     const alm = this.filtroAlmacen();
+    const cat = this.filtroCategoriaStock();
     return this.stock().filter(s => {
+      const p = this.productos().find(x => x.id === s.producto_id);
       const ok = !q ||
         s.producto.toLowerCase().includes(q) ||
-        s.codigo.toLowerCase().includes(q);
-      return ok && (alm === 'todos' || s.almacen_id === alm);
+        s.codigo.toLowerCase().includes(q) ||
+        (s.codigo_barras || p?.codigo_barras || '').toLowerCase().includes(q);
+      const okCat = cat === 'todas' || p?.categoria_id === cat;
+      return ok && okCat && (alm === 'todos' || s.almacen_id === alm);
     });
   });
 
@@ -204,7 +243,8 @@ export class InventarioComponent implements OnInit {
     return this.movimientos().filter(m => {
       const matchesSearch = !q || (
         this.getProductoNombre(m.producto_id).toLowerCase().includes(q) ||
-        this.getProductoCodigo(m.producto_id).toLowerCase().includes(q)
+        this.getProductoCodigo(m.producto_id).toLowerCase().includes(q) ||
+        this.getProductoCodigoBarras(m.producto_id).toLowerCase().includes(q)
       );
       const matchesTipo = !tipo || m.tipo === tipo;
       const matchesAlm = alm === 'todos' || m.almacen_id === alm;
@@ -268,7 +308,57 @@ export class InventarioComponent implements OnInit {
     private inventarioService: InventarioService,
     private snackBar: MatSnackBar,
     public authService: AuthService,
-  ) {}
+    private filterPersistence: FilterPersistenceService,
+    private cdr: ChangeDetectorRef,
+  ) {
+    this.restoreFilters();
+
+    effect(() => {
+      this.filterPersistence.save('inventario', {
+        tabActivo: this.tabActivo(),
+        busqueda: this.busqueda(),
+        filtroCategoria: this.filtroCategoria(),
+        filtroAlmacen: this.filtroAlmacen(),
+        filtroCategoriaStock: this.filtroCategoriaStock(),
+        pageSize: this.pageSize(),
+        busquedaMov: this.busquedaMov(),
+        filtroMovTipo: this.filtroMovTipo(),
+        filtroMovAlmacen: this.filtroMovAlmacen(),
+        filtroFechaDesde: this.filtroFechaDesde,
+        filtroFechaHasta: this.filtroFechaHasta,
+        ordenarPor: this.ordenarPor(),
+        ordenDir: this.ordenDir(),
+        loteFiltroProducto: this.loteFiltroProducto(),
+        loteFiltroAlmacen: this.loteFiltroAlmacen(),
+        loteFiltroSearch: this.loteFiltroSearch(),
+        loteFiltroFechaDesde: this.loteFiltroFechaDesde(),
+        loteFiltroFechaHasta: this.loteFiltroFechaHasta(),
+      });
+    });
+  }
+
+  private restoreFilters() {
+    const saved = this.filterPersistence.restore('inventario');
+    if (!saved) return;
+    this.tabActivo.set(saved['tabActivo'] ?? 'productos');
+    if (saved['busqueda']) this.busqueda.set(saved['busqueda']);
+    if (saved['filtroCategoria']) this.filtroCategoria.set(saved['filtroCategoria']);
+    if (saved['filtroAlmacen']) this.filtroAlmacen.set(saved['filtroAlmacen']);
+    if (saved['filtroCategoriaStock']) this.filtroCategoriaStock.set(saved['filtroCategoriaStock']);
+    if (saved['pageSize']) this.pageSize.set(saved['pageSize']);
+    if (saved['busquedaMov']) this.busquedaMov.set(saved['busquedaMov']);
+    if (saved['filtroMovTipo']) this.filtroMovTipo.set(saved['filtroMovTipo']);
+    if (saved['filtroMovAlmacen']) this.filtroMovAlmacen.set(saved['filtroMovAlmacen']);
+    if (saved['filtroFechaDesde']) this.filtroFechaDesde = saved['filtroFechaDesde'];
+    if (saved['filtroFechaHasta']) this.filtroFechaHasta = saved['filtroFechaHasta'];
+    if (saved['ordenarPor']) this.ordenarPor.set(saved['ordenarPor']);
+    if (saved['ordenDir']) this.ordenDir.set(saved['ordenDir']);
+    if (saved['loteFiltroProducto']) this.loteFiltroProducto.set(saved['loteFiltroProducto']);
+    if (saved['loteFiltroAlmacen']) this.loteFiltroAlmacen.set(saved['loteFiltroAlmacen']);
+    if (saved['loteFiltroSearch']) this.loteFiltroSearch.set(saved['loteFiltroSearch']);
+    if (saved['loteFiltroFechaDesde']) this.loteFiltroFechaDesde.set(saved['loteFiltroFechaDesde']);
+    if (saved['loteFiltroFechaHasta']) this.loteFiltroFechaHasta.set(saved['loteFiltroFechaHasta']);
+  }
 
   canProductosEditar(): boolean { return this.authService.canModuleAction('inventario', 'editar'); }
   canProductosEliminar(): boolean { return this.authService.canModuleAction('inventario', 'eliminar'); }
@@ -356,6 +446,106 @@ export class InventarioComponent implements OnInit {
     this.paginaStock.set(1);
     this.paginaMovimientos.set(1);
     if (t === 'movimientos' && this.movimientos().length === 0) this.loadMovimientos();
+    if (t === 'lotes') this.cargarLotes();
+  }
+
+  cargarLotes() {
+    this.loadingLotes.set(true);
+    this.historiales.set({});
+    this.loteExpandidoId.set(null);
+    this.inventarioService.getLotes({
+      productoId: this.loteFiltroProducto() || undefined,
+      almacenId: this.loteFiltroAlmacen() || undefined,
+      search: this.loteFiltroSearch() || undefined,
+      fechaDesde: this.loteFiltroFechaDesde() || undefined,
+      fechaHasta: this.loteFiltroFechaHasta() || undefined,
+    }).subscribe({
+      next: d => { this.lotes.set(d); this.loadingLotes.set(false); },
+      error: () => { this.lotes.set([]); this.loadingLotes.set(false); },
+    });
+  }
+
+  aplicarFiltrosLotes() {
+    this.cargarLotes();
+  }
+
+  limpiarFiltrosLotes() {
+    this.loteFiltroProducto.set('');
+    this.loteFiltroAlmacen.set('');
+    this.loteFiltroSearch.set('');
+    this.loteFiltroFechaDesde.set('');
+    this.loteFiltroFechaHasta.set('');
+    this.cargarLotes();
+  }
+
+  editarPrecioItem(item: LoteItem, lote: Lote) {
+    this.loteEditandoId.set(item.id);
+    this.loteEditPrecio = item.precio_venta ?? null;
+  }
+
+  guardarPrecioItem(item: LoteItem, lote: Lote) {
+    const precio = this.loteEditPrecio;
+    this.loteEditandoId.set(null);
+    if (precio === null || precio === item.precio_venta) return;
+    this.inventarioService.updateItemLote(lote.id, item.id, { precio_venta: precio }).subscribe({
+      next: () => this.cargarLotes(),
+      error: () => this.cargarLotes(),
+    });
+  }
+
+  abrirCrearLote() {
+    const pid = this.loteFiltroProducto();
+    this.loteForm = {
+      almacen_id: '',
+      numero_lote: '',
+      items: pid ? [{ producto_id: pid, costo_unitario: 0, cantidad: 0 }] : [],
+    };
+    this.showModalCrearLote.set(true);
+  }
+
+  crearLote() {
+    const f = this.loteForm;
+    if (!f.almacen_id || f.items.length === 0) return;
+    if (f.items.some(i => !i.cantidad || !i.costo_unitario)) return;
+    this.inventarioService.createLote({
+      almacen_id: f.almacen_id,
+      numero_lote: f.numero_lote || undefined,
+      items: f.items.map(i => ({
+        producto_id: i.producto_id,
+        costo_unitario: i.costo_unitario,
+        precio_venta: i.precio_venta || undefined,
+        cantidad: i.cantidad,
+      })),
+    }).subscribe({
+      next: () => {
+        this.showModalCrearLote.set(false);
+        this.cargarLotes();
+      },
+      error: () => this.cargarLotes(),
+    });
+  }
+
+  toggleHistorial(l: Lote) {
+    if (this.loteExpandidoId() === l.id) {
+      this.loteExpandidoId.set(null);
+      return;
+    }
+    if (this.historiales()[l.id]) {
+      this.loteExpandidoId.set(l.id);
+      return;
+    }
+    this.cargandoHistorial.update(d => ({ ...d, [l.id]: true }));
+    this.inventarioService.getLoteHistorial(l.id).subscribe({
+      next: h => {
+        this.historiales.update(d => ({ ...d, [l.id]: h }));
+        this.loteExpandidoId.set(l.id);
+        this.cargandoHistorial.update(d => ({ ...d, [l.id]: false }));
+      },
+      error: () => {
+        this.toast('Error al cargar historial del lote', 'error');
+        this.cargandoHistorial.update(d => ({ ...d, [l.id]: false }));
+      },
+    });
   }
 
   setBusqueda(v: string) {
@@ -423,6 +613,10 @@ export class InventarioComponent implements OnInit {
     return this.productos().find(p => p.id === id)?.codigo ?? '';
   }
 
+  getProductoCodigoBarras(id: string): string {
+    return this.productos().find(p => p.id === id)?.codigo_barras ?? '';
+  }
+
   getNumeroOperacion(): string {
     const movs = this.movimientos().filter(m => m.operacion_id === this.operacionAnularId);
     return movs[0]?.numero_operacion || this.operacionAnularId.substring(0, 8);
@@ -454,6 +648,21 @@ export class InventarioComponent implements OnInit {
     return 'tune';
   }
 
+  guardarCampo(p: Producto, campo: 'precio_compra' | 'precio_venta', valor: string) {
+    const num = Number(valor);
+    if (isNaN(num) || num < 0) return;
+    if (num === Number(p[campo])) return;
+    this.inventarioService.updateProducto(p.id, { [campo]: num }).subscribe({
+      next: () => {
+        this.productos.update(lista =>
+          lista.map(x => x.id === p.id ? { ...x, [campo]: num } : x)
+        );
+        this.toast(campo === 'precio_compra' ? 'P. Compra actualizado' : 'P. Venta actualizado');
+      },
+      error: (err) => this.toast(getErrorMessage(err, 'Error al actualizar'), 'error'),
+    });
+  }
+
   abrirNuevo() {
     this.subiendoImagen.set(false);
     this.modoEdicion.set(false);
@@ -464,6 +673,8 @@ export class InventarioComponent implements OnInit {
       categoria_id: undefined, proveedor_id: undefined,
       precio_compra: undefined, precio_venta: undefined, stock_minimo: undefined,
       unidad: 'u', controlar_stock: true, equivalencia_litros: 1,
+      usa_conversion: false, unidad_venta: 'unidad', factor_conversion: 1,
+      codigo_barras: '',
       esta_activo: true,
     };
     this.showModal.set(true);
@@ -487,6 +698,10 @@ export class InventarioComponent implements OnInit {
       unidad:        p.unidad ?? 'L',
       controlar_stock: p.controlar_stock ?? true,
       equivalencia_litros: Number(p.equivalencia_litros || 1),
+      usa_conversion: p.usa_conversion ?? false,
+      unidad_venta:  p.unidad_venta || 'unidad',
+      factor_conversion: Number(p.factor_conversion || 1),
+      codigo_barras: p.codigo_barras || '',
       esta_activo:   p.esta_activo,
       imagen_url:    p.imagen_url || '',
     };
@@ -503,16 +718,27 @@ export class InventarioComponent implements OnInit {
       this.toast('Nombre y código son requeridos', 'error');
       return;
     }
-    const equivalenciaLitros = Number(this.productoForm.equivalencia_litros || 0);
-    if (!Number.isFinite(equivalenciaLitros) || equivalenciaLitros <= 0) {
-      this.toast('Litros por unidad/envase debe ser mayor a 0', 'error');
-      return;
+    const equivalenciaLitros = this.productoForm.unidad === 'L'
+      ? Number(this.productoForm.equivalencia_litros || 0)
+      : 1;
+    if (this.productoForm.unidad === 'L') {
+      if (!Number.isFinite(equivalenciaLitros) || equivalenciaLitros <= 0) {
+        this.toast('Litros por unidad/envase debe ser mayor a 0', 'error');
+        return;
+      }
+      if (this.modoEdicion() && this.productoEditando) {
+        const anterior = Number(this.productoEditando.equivalencia_litros || 1);
+        if (Math.abs(anterior - equivalenciaLitros) > 0.0001) {
+          const ok = window.confirm('Este producto puede tener ventas o movimientos anteriores. Cambiar litros por unidad/envase puede afectar reportes históricos. ¿Deseas continuar?');
+          if (!ok) return;
+        }
+      }
     }
-    if (this.modoEdicion() && this.productoEditando) {
-      const anterior = Number(this.productoEditando.equivalencia_litros || 1);
-      if (Math.abs(anterior - equivalenciaLitros) > 0.0001) {
-        const ok = window.confirm('Este producto puede tener ventas o movimientos anteriores. Cambiar litros por unidad/envase puede afectar reportes históricos. ¿Deseas continuar?');
-        if (!ok) return;
+    if (this.productoForm.usa_conversion) {
+      const factor = Number(this.productoForm.factor_conversion || 0);
+      if (!Number.isFinite(factor) || factor <= 0) {
+        this.toast('El factor de conversión debe ser mayor a 0', 'error');
+        return;
       }
     }
     const data: any = {
@@ -525,6 +751,10 @@ export class InventarioComponent implements OnInit {
       unidad:        this.productoForm.unidad || 'L',
       stock_minimo:  this.productoForm.stock_minimo || 0,
       equivalencia_litros: equivalenciaLitros,
+      usa_conversion: this.productoForm.usa_conversion ?? false,
+      unidad_venta:  this.productoForm.usa_conversion ? (this.productoForm.unidad_venta || 'unidad') : 'unidad',
+      factor_conversion: this.productoForm.usa_conversion ? (Number(this.productoForm.factor_conversion) || 1) : 1,
+      codigo_barras: this.productoForm.codigo_barras || null,
       esta_activo:   this.productoForm.esta_activo ?? true,
     };
 
@@ -599,8 +829,131 @@ export class InventarioComponent implements OnInit {
     return this.categoriaProductoSeleccionada()?.controlar_stock_default ?? true;
   }
 
+  generarCodigoBarras() {
+    const id = this.productoForm.id;
+    const codigo = this.productoForm.codigo;
+    if (!codigo?.trim()) {
+      this.toast('Asigna un código interno primero', 'error');
+      return;
+    }
+
+    if (!id) {
+      this.productoForm.codigo_barras = codigo.trim();
+      this.toast('Código de barras asignado. Guarda el producto para confirmar.', 'success');
+      return;
+    }
+
+    this.inventarioService.generarCodigoBarras(id).subscribe({
+      next: (res) => {
+        this.productoForm.codigo_barras = res.codigo_barras;
+        this.cdr.detectChanges();
+        this.toast('Código de barras generado', 'success');
+      },
+      error: (err) => this.toast(getErrorMessage(err, 'Error'), 'error'),
+    });
+  }
+
+  escanearCodigoBarrasProducto() {
+    this.dialog.open(BarcodeScannerDialog, {
+      panelClass: 'scanner-dialog-panel',
+      autoFocus: false,
+      restoreFocus: false,
+    }).afterClosed().subscribe((code?: string) => {
+      const value = (code || '').trim();
+      if (!value) return;
+      this.productoForm.codigo_barras = value;
+      this.cdr.detectChanges();
+      this.toast('Código capturado', 'success');
+    });
+  }
+
   setEquivalenciaRapida(value: number) {
     this.productoForm.equivalencia_litros = value;
+  }
+
+  imprimirEtiqueta() {
+    const codigo = this.productoForm.codigo_barras;
+    if (!codigo) return;
+
+    const nombre = this.productoForm.nombre || this.productoForm.codigo || '';
+    const nombreCorto = nombre.length > 30 ? nombre.substring(0, 28) + '…' : nombre;
+
+    const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    try {
+      JsBarcode(tempSvg, codigo, {
+        format: 'CODE128',
+        width: 2,
+        height: 50,
+        displayValue: false,
+        margin: 2,
+      });
+    } catch (e) {
+      this.toast('Error al generar código de barras', 'error');
+      return;
+    }
+    const barcodeSvg = new XMLSerializer().serializeToString(tempSvg);
+
+    const w = window.open('', '_blank', 'width=400,height=300');
+    if (!w) {
+      this.toast('Permite ventanas emergentes para imprimir', 'error');
+      return;
+    }
+
+    w.document.write(`
+      <html><head><title>Etiqueta - ${nombreCorto}</title>
+      <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+          font-family: Arial, sans-serif;
+          padding: 6mm;
+        }
+        .page {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 4mm;
+        }
+        .etiqueta {
+          border: 1px dashed #ccc;
+          padding: 3mm 2mm 1mm 2mm;
+          text-align: center;
+          break-inside: avoid;
+        }
+        .nombre {
+          font-size: 8px;
+          font-weight: bold;
+          margin-bottom: 1mm;
+          line-height: 1.1;
+        }
+        .codigo {
+          font-size: 6px;
+          color: #999;
+          margin-top: 1mm;
+        }
+        svg {
+          display: block;
+          width: 100%;
+          height: auto;
+        }
+        @media print {
+          body { padding: 3mm; }
+          .etiqueta { border-color: transparent; }
+          @page { margin: 2mm; size: A4; }
+        }
+      </style></head><body>
+      <div class="page">
+        ${Array(18).fill(null).map(() => `
+          <div class="etiqueta">
+            <div class="nombre">${nombreCorto}</div>
+            ${barcodeSvg}
+            <div class="codigo">${codigo}</div>
+          </div>
+        `).join('')}
+      </div>
+      </body></html>
+    `);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 500);
   }
 
   onSeleccionarImagen(event: Event) {
@@ -754,7 +1107,7 @@ export class InventarioComponent implements OnInit {
 
   abrirNuevaEntrada() {
     if (!this.canStockAjustar()) return;
-    this.entrada = { producto_id: '', almacen_id: '', cantidad: 0, precio_compra: undefined, precio_venta: undefined, nota: '', actualizar_precios: false };
+    this.entrada = { producto_id: '', almacen_id: '', cantidad: 0, precio_compra: undefined, precio_venta: undefined, nota: '', observacion: '', actualizar_precios: false, crear_lote: false };
     this.showModalEntrada.set(true);
   }
 
@@ -764,14 +1117,16 @@ export class InventarioComponent implements OnInit {
       this.toast('Completa producto, almacén y cantidad', 'error');
       return;
     }
+    const notaParts = [this.entrada.nota, this.entrada.observacion].filter(Boolean);
     this.inventarioService.registrarEntrada({
       producto_id: this.entrada.producto_id,
       almacen_id:  this.entrada.almacen_id,
       cantidad:    Number(this.entrada.cantidad),
       precio_compra: this.entrada.precio_compra || undefined,
       precio_venta: this.entrada.precio_venta || undefined,
-      nota:        this.entrada.nota || undefined,
+      nota:        notaParts.join(' | ') || undefined,
       actualizar_precios_producto: this.entrada.actualizar_precios,
+      crear_lote: this.entrada.crear_lote,
     }).subscribe({
       next: () => {
         this.showModalEntrada.set(false);
@@ -820,7 +1175,7 @@ export class InventarioComponent implements OnInit {
   abrirNuevaTransferencia() {
     if (!this.canStockAjustar()) return;
     this.transferencia = {
-      almacen_origen_id: '', almacen_destino_id: '', nota: '',
+      almacen_origen_id: '', almacen_destino_id: '', nota: '', observacion: '',
       detalles: [], itemProducto_id: '', itemCantidad: 0,
     };
     this.showModalTransferencia.set(true);
@@ -870,10 +1225,11 @@ export class InventarioComponent implements OnInit {
       this.toast('Completa origen, destino y al menos un producto', 'error');
       return;
     }
+    const notaParts = [this.transferencia.nota, this.transferencia.observacion].filter(Boolean);
     this.inventarioService.createTransferencia({
       almacen_origen_id:  this.transferencia.almacen_origen_id,
       almacen_destino_id: this.transferencia.almacen_destino_id,
-      nota:    this.transferencia.nota || undefined,
+      nota:    notaParts.join(' | ') || undefined,
       detalles: this.transferencia.detalles.map(d => ({
         producto_id: d.producto_id,
         cantidad:    d.cantidad,
@@ -1246,6 +1602,88 @@ export class InventarioComponent implements OnInit {
         this.loadingAnular.set(false);
         this.toast(getErrorMessage(err, 'Error al anular grupo'), 'error');
       }
+    });
+  }
+
+  abrirModalAjustes() {
+    if (!this.canStockAjustar()) return;
+    this.ajusteAlmacenId = '';
+    this.ajusteMotivo = '';
+    this.ajusteBusqueda.set('');
+    this.ajusteFiltroCat.set('todas');
+    this.ajusteItems.set([]);
+    this.showModalAjustes.set(true);
+  }
+
+  cargarItemsAjuste() {
+    const almId = this.ajusteAlmacenId;
+    if (!almId) { this.ajusteItems.set([]); return; }
+    const items = this.stock()
+      .filter(s => s.almacen_id === almId)
+      .map(s => {
+        const p = this.productos().find(x => x.id === s.producto_id);
+        return {
+          producto_id: s.producto_id,
+          nombre: s.producto,
+          codigo: s.codigo,
+          codigo_barras: s.codigo_barras || p?.codigo_barras || '',
+          categoria_id: p?.categoria_id,
+          categoria: (s as any).categoria,
+          stock_actual: s.cantidad,
+          stock_real: s.cantidad,
+        };
+      });
+    this.ajusteItems.set(items);
+  }
+
+  ajusteItemsFiltrados = computed(() => {
+    const q = this.ajusteBusqueda().toLowerCase().trim();
+    const cat = this.ajusteFiltroCat();
+    return this.ajusteItems().filter(item => {
+      const ok = !q ||
+        item.nombre.toLowerCase().includes(q) ||
+        item.codigo.toLowerCase().includes(q) ||
+        (item.codigo_barras || '').toLowerCase().includes(q);
+      return ok && (cat === 'todas' || item.categoria_id === cat);
+    });
+  });
+
+  getDiferencia(item: { stock_actual: number; stock_real: number }): number {
+    return item.stock_real - item.stock_actual;
+  }
+
+  getIconoAjuste(item: { stock_actual: number; stock_real: number }): string {
+    const d = this.getDiferencia(item);
+    if (d > 0) return 'add_circle';
+    if (d < 0) return 'remove_circle';
+    return 'remove_done';
+  }
+
+  procesarAjustes() {
+    if (!this.canStockAjustar()) return;
+    const almId = this.ajusteAlmacenId;
+    const motivo = this.ajusteMotivo.trim();
+    if (!almId || !motivo) { this.toast('Selecciona almacén y escribe un motivo', 'error'); return; }
+    const items = this.ajusteItems().filter(i => i.stock_real !== i.stock_actual);
+    if (items.length === 0) { this.toast('No hay cambios para procesar', 'error'); return; }
+
+    this.loadingAjustes.set(true);
+    this.inventarioService.ajustarStock({
+      almacen_id: almId,
+      motivo,
+      items: items.map(i => ({ producto_id: i.producto_id, stock_real: i.stock_real })),
+    }).subscribe({
+      next: (res) => {
+        this.loadingAjustes.set(false);
+        this.showModalAjustes.set(false);
+        this.loadData();
+        const msg = `Ajuste ${res.numero_operacion}: ${res.exitosos} ok${res.fallidos ? `, ${res.fallidos} fallos` : ''}`;
+        this.toast(msg);
+      },
+      error: (err) => {
+        this.loadingAjustes.set(false);
+        this.toast(getErrorMessage(err, 'Error en ajuste masivo'), 'error');
+      },
     });
   }
 

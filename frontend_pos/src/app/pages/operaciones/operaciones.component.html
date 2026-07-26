@@ -30,6 +30,31 @@
     </button>
   </div>
 
+  <div class="solicitudes-panel" *ngIf="operacionBorradores().length > 0">
+    <button type="button" class="solicitudes-toggle" (click)="solicitudesAbiertas.set(!solicitudesAbiertas())">
+      <mat-icon>assignment</mat-icon>
+      <span>Solicitudes y borradores ({{ operacionBorradores().length }})</span>
+      <mat-icon>{{ solicitudesAbiertas() ? 'expand_less' : 'expand_more' }}</mat-icon>
+    </button>
+    <div class="solicitudes-list" *ngIf="solicitudesAbiertas()">
+      <div class="solicitud-card" *ngFor="let b of operacionBorradores()">
+        <div class="solicitud-main">
+          <span class="historial-tipo" [ngClass]="'tipo-' + b.tipo_operacion">{{ b.tipo_operacion | titlecase }}</span>
+          <strong>{{ b.titulo }}</strong>
+          <span class="text-muted">{{ b.usuario_nombre || 'Usuario' }} · {{ b.actualizado_en | date:'dd/MM HH:mm' }}</span>
+          <span class="solicitud-estado" [ngClass]="'estado-' + b.estado">{{ b.estado }}</span>
+        </div>
+        <div class="solicitud-actions">
+          <button class="action-btn" (click)="cargarOperacionBorrador(b)" matTooltip="Cargar al formulario"><mat-icon>upload_file</mat-icon></button>
+          <button class="action-btn" *ngIf="b.estado === 'borrador'" (click)="enviarOperacionBorrador(b)" matTooltip="Enviar al admin"><mat-icon>send</mat-icon></button>
+          <button class="action-btn" *ngIf="canRevisarSolicitudes() && b.estado === 'enviado'" (click)="aprobarOperacionBorrador(b)" matTooltip="Aprobar"><mat-icon>check_circle</mat-icon></button>
+          <button class="action-btn danger" *ngIf="canRevisarSolicitudes() && (b.estado === 'enviado' || b.estado === 'borrador')" (click)="rechazarOperacionBorrador(b)" matTooltip="Rechazar"><mat-icon>cancel</mat-icon></button>
+          <button class="action-btn btn-delete" *ngIf="b.estado === 'borrador' || b.estado === 'rechazado'" (click)="eliminarOperacionBorrador(b)" matTooltip="Eliminar"><mat-icon>delete</mat-icon></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!--main-card -->
   <div class="main-card">
     
@@ -47,19 +72,30 @@
           </div>
           <div class="form-group">
             <label>Proveedor</label>
-            <select class="form-input" [ngModel]="entradaProveedor()" (ngModelChange)="entradaProveedor.set($event)">
+            <select class="form-input" [ngModel]="entradaProveedor()" (ngModelChange)="onEntradaProveedorChange($event)">
               <option value="">Seleccionar...</option>
               <option *ngFor="let p of proveedores()" [value]="p.id">{{ p.nombre }}</option>
             </select>
           </div>
           <div class="form-group">
             <label>N° Factura</label>
-            <input class="form-input" [ngModel]="entradaFactura()" (ngModelChange)="entradaFactura.set($event)" placeholder="N° de factura">
+            <input class="form-input" [ngModel]="entradaFactura()" (ngModelChange)="onEntradaFacturaChange($event)" placeholder="N° de factura">
+          </div>
+          <div class="form-group" style="grid-column:1/-1">
+            <label>Observación</label>
+            <textarea class="form-input" style="resize:vertical;min-height:50px;padding:8px 12px" [ngModel]="entradaObservacion()" (ngModelChange)="entradaObservacion.set($event)" placeholder="Notas internas para esta entrada..."></textarea>
           </div>
           <div class="form-group">
             <label>Actualizar precios</label>
             <label style="display:flex;align-items:center;gap:8px;height:40px;">
               <input type="checkbox" [checked]="entradaActualizarPrecios()" (change)="entradaActualizarPrecios.set($any($event.target).checked)">
+              <span style="font-size:0.9rem;color:#374151;">Sí</span>
+            </label>
+          </div>
+          <div class="form-group">
+            <label>Crear lote</label>
+            <label style="display:flex;align-items:center;gap:8px;height:40px;">
+              <input type="checkbox" [checked]="entradaCrearLote()" (change)="entradaCrearLote.set($any($event.target).checked)">
               <span style="font-size:0.9rem;color:#374151;">Sí</span>
             </label>
           </div>
@@ -75,12 +111,15 @@
             <input 
               class="search-input" 
               [ngModel]="buscarCodigo()" (ngModelChange)="buscarCodigo.set($event)"
-              placeholder="Escanear código o buscar producto..."
+              placeholder="Buscar nombre, código o barras..."
               (input)="onBuscarInput(activeTab())"
               (keyup.enter)="buscarYAgregar(activeTab())"
               (blur)="cerrarSugerencias()"
               (focus)="onBuscarInput(activeTab())"
             >
+            <button type="button" class="scanner-btn" (click)="abrirScannerProducto(activeTab())" matTooltip="Escanear QR o barras">
+              <mat-icon>photo_camera</mat-icon>
+            </button>
             <button type="button" class="btn-primary btn-sm" (click)="buscarYAgregar(activeTab())">
               <mat-icon>add</mat-icon>
             </button>
@@ -123,7 +162,7 @@
                 <input type="number" class="table-input" 
                   [ngModel]="item.cantidad" 
                   (ngModelChange)="actualizarCantidad(0, item.id, $event)"
-                  min="0.001" step="0.001">
+                  min="0.001" step="any">
               </td>
               <td>
                 <input type="number" class="table-input" 
@@ -163,6 +202,18 @@
           <span>Costo: Bs {{ entradaTotalCosto() | number:'1.2-2' }}</span>
         </div>
         <div class="spacer"></div>
+        <button class="btn-secondary" (click)="limpiarListaProductos(0)" [disabled]="loading()">
+          <mat-icon>playlist_remove</mat-icon>
+          <span class="btn-label">Limpiar lista</span>
+        </button>
+        <button class="btn-secondary" (click)="guardarOperacionBorrador(false)" [disabled]="loading()">
+          <mat-icon>save</mat-icon>
+          <span class="btn-label">Guardar borrador</span>
+        </button>
+        <button class="btn-secondary" (click)="guardarOperacionBorrador(true)" [disabled]="loading()">
+          <mat-icon>send</mat-icon>
+          <span class="btn-label">Enviar al admin</span>
+        </button>
         <button class="btn-success" (click)="procesarEntrada()" [disabled]="loading()">
           <mat-icon>check_circle</mat-icon>
           <span class="btn-label">Procesar Entrada</span>
@@ -211,13 +262,16 @@
             <input 
               class="search-input" 
               [ngModel]="buscarCodigo()" (ngModelChange)="buscarCodigo.set($event)"
-              placeholder="Escanear código..."
+              placeholder="Buscar nombre, código o barras..."
               (input)="onBuscarInput(activeTab())"
               (keyup.enter)="buscarYAgregar(activeTab())"
               (blur)="cerrarSugerencias()"
               (focus)="onBuscarInput(activeTab())"
               [disabled]="!salidaAlmacen()"
             >
+            <button type="button" class="scanner-btn" (click)="abrirScannerProducto(activeTab())" [disabled]="!salidaAlmacen()" matTooltip="Escanear QR o barras">
+              <mat-icon>photo_camera</mat-icon>
+            </button>
             <button type="button" class="btn-primary btn-sm" (click)="buscarYAgregar(activeTab())" [disabled]="!salidaAlmacen()">
               <mat-icon>add</mat-icon>
             </button>
@@ -264,7 +318,7 @@
                 <input type="number" class="table-input" 
                   [ngModel]="item.cantidad" 
                   (ngModelChange)="actualizarCantidad(1, item.id, $event)"
-                  min="0.001" step="0.001" [attr.max]="item.stock_actual || null">
+                  min="0.001" step="any" [attr.max]="item.stock_actual || null">
               </td>
               <td class="mono text-sm">
                 {{ litrosItem(item) | number:'1.0-3' }} L
@@ -295,6 +349,18 @@
           <span>Litros: {{ salidaTotalLitros() | number:'1.0-3' }} L</span>
         </div>
         <div class="spacer"></div>
+        <button class="btn-secondary" (click)="limpiarListaProductos(1)" [disabled]="loading()">
+          <mat-icon>playlist_remove</mat-icon>
+          <span class="btn-label">Limpiar lista</span>
+        </button>
+        <button class="btn-secondary" (click)="guardarOperacionBorrador(false)" [disabled]="loading()">
+          <mat-icon>save</mat-icon>
+          <span class="btn-label">Guardar borrador</span>
+        </button>
+        <button class="btn-secondary" (click)="guardarOperacionBorrador(true)" [disabled]="loading()">
+          <mat-icon>send</mat-icon>
+          <span class="btn-label">Enviar al admin</span>
+        </button>
         <button class="btn-danger" (click)="procesarSalida()" [disabled]="loading()">
           <mat-icon>check_circle</mat-icon>
           <span class="btn-label">Procesar Salida</span>
@@ -342,13 +408,16 @@
             <input 
               class="search-input" 
               [ngModel]="buscarCodigo()" (ngModelChange)="buscarCodigo.set($event)"
-              placeholder="Escanear código..."
+              placeholder="Buscar nombre, código o barras..."
               (input)="onBuscarInput(activeTab())"
               (keyup.enter)="buscarYAgregar(activeTab())"
               (blur)="cerrarSugerencias()"
               (focus)="onBuscarInput(activeTab())"
               [disabled]="!tfOrigen()"
             >
+            <button type="button" class="scanner-btn" (click)="abrirScannerProducto(activeTab())" [disabled]="!tfOrigen()" matTooltip="Escanear QR o barras">
+              <mat-icon>photo_camera</mat-icon>
+            </button>
             <button type="button" class="btn-primary btn-sm" (click)="buscarYAgregar(activeTab())" [disabled]="!tfOrigen()">
               <mat-icon>add</mat-icon>
             </button>
@@ -394,7 +463,7 @@
                 <input type="number" class="table-input" 
                   [ngModel]="item.cantidad" 
                   (ngModelChange)="actualizarCantidad(2, item.id, $event)"
-                  min="0.001" step="0.001" [attr.max]="item.stock_actual || null">
+                  min="0.001" step="any" [attr.max]="item.stock_actual || null">
               </td>
               <td class="col-actions">
                 <button class="action-btn btn-delete" (click)="eliminarItem(2, item.id)">
@@ -418,6 +487,18 @@
           <span>Total: {{ tfTotalItems() }} items</span>
         </div>
         <div class="spacer"></div>
+        <button class="btn-secondary" (click)="limpiarListaProductos(2)" [disabled]="loading()">
+          <mat-icon>playlist_remove</mat-icon>
+          <span class="btn-label">Limpiar lista</span>
+        </button>
+        <button class="btn-secondary" (click)="guardarOperacionBorrador(false)" [disabled]="loading()">
+          <mat-icon>save</mat-icon>
+          <span class="btn-label">Guardar borrador</span>
+        </button>
+        <button class="btn-secondary" (click)="guardarOperacionBorrador(true)" [disabled]="loading()">
+          <mat-icon>send</mat-icon>
+          <span class="btn-label">Enviar al admin</span>
+        </button>
         <button class="btn-success" (click)="procesarTransferencia()" [disabled]="loading()">
           <mat-icon>check_circle</mat-icon>
           <span class="btn-label">Confirmar Transferencia</span>
@@ -431,7 +512,7 @@
         <div class="toolbar-left">
           <div class="search-box">
             <mat-icon>search</mat-icon>
-            <input placeholder="Buscar por número, nota o producto..."
+            <input placeholder="Buscar por número, nota, producto, código o barras..."
               [value]="historialBusqueda()"
               (input)="historialBusqueda.set($any($event.target).value)">
             <button *ngIf="historialBusqueda()" class="search-clear" (click)="historialBusqueda.set('')">
@@ -455,6 +536,7 @@
             <mat-select [(value)]="filtroHistTipoValue" (selectionChange)="onFiltroTipoChange($event.value)">
               <mat-option value="">Todos</mat-option>
               <mat-option value="entrada">Entradas</mat-option>
+              <mat-option value="devolucion">Devoluciones</mat-option>
               <mat-option value="salida">Salidas</mat-option>
               <mat-option value="transferencia">Transferencias</mat-option>
             </mat-select>
@@ -502,7 +584,7 @@
                   {{ op.numero_operacion }}
                   <span class="badge-anulado" *ngIf="op.anulado">ANULADO</span>
                 </td>
-                <td data-label="Tipo"><span class="historial-tipo" [ngClass]="'tipo-' + op.tipo">{{ op.tipo_operacion | titlecase }}</span></td>
+                <td data-label="Tipo"><span class="historial-tipo" [ngClass]="'tipo-' + op.tipo_operacion">{{ op.tipo_operacion === 'devolucion' ? 'Devolución venta' : (op.tipo_operacion | titlecase) }}</span></td>
                 <td class="cell-fecha" data-label="Fecha">{{ op.fecha | date:'dd/MM/yyyy HH:mm' }}</td>
                 <td class="mono" data-label="Items">{{ op.cantidad_total | number:'1.0-3' }}</td>
                 <td class="mono" data-label="Total">{{ op.total ? ('Bs ' + (op.total | number:'1.2-2')) : '—' }}</td>
@@ -514,7 +596,7 @@
                   <button class="action-btn" matTooltip="Imprimir" (click)="imprimirOperacion(op)">
                     <mat-icon>print</mat-icon>
                   </button>
-                  <button class="action-btn danger" matTooltip="Anular" *ngIf="!isVentaOperacion(op) && !op.anulado" (click)="abrirAnularHistorial(op)">
+                  <button class="action-btn danger" matTooltip="Anular" *ngIf="puedeAnularOperacion(op)" (click)="abrirAnularHistorial(op)">
                     <mat-icon>cancel</mat-icon>
                   </button>
                 </td>
@@ -585,13 +667,14 @@
       <div class="historial-footer">
         <div class="historial-nota" *ngIf="op.nota"><mat-icon>notes</mat-icon> {{ op.nota }}</div>
         <div class="historial-acciones">
-          <button class="btn-secondary btn-sm" *ngIf="!isVentaOperacion(op)" (click)="abrirEditarHistorial(op)">
+          <button class="btn-secondary btn-sm" *ngIf="puedeEditarOperacion(op)" (click)="abrirEditarHistorial(op)">
             <mat-icon>edit</mat-icon> Editar
           </button>
-          <button class="btn-danger btn-sm" *ngIf="!isVentaOperacion(op)" (click)="abrirAnularHistorial(op)">
+          <button class="btn-danger btn-sm" *ngIf="puedeAnularOperacion(op)" (click)="abrirAnularHistorial(op)">
             <mat-icon>cancel</mat-icon> Anular
           </button>
           <span *ngIf="isVentaOperacion(op)" class="venta-tag"><mat-icon>shopping_cart</mat-icon> Venta POS</span>
+          <span *ngIf="op.tipo_operacion === 'devolucion'" class="venta-tag"><mat-icon>assignment_return</mat-icon> Devolución de venta</span>
           <button class="btn-secondary btn-sm" (click)="imprimirOperacion(op)"><mat-icon>print</mat-icon> Imprimir</button>
           <button class="btn-secondary btn-sm" (click)="cerrarDetalleHistorial()"><mat-icon>close</mat-icon> Cerrar</button>
         </div>
@@ -687,7 +770,7 @@
               <td class="mono text-sm">{{ getProductoCodigoEditar(item.producto_id) }}</td>
               <td>{{ getProductoNombreEditar(item.producto_id) }}</td>
               <td>
-                <input type="number" class="form-input-inline" [(ngModel)]="item.cantidad" min="1" style="width:80px">
+                <input type="number" class="form-input-inline" [(ngModel)]="item.cantidad" min="1" step="any" style="width:80px">
               </td>
               <td *ngIf="operacionEditar?.tipo === 'entrada'">
                 <input type="number" class="form-input-inline" [(ngModel)]="item.precio_compra" min="0" step="0.01" style="width:100px">
@@ -707,7 +790,7 @@
         <!-- Agregar producto -->
         <div class="agregar-producto-row">
           <input type="text" class="form-input" [(ngModel)]="editarBusqueda" 
-            (input)="editarBusqueda" placeholder="Buscar producto por código o nombre...">
+            (input)="editarBusqueda" placeholder="Buscar producto por nombre, código o barras...">
         <button class="btn-secondary btn-sm" (click)="buscarProductoEditar()">
           <mat-icon>search</mat-icon>
         </button>

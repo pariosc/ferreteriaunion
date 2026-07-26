@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { MatCardModule } from '@angular/material/card';
@@ -29,7 +29,7 @@ export class Login {
   loading = false;
   error = '';
 
-  constructor(private authService: AuthService, private router: Router) {}
+  constructor(private authService: AuthService, private router: Router, private cdr: ChangeDetectorRef) {}
 
   clearError() {
     if (this.error) this.error = '';
@@ -42,12 +42,13 @@ export class Login {
 
     this.authService.login(this.username, this.password).subscribe({
       next: (res) => {
+        this.loading = false;
+        this.cdr.detach();
         if (res.debe_cambiar_password) {
           this.router.navigate(['/cambiar-password']);
         } else {
           this.router.navigate([this.authService.getDefaultRoute()]);
         }
-        this.loading = false;
       },
       error: (err) => {
         this.loading = false;

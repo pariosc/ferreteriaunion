@@ -125,6 +125,89 @@
           </div>
         </div>
       </mat-tab>
+
+      <!-- Pestaña 3: WhatsApp -->
+      <mat-tab>
+        <ng-template mat-tab-label>
+          <mat-icon>chat</mat-icon>
+          <span>WhatsApp</span>
+        </ng-template>
+        <div class="tab-content">
+          <div class="config-section">
+            <h3 class="section-title">WhatsApp Business Cloud API</h3>
+            <p class="section-desc">Configura las credenciales del cliente para enviar alertas cuando un preparado esté listo. El token no se muestra después de guardar.</p>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Modo de WhatsApp</span>
+                <span class="label-hint">Manual no tiene costo. API Cloud requiere credenciales de Meta.</span>
+              </div>
+              <div class="config-control">
+                <select class="form-select" [ngModel]="whatsappConfig().mode" (ngModelChange)="whatsappConfig.update(c => ({...c, mode: $event, enabled: $event === 'api'}))">
+                  <option value="manual">Manual con WhatsApp Web</option>
+                  <option value="api">API Cloud automática</option>
+                  <option value="disabled">Deshabilitado</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="config-row" *ngIf="whatsappConfig().mode === 'api'">
+              <div class="config-label">
+                <span class="label-text">Activar envíos automáticos API</span>
+                <span class="label-hint">Solo aplica si el modo es API Cloud.</span>
+              </div>
+              <div class="config-control">
+                <mat-slide-toggle [checked]="whatsappConfig().enabled" (change)="whatsappConfig.update(c => ({...c, enabled: $event.checked}))" color="warn"></mat-slide-toggle>
+              </div>
+            </div>
+
+            <div class="config-field" *ngIf="whatsappConfig().mode === 'api'">
+              <label>Access Token</label>
+              <input type="password" class="form-input" [ngModel]="whatsappConfig().access_token" (ngModelChange)="whatsappConfig.update(c => ({...c, access_token: $event}))" [placeholder]="whatsappConfig().has_access_token ? 'Token guardado: ' + whatsappConfig().access_token_masked : 'Pega el token de Meta aquí'">
+              <span class="field-hint">Déjalo vacío para conservar el token guardado.</span>
+            </div>
+
+            <div class="config-field" *ngIf="whatsappConfig().mode === 'api'">
+              <label>Phone Number ID</label>
+              <input class="form-input" [ngModel]="whatsappConfig().phone_number_id" (ngModelChange)="whatsappConfig.update(c => ({...c, phone_number_id: $event}))" placeholder="Ej: 123456789012345">
+            </div>
+
+            <div class="config-grid">
+              <div class="config-field">
+                <label>API Version</label>
+                <input class="form-input" [ngModel]="whatsappConfig().api_version" (ngModelChange)="whatsappConfig.update(c => ({...c, api_version: $event}))" placeholder="v20.0">
+              </div>
+              <div class="config-field">
+                <label>Idioma plantilla</label>
+                <input class="form-input" [ngModel]="whatsappConfig().template_language" (ngModelChange)="whatsappConfig.update(c => ({...c, template_language: $event}))" placeholder="es">
+              </div>
+            </div>
+
+            <div class="config-field">
+              <label>Plantilla preparado listo</label>
+              <input class="form-input" [ngModel]="whatsappConfig().template_preparado_listo" (ngModelChange)="whatsappConfig.update(c => ({...c, template_preparado_listo: $event}))" placeholder="preparado_listo">
+              <span class="field-hint">Debe coincidir exactamente con la plantilla aprobada en Meta.</span>
+            </div>
+
+            <div class="config-field">
+              <label>Código de país por defecto</label>
+              <input class="form-input" [ngModel]="whatsappConfig().default_country_code" (ngModelChange)="whatsappConfig.update(c => ({...c, default_country_code: $event}))" placeholder="591">
+            </div>
+
+            <div class="whatsapp-template-box">
+              <strong>Plantilla esperada</strong>
+              <code>Hola &#123;&#123;1&#125;&#125;, tu preparado #&#123;&#123;2&#125;&#125; está listo para recoger. Detalle: &#123;&#123;3&#125;&#125;. Cantidad: &#123;&#123;4&#125;&#125; L. &#123;&#123;5&#125;&#125;. Saavedra Colors</code>
+            </div>
+          </div>
+
+          <div class="config-actions">
+            <button class="btn-primary" (click)="guardarWhatsAppConfig()" [disabled]="loadingWhatsApp()">
+              <mat-icon>{{ loadingWhatsApp() ? 'hourglass_empty' : 'save' }}</mat-icon>
+              {{ loadingWhatsApp() ? 'Guardando...' : 'Guardar WhatsApp' }}
+            </button>
+          </div>
+        </div>
+      </mat-tab>
     </mat-tab-group>
   </div>
 </div>

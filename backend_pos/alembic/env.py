@@ -8,8 +8,11 @@ from alembic import context
 from app.core.database import Base
 from app.core.config import settings
 from app.modules.auth.models import Permiso, Rol, Usuario
-from app.modules.inventory.models import Sucursal, Almacen, Categoria, Proveedor, Producto, Stock, Compra, Transferencia, DetalleTransferencia, MovimientoStock, HistorialPrecio
-from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, MovimientoCaja, OrdenEnEspera
+from app.modules.inventory.models import Sucursal, Almacen, Categoria, Proveedor, Producto, Stock, Compra, DetalleCompra, Transferencia, DetalleTransferencia, MovimientoStock, HistorialPrecio, Lote
+from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, DetalleVentaLote, MovimientoCaja, OrdenEnEspera
+from app.modules.prepared_orders.models import OrdenPreparado, AnticipoPreparado, AplicacionAnticipoPreparado
+from app.modules.whatsapp.models import MensajeWhatsApp
+from app.modules.config.models import ConfiguracionSistema
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)

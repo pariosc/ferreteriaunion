@@ -11,6 +11,11 @@
     </div>
   </div>
 
+  <div class="readonly-alert" *ngIf="!canAnularVentas() && !canDevolucion()">
+    <mat-icon>visibility</mat-icon>
+    Historial en modo lectura. Para corregir, anular o procesar devoluciones consulta con administración.
+  </div>
+
   <div class="kpi-row">
     <div class="kpi-card">
       <div class="kpi-icon">
@@ -96,11 +101,15 @@
             <tr [class.row-anulada]="v.anulada">
               <td class="cell-nota" data-label="Nota">
                 <span *ngIf="v.anulada" class="badge-anulada-sm">ANUL</span>
+                <span *ngIf="!v.anulada && v.tiene_devolucion" class="badge-devuelta-sm">DEV</span>
                 #{{ v.numero_nota }}
               </td>
               <td class="cell-fecha" data-label="Fecha">{{ v.creado_en | date:'dd/MM/yyyy HH:mm' }}</td>
               <td data-label="Cliente">{{ v.cliente_nombre || 'Consumidor Final' }}</td>
-              <td class="cell-total" data-label="Total">Bs {{ v.total | number:'1.2-2' }}</td>
+              <td class="cell-total" data-label="Total">
+                Bs {{ v.total | number:'1.2-2' }}
+                <small *ngIf="v.total_devuelto > 0" class="devuelto-monto">Devuelto: Bs {{ v.total_devuelto | number:'1.2-2' }}</small>
+              </td>
               <td data-label="Método">
                 <span class="metodo-badge" [class]="v.metodo_pago">{{ v.metodo_pago | titlecase }}</span>
               </td>
@@ -123,8 +132,14 @@
                       <span>Nota formal (Carta A4)</span>
                     </button>
                   </mat-menu>
-                  <button class="action-btn danger" (click)="abrirAnular(v)" matTooltip="Anular" *ngIf="!v.anulada">
+                  <button class="action-btn edit" (click)="corregirVenta(v)" matTooltip="Corregir" *ngIf="!v.anulada && canCorregir()">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn danger" (click)="abrirAnular(v)" matTooltip="Anular" *ngIf="!v.anulada && canAnularVentas()">
                     <mat-icon>cancel</mat-icon>
+                  </button>
+                  <button class="action-btn warn" (click)="abrirDevolucion(v)" matTooltip="Devolución" *ngIf="!v.anulada && canDevolucion()">
+                    <mat-icon>assignment_return</mat-icon>
                   </button>
                 </div>
               </td>
@@ -208,7 +223,9 @@
         <thead>
           <tr>
             <th>Producto</th>
-            <th>Cant.</th>
+            <th>Vendido</th>
+            <th>Devuelto</th>
+            <th>Neto</th>
             <th>P.U.</th>
             <th>Subtotal</th>
           </tr>
@@ -220,8 +237,13 @@
               <div class="producto-codigo" *ngIf="item.producto_codigo">{{ item.producto_codigo }}</div>
             </td>
             <td class="text-right">{{ item.cantidad }}</td>
+            <td class="text-right text-devuelto">{{ item.cantidad_devuelta || 0 }}</td>
+            <td class="text-right font-bold">{{ cantidadNeta(item) }}</td>
             <td class="text-right">Bs {{ item.precio_unitario | number:'1.2-2' }}</td>
-            <td class="text-right">Bs {{ item.subtotal | number:'1.2-2' }}</td>
+            <td class="text-right">
+              Bs {{ item.subtotal | number:'1.2-2' }}
+              <small *ngIf="subtotalDevuelto(item) > 0" class="devuelto-monto">Devuelto: Bs {{ subtotalDevuelto(item) | number:'1.2-2' }}</small>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -232,8 +254,16 @@
           <span class="text-danger">-Bs {{ (ventaDetalle?.descuento_tipo === '%' ? (ventaDetalle?.subtotal || ventaDetalle?.total) * ventaDetalle?.descuento / 100 : ventaDetalle?.descuento) | number:'1.2-2' }}</span>
         </div>
         <div class="total-row gran-total">
-          <span>TOTAL</span>
+          <span>TOTAL ORIGINAL</span>
           <span>Bs {{ ventaDetalle?.total | number:'1.2-2' }}</span>
+        </div>
+        <div class="total-row" *ngIf="totalDevueltoDetalle() > 0">
+          <span>Devuelto</span>
+          <span class="text-devuelto">-Bs {{ totalDevueltoDetalle() | number:'1.2-2' }}</span>
+        </div>
+        <div class="total-row gran-total" *ngIf="totalDevueltoDetalle() > 0">
+          <span>NETO DESPUÉS DE DEVOLUCIÓN</span>
+          <span>Bs {{ totalNetoDetalle() | number:'1.2-2' }}</span>
         </div>
       </div>
 
@@ -256,9 +286,51 @@
           <mat-icon>cancel</mat-icon> Anular
         </button>
 
+        <ng-container *ngIf="esPaginaVendedor() && !ventaDetalle?.anulada">
+          <button class="btn-secondary btn-sm" (click)="abrirSolicitud('correccion_venta')">
+            <mat-icon>edit_note</mat-icon> Solicitar corrección
+          </button>
+          <button class="btn-secondary btn-sm" (click)="abrirSolicitud('anulacion_venta')">
+            <mat-icon>block</mat-icon> Solicitar anulación
+          </button>
+          <button class="btn-secondary btn-sm" (click)="abrirSolicitud('devolucion_venta')">
+            <mat-icon>assignment_return</mat-icon> Solicitar devolución
+          </button>
+        </ng-container>
+
         <button class="btn-secondary btn-sm" (click)="cerrarDetalle()">
           <mat-icon>close</mat-icon> Cerrar
         </button>
+      </div>
+
+      <div class="solicitud-box" *ngIf="showSolicitud()">
+        <div class="solicitud-head">
+          <div class="solicitud-icon">
+            <mat-icon>{{ solicitudTipoIcon() }}</mat-icon>
+          </div>
+          <div>
+            <strong>Solicitar {{ solicitudTipoLabel() }}</strong>
+            <span>Esta solicitud llegará al buzón de administración con la venta como referencia.</span>
+          </div>
+          <button type="button" class="solicitud-close" (click)="cerrarSolicitud()"><mat-icon>close</mat-icon></button>
+        </div>
+        <label>Motivo de la solicitud *</label>
+        <div class="solicitud-help">
+          <mat-icon>info</mat-icon>
+          <span>{{ solicitudAyuda() }}</span>
+        </div>
+        <textarea class="form-input solicitud-textarea" [(ngModel)]="solicitudMotivo" rows="4"
+          placeholder="Detalla qué debe revisarse, corregirse o devolverse y por qué..."></textarea>
+        <div class="field-hint" *ngIf="!solicitudMotivo.trim()">
+          <mat-icon>info</mat-icon>
+          Completa el motivo para enviar la solicitud.
+        </div>
+        <div class="solicitud-actions">
+          <button class="btn-secondary btn-sm" type="button" (click)="cerrarSolicitud()">Cancelar</button>
+          <button class="btn-primary btn-sm" type="button" [disabled]="loadingSolicitud()" (click)="enviarSolicitudVenta()">
+            <mat-icon>send</mat-icon> Enviar solicitud
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -300,6 +372,164 @@
       <button class="btn-secondary" (click)="cerrarAnular()">Cancelar</button>
       <button class="btn-danger" [disabled]="!motivoAnulacion.trim() || loadingAnular()" (click)="confirmarAnular()">
         <mat-icon>cancel</mat-icon> Confirmar Anulación
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Devolución -->
+<div class="modal-overlay" *ngIf="showDevolucion()" (click)="cerrarDevolucion()">
+  <div class="detalle-modal devolucion-modal" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">
+        <mat-icon>assignment_return</mat-icon>
+        Devolución — Venta #{{ ventaDevolucion?.numero_nota }}
+      </div>
+      <button class="modal-close" (click)="cerrarDevolucion()"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="detalle-meta">
+        <div class="meta-item">
+          <mat-icon>calendar_today</mat-icon>
+          <span>{{ ventaDevolucion?.creado_en | date:'dd/MM/yyyy HH:mm' }}</span>
+        </div>
+        <div class="meta-item">
+          <mat-icon>person</mat-icon>
+          <span>{{ ventaDevolucion?.cliente_nombre || 'Consumidor Final' }}</span>
+        </div>
+      </div>
+
+      <div class="alert-info" style="margin-bottom: 16px;">
+        <mat-icon>info</mat-icon>
+        <div>Seleccione los productos y cantidades a devolver. No puede devolver más de lo vendido (ya descontando devoluciones anteriores).</div>
+      </div>
+
+      <table class="detalle-table mobile-detail-table">
+        <thead>
+          <tr>
+            <th>Producto</th>
+            <th>Vendido</th>
+            <th>Devuelto</th>
+            <th>Disponible</th>
+            <th>A Devolver</th>
+            <th>Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let item of devolucionItems">
+            <td>{{ item.producto_nombre }}</td>
+            <td class="text-right">{{ item.cantidad_original }}</td>
+            <td class="text-right">{{ item.cantidad_devuelta }}</td>
+            <td class="text-right">{{ item.cantidad_original - item.cantidad_devuelta }}</td>
+            <td>
+              <input type="number" class="devolucion-cant-input" [(ngModel)]="item.cantidad_a_devolver"
+                [min]="0" [max]="item.cantidad_original - item.cantidad_devuelta" step="0.001"
+                (input)="onDevolucionItemChange()" style="width:80px; text-align:center;">
+            </td>
+            <td class="text-right">Bs {{ item.subtotal | number:'1.2-2' }}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="detalle-totales" *ngIf="devolucionTotal > 0">
+        <div class="total-row gran-total">
+          <span>TOTAL A DEVOLVER</span>
+          <span>Bs {{ devolucionTotal | number:'1.2-2' }}</span>
+        </div>
+      </div>
+
+      <div class="form-group" style="margin-top: 16px;">
+        <label>Tipo de reembolso</label>
+        <select class="form-input" [(ngModel)]="devolucionTipoReembolso">
+          <option value="efectivo">Efectivo (genera egreso de caja)</option>
+          <option value="intercambio">Intercambio (sin movimiento de dinero)</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label>Motivo de devolución *</label>
+        <textarea class="form-input" [(ngModel)]="devolucionMotivo" rows="3"
+          placeholder="Ej: Producto defectuoso, color incorrecto, error en pedido..."></textarea>
+        <div class="field-hint" *ngIf="!devolucionMotivo.trim()">
+          <mat-icon>info</mat-icon>
+          Indica el motivo de la devolución para continuar.
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-secondary" (click)="cerrarDevolucion()">Cancelar</button>
+      <button class="btn-primary" [disabled]="loadingDevolucion()" (click)="confirmarDevolucion()">
+        <mat-icon>check_circle</mat-icon> Procesar Devolución
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Sección Devoluciones -->
+<div class="main-card" style="margin-top: 16px;" *ngIf="showDevoluciones()">
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <span class="result-count">{{ devolucionesRaw().length }} devoluciones</span>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table mobile-cards">
+      <thead>
+        <tr>
+          <th>Nota</th>
+          <th>Venta Orig.</th>
+          <th>Fecha</th>
+          <th>Total</th>
+          <th>Tipo</th>
+          <th>Usuario</th>
+          <th>Estado</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (d of devolucionesRaw(); track d.id) {
+          <tr [class.row-anulada]="d.anulada">
+            <td class="cell-nota" data-label="Nota">
+              <span *ngIf="d.anulada" class="badge-anulada-sm">ANUL</span>
+              #{{ d.numero_nota }}
+            </td>
+            <td data-label="Venta Orig.">#{{ d.venta_numero_nota }}</td>
+            <td data-label="Fecha">{{ d.creado_en | date:'dd/MM/yyyy HH:mm' }}</td>
+            <td class="cell-total" data-label="Total">Bs {{ d.total | number:'1.2-2' }}</td>
+            <td data-label="Tipo">
+              <span class="metodo-badge" [ngClass]="d.tipo_reembolso === 'efectivo' ? 'badge-efectivo' : 'badge-qr'">
+                {{ d.tipo_reembolso === 'efectivo' ? 'Efectivo' : 'Intercambio' }}
+              </span>
+            </td>
+            <td data-label="Usuario">{{ d.usuario_nombre || '-' }}</td>
+            <td data-label="Estado">
+              <span *ngIf="d.anulada" style="color:#ef4444;">Anulada</span>
+              <span *ngIf="!d.anulada" style="color:#16a34a;">Activa</span>
+            </td>
+          </tr>
+        } @empty {
+          <tr>
+            <td colspan="7">
+              <div class="empty-state">
+                <mat-icon>assignment_return</mat-icon>
+                <p class="empty-title">Sin devoluciones registradas</p>
+              </div>
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+  <div class="loading-overlay" *ngIf="loadingDevoluciones()">
+    <mat-spinner diameter="40"></mat-spinner>
+  </div>
+</div>
+
+<div class="main-card" style="margin-top: 16px;" *ngIf="!showDevoluciones()">
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <button class="toggle-btn" (click)="toggleTabDevoluciones()">
+        <mat-icon>assignment_return</mat-icon>
+        Ver Historial de Devoluciones
       </button>
     </div>
   </div>

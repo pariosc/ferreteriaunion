@@ -84,7 +84,10 @@
         "serve": {
           "builder": "@angular/build:dev-server",
           "options": {
-            "proxyConfig": "proxy.conf.json"
+            "proxyConfig": "proxy.conf.json",
+            "ssl": true,
+            "sslCert": "localhost.crt",
+            "sslKey": "localhost.key"
           },
           "configurations": {
             "production": {

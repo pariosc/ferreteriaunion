@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.core.security import verify_password, create_access_token, generate_temporary_password
 from app.core.deps import get_current_user
 from app.core.seed import seed_permisos
+from app.core.websocket_manager import manager
 from app.modules.auth import models, schemas
 from app.modules.inventory.models import Sucursal
 
@@ -452,3 +453,8 @@ def cambiar_password(usuario_id: UUID, body: schemas.CambiarPasswordRequest, db:
     db.commit()
     
     return {"mensaje": "Contraseña cambiada correctamente"}
+
+
+@router.get("/usuarios-activos")
+def usuarios_activos(current_user: models.Usuario = Depends(get_current_user)):
+    return {"usuarios": manager.get_active_users()}

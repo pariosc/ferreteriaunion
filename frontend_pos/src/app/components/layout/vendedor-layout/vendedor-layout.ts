@@ -4,23 +4,27 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import { MatMenuModule } from '@angular/material/menu';
 import { MatDividerModule } from '@angular/material/divider';
-import { MatBadgeModule } from '@angular/material/badge';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { RouterOutlet, RouterLink, RouterLinkActive, Router, NavigationEnd } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { AuthService } from '../../../services/auth.service';
 import { User } from '../../../services/auth.service';
 import { WebSocketService } from '../../../services/websocket.service';
+import { NotificationService } from '../../../services/notification.service';
+import { NotificacionesPanelComponent } from '../../shared/notificaciones-panel/notificaciones-panel';
 import { CajaService, SesionCaja } from '../../../services/caja.service';
 import { ConfiguracionModalComponent } from '../../shared/configuracion-modal/configuracion-modal';
+import { SyncStatusService } from '../../../services/sync-status.service';
+import { Solicitud, SolicitudesService } from '../../../services/solicitudes.service';
 
 @Component({
   selector: 'app-vendedor-layout',
   standalone: true,
   imports: [
     CommonModule, MatIconModule, MatButtonModule, MatMenuModule,
-    MatDividerModule, MatBadgeModule, MatTooltipModule,
-    RouterOutlet, RouterLink, RouterLinkActive, ConfiguracionModalComponent
+    MatDividerModule, MatTooltipModule,
+    RouterOutlet, RouterLink, RouterLinkActive, ConfiguracionModalComponent,
+    NotificacionesPanelComponent
   ],
   templateUrl: './vendedor-layout.html',
   styleUrl: './vendedor-layout.scss'
@@ -34,72 +38,148 @@ export class VendedorLayout implements OnInit, OnDestroy {
   navItems = [
     { label: 'Dashboard', icon: 'dashboard', link: '/vendedor/dashboard', perms: ['dashboard'] },
     { label: 'Punto de Venta', icon: 'point_of_sale', link: '/vendedor/ventas', perms: ['ventas'] },
-    { label: 'Caja', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
+    { label: 'Caja / Arqueo', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
     { label: 'Historial Ventas', icon: 'receipt_long', link: '/vendedor/historial-ventas', perms: ['ventas_historial'] },
-    { label: 'Operaciones', icon: 'swap_horiz', link: '/vendedor/operaciones', perms: ['operaciones'] },
-    { label: 'Inventario', icon: 'inventory', link: '/vendedor/inventario', perms: ['inventario'] },
-    { label: 'Reportes', icon: 'bar_chart', link: '/vendedor/reportes', perms: ['reportes'] },
+    { label: 'Buzón', icon: 'inbox', link: '/vendedor/solicitudes', perms: ['solicitudes'] },
+    { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
+    { label: 'Órdenes Inventario', icon: 'assignment', link: '/vendedor/ordenes-inventario', perms: ['operaciones'] },
+    { label: 'Preparados', icon: 'palette', link: '/vendedor/preparados', perms: ['preparados'] },
+    { label: 'Control Bases', icon: 'science', link: '/vendedor/calculadora', perms: ['calculadora', 'operaciones', 'inventario'] },
   ];
 
   mobileNavItems = [
     { label: 'Inicio', icon: 'dashboard', link: '/vendedor/dashboard', perms: ['dashboard'] },
     { label: 'Ventas', icon: 'point_of_sale', link: '/vendedor/ventas', perms: ['ventas'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
-    { label: 'Más', icon: 'menu', link: '/vendedor/operaciones', perms: ['operaciones'] },
+    { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
+    { label: 'Más', icon: 'menu', link: '/vendedor/ordenes-inventario', perms: ['operaciones', 'preparados', 'calculadora'] },
   ];
 
   private ws = inject(WebSocketService);
+  syncStatus = inject(SyncStatusService);
+  notiService = inject(NotificationService);
   online$ = this.ws.connectionStatus$;
   user: User | null = null;
   sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
   reloj = '';
   cajaActiva: SesionCaja | null = null;
+  cajaEstado: string | null = null;
   private intervaloReloj: ReturnType<typeof setInterval> | null = null;
   private routerSub: Subscription | null = null;
+  solicitudesNav: Solicitud[] = [];
+  solicitudesAbiertas = 0;
+  private solicitudesInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     public authService: AuthService,
     private router: Router,
     private cajaService: CajaService,
+    private solicitudesService: SolicitudesService,
     private cdr: ChangeDetectorRef
   ) {
     this.user = this.loadUser();
-    this.authService.user$.subscribe(user => this.user = user);
+    this.authService.user$.subscribe(user => {
+      this.user = user;
+      this.sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
+    });
     this.ws.connect();
     this.syncViewport();
   }
 
   ngOnInit() {
-    this.actualizarReloj();
+    setTimeout(() => this.actualizarReloj());
     this.intervaloReloj = setInterval(() => this.actualizarReloj(), 30000);
-    this.cargarCajaActiva();
+    setTimeout(() => this.cargarCajaActiva());
+    this.cargarSolicitudesNav();
+    this.solicitudesInterval = setInterval(() => this.cargarSolicitudesNav(), 15000);
     this.routerSub = this.router.events.subscribe(event => {
-      if (event instanceof NavigationEnd) this.cargarCajaActiva();
+      if (event instanceof NavigationEnd) {
+        setTimeout(() => this.cargarCajaActiva());
+        this.cargarSolicitudesNav();
+      }
     });
   }
 
   ngOnDestroy() {
     if (this.intervaloReloj) clearInterval(this.intervaloReloj);
+    if (this.solicitudesInterval) clearInterval(this.solicitudesInterval);
     this.routerSub?.unsubscribe();
   }
 
+  private cargarSolicitudesNav() {
+    if (!this.authService.canAccess(['solicitudes'])) return;
+    this.solicitudesService.listar({ estado: 'todos', limit: 8 }).subscribe({
+      next: res => {
+        setTimeout(() => {
+          const rows = res.solicitudes || [];
+          this.solicitudesNav = rows;
+          this.solicitudesAbiertas = rows.filter(s => ['pendiente', 'en_revision', 'aprobada'].includes(s.estado)).length;
+          this.cdr.detectChanges();
+        });
+      },
+      error: () => {}
+    });
+  }
+
+  abrirSolicitudNav(s: Solicitud) {
+    this.router.navigate(['/vendedor/solicitudes'], { queryParams: { solicitud_id: s.id } });
+  }
+
+  irBuzon() {
+    this.router.navigate(['/vendedor/solicitudes']);
+  }
+
+  estadoSolicitudLabel(estado: string): string {
+    return ({ pendiente: 'Pendiente', en_revision: 'En revisión', aprobada: 'Aprobada', rechazada: 'Rechazada', ejecutada: 'Ejecutada', cancelada: 'Cancelada' } as any)[estado] || estado;
+  }
+
   private actualizarReloj() {
-    this.reloj = new Date().toLocaleTimeString('es-BO', {
+    setTimeout(() => {
+      this.reloj = new Date().toLocaleTimeString('es-BO', {
       timeZone: 'America/La_Paz',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false
+      });
+      this.cdr.detectChanges();
     });
-    this.cdr.detectChanges();
   }
 
   private cargarCajaActiva() {
+    this.sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
     const sucursalId = localStorage.getItem('sucursal_id');
     if (!sucursalId) return;
     this.cajaService.getSesionActiva(sucursalId).subscribe({
-      next: (sesion) => this.cajaActiva = sesion,
-      error: () => this.cajaActiva = null
+      next: (sesion) => {
+        setTimeout(() => {
+          this.cajaActiva = sesion;
+          this.cajaEstado = sesion?.estado || null;
+          this.cdr.detectChanges();
+        });
+      },
+      error: () => setTimeout(() => {
+        this.cajaActiva = null;
+        this.cajaEstado = null;
+        this.cdr.detectChanges();
+      })
     });
+  }
+
+  refreshConnections() {
+    if (!this.ws.isConnected) this.ws.reconnect();
+    this.syncStatus.requestRefresh();
+    this.cargarCajaActiva();
+  }
+
+  getConnectionTooltip(online: boolean): string {
+    const lastSync = this.syncStatus.lastSyncAt();
+    const lastConnected = this.ws.lastConnectedAt();
+    return [
+      online ? 'Conexión en tiempo real activa' : 'Sin conexión en tiempo real',
+      `Sucursal: ${this.sucursalNombre}`,
+      lastConnected ? `Conectado: ${lastConnected.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}` : 'Conectado: pendiente',
+      lastSync ? `Última sincronización: ${lastSync.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}` : 'Última sincronización: pendiente',
+    ].join('\n');
   }
 
   @HostListener('window:resize')
@@ -109,7 +189,9 @@ export class VendedorLayout implements OnInit, OnDestroy {
 
   @HostListener('window:focus')
   onFocus() {
+    this.authService.refreshContext();
     this.cargarCajaActiva();
+    this.cargarSolicitudesNav();
   }
 
   private syncViewport() {

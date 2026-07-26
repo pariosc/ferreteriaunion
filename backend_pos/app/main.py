@@ -1,8 +1,22 @@
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from starlette.staticfiles import StaticFiles
 import os
 from app.core.websocket_manager import manager
+
+
+class StaticFilesCached(StaticFiles):
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["method"] == "GET":
+            async def send_with_headers(message):
+                if message["type"] == "http.response.start":
+                    headers = list(message.get("headers", []))
+                    headers.append((b"cache-control", b"public, max-age=86400"))
+                    message["headers"] = headers
+                await send(message)
+            await super().__call__(scope, receive, send_with_headers)
+        else:
+            await super().__call__(scope, receive, send)
 
 # Importamos los routers de cada modulo
 from app.modules.auth.router import router as auth_router
@@ -11,6 +25,10 @@ from app.modules.sales.router import router as sales_router
 from app.modules.reports.router import router as reports_router
 from app.modules.reports.dashboard_router import router as dashboard_router
 from app.modules.config.router import router as config_router
+from app.modules.notifications.router import router as notifications_router
+from app.modules.calculator.router import router as calculator_router
+from app.modules.prepared_orders.router import router as prepared_orders_router
+from app.modules.requests.router import router as requests_router
 from app.core.audit import setup_audit, reset_current_user
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
@@ -50,7 +68,7 @@ app_dir = os.path.dirname(os.path.abspath(__file__))
 static_dir = os.path.join(app_dir, "static", "productos")
 print(f"[Static] Sirviendo imágenes desde: {static_dir}")
 os.makedirs(static_dir, exist_ok=True)
-app.mount("/static/productos", StaticFiles(directory=static_dir), name="productos")
+app.mount("/static/productos", StaticFilesCached(directory=static_dir), name="productos")
 
 # ── WEBSOCKET PARA TIEMPO REAL ────────────────────
 @app.websocket("/ws")
@@ -62,15 +80,19 @@ async def websocket_endpoint(websocket: WebSocket):
 
     db = SessionLocal()
     try:
-        get_current_user_from_token(token, db)
+        user = get_current_user_from_token(token, db)
     except Exception:
-        db.close()
         await websocket.close(code=1008)
         return
     finally:
         db.close()
 
-    await manager.connect(websocket)
+    user_info = {
+        'user_id': str(user.id),
+        'username': user.nombre_usuario,
+        'nombre': user.nombre_completo or user.nombre_usuario,
+    }
+    await manager.connect(websocket, **user_info)
     try:
         while True:
             await websocket.receive_text()
@@ -86,6 +108,10 @@ app.include_router(sales_router)
 app.include_router(reports_router)
 app.include_router(dashboard_router)
 app.include_router(config_router)
+app.include_router(notifications_router)
+app.include_router(calculator_router)
+app.include_router(prepared_orders_router)
+app.include_router(requests_router)
 
 # ── ENDPOINTS BASE ─────────────────────────────────
 @app.get("/", tags=["Health Check"])

@@ -24,11 +24,12 @@ El sistema trabaja con múltiples sucursales y almacenes. La seguridad real debe
 - `backend_pos/app/core/scope.py`: reglas centrales de sucursal, almacén, venta, caja y transferencia.
 - `backend_pos/app/core/timezone.py`: reglas centrales de fechas Bolivia/UTC.
 - `backend_pos/app/modules/sales/`: ventas, caja, sesiones, movimientos de caja.
-- `backend_pos/app/modules/inventory/`: productos, stock, compras, operaciones, transferencias.
+- `backend_pos/app/modules/inventory/`: productos, stock, compras, operaciones, transferencias, modelo `ConsumoBase` para tracking de consumo de máquina.
+- `backend_pos/app/modules/calculator/`: calculadora de control de bases (consumo a máquina, cuadre/reconciliación). Schemas y router.
 - `backend_pos/app/modules/reports/`: reportes y dashboard.
-- `backend_pos/alembic/versions/`: migraciones.
-- `frontend_pos/src/app/services/`: servicios Angular y cache.
-- `frontend_pos/src/app/pages/`: pantallas principales.
+- `backend_pos/alembic/versions/`: migraciones. Última: `a8b2c3d4e5f6_add_consumos_bases.py`.
+- `frontend_pos/src/app/services/`: servicios Angular, cache, y `filter-persistence.service.ts` (persistencia de filtros).
+- `frontend_pos/src/app/pages/`: pantallas principales. Incluye `calculadora/` (control de bases).
 - `frontend_pos/src/styles.scss`: estilos globales y tipografía.
 
 ## Reglas Críticas De Fechas
@@ -188,6 +189,7 @@ Usar helpers de `app.core.scope`:
 
 ## Cambios Ya Realizados Importantes
 
+### Infraestructura y seguridad
 - Se implementó scoping por sucursal en backend para ventas, caja, inventario, transferencias, reportes y dashboard.
 - Se agregó `app/core/scope.py`.
 - Se agregó `app/core/timezone.py`.
@@ -199,18 +201,86 @@ Usar helpers de `app.core.scope`:
 - Se removió el buscador del navbar.
 - Se ajustó Docker Compose para que backend use `db:5432` dentro del contenedor.
 - Se agregó volumen Docker persistente `product_images_pos` para imágenes de productos en compose base y compose de entrega cliente.
+
+### Entregas y despliegue
 - Se actualizó paquete `entrega-cliente` para Windows 10 Pro + WSL2 con scripts portables, variables `.bat` editables y ZIP regenerado con imágenes Docker exportadas.
+
+### Timezone y fechas
 - Se corrigió una referencia runtime a `TZ` en `sales/router.py`; no volver a importar/usar zona horaria local fuera de `app.core.timezone`, salvo dashboard usando `TZ` importado explícitamente desde ese módulo.
+
+### Ventas y caja
 - Se corrigió anulación de venta para reponer stock solo cuando el producto controla stock.
 - Se corrigió anulación de transferencia para persistir `anulado_en`, `anulado_por`, `anulado_motivo` y calcular correctamente `stock_antes/stock_despues` del movimiento reverso.
+- Se corrigió bug de `usa_conversion` en ventas (`sales/crud.py` línea 231 y `sales/router.py` línea 356): `MovimientoStock.cantidad` ahora usa `cantidad_stock` convertido (`detalle.cantidad / factor_conversion`) en vez del valor crudo. Esto asegura que los reportes de litros de bases sean correctos.
+- Se agregó botón "Corregir" en historial de ventas: anula la venta, guarda los datos en `sessionStorage`, redirige al POS con el carrito precargado. Permite editar y recobrar. No modifica la venta original (auditable).
+
+### Inventario y sucursales
 - Se reforzó administración de sucursales/almacenes: sucursales solo admin; almacenes no-admin solo dentro de su sucursal.
 - Se corrigieron nombres de archivo frontend para usar fecha local en inventario, caja, operaciones, backup y reporting.
+- Se agregó relación `producto` y `almacen` al modelo `Stock` (`inventory/models.py`) para acceso ORM sin N+1.
+- Se corrigieron los botones rápidos de `equivalencia_litros` en el modal de productos: `0.225 L` → `0.240 L`. Las medidas físicas reales son: galón (3.6 L), cuarto (0.9 L), botella (0.240 L).
+
+### Roles, permisos y navegación
 - Se cambió navegación frontend para roles personalizados: layouts solo exigen sesión, `dashboard` exige permiso explícito y el destino inicial se calcula por primer permiso disponible.
 - `/sales/clientes` acepta permisos `ventas` o `clientes` para alinear el módulo de clientes del frontend con backend.
 - Clientes no debe existir como página independiente; se gestiona dentro de la página `Personas`. Un rol con permiso `clientes` puede entrar a `/admin/personas` y ver la pestaña Clientes.
 - `/sales/clientes` tiene endpoints completos de listar, obtener, crear, editar, activar/desactivar y baja lógica. Lectura acepta `ventas`, `clientes` o `personas`; gestión acepta `ventas` para crear desde POS o módulo `clientes/personas` + acción.
 - `RolDialog` muestra páginas, acciones y otros permisos no categorizados para evitar ocultar permisos nuevos agregados en backend.
 - Se agregó `/auth/me/context` para devolver rol, permisos, sucursal y flags del usuario actual sin requerir permiso `personas`; `AuthService` lo usa para poblar `localStorage` correctamente.
+- Se agregó permiso `calculadora` al catálogo de permisos visibles en `RolDialog`.
+
+### Módulo de Control de Bases (calculadora)
+
+**Objetivo:** Permitir al preparador registrar el paso de bases a la máquina tintométrica y reconciliar litros vendidos (preparados) vs litros consumidos (bases).
+
+**Backend:**
+- Nuevo modelo `ConsumoBase` en `inventory/models.py` con tabla `consumos_bases`. Columnas: `producto_id`, `almacen_id`, `usuario_id`, `movimiento_id` (FK a movimientos_stock), `cantidad` (unidades de producto), `unidad_ingreso` (galon/0.9l/240ml), `cantidad_ingresada`, `equivalencia_litros` (litros reales consumidos — naming: NO es lo mismo que `Producto.equivalencia_litros`), `nota`, `anulado`.
+- Migración: `a8b2c3d4e5f6_add_consumos_bases.py`.
+- Nuevo módulo `app/modules/calculator/` con:
+  - `schemas.py`: Schemas para consumos y cuadre.
+  - `router.py`: Endpoints:
+    - `POST /calculator/consumo-maquina` — Registra paso de bases a máquina. Crea `MovimientoStock` salida + `ConsumoBase`. Convierte unidades de entrada (galón/0.9l/240ml) a litros y luego a unidades de producto usando `equivalencia_litros`.
+    - `GET /calculator/consumo-maquina` — Lista consumos con filtros por fecha/almacén, incluye soft-delete via `anulado`.
+    - `POST /calculator/consumo-maquina/{id}/anular` — Anula consumo, revierte stock, marca `anulado=true`.
+    - `GET /calculator/cuadre` — Reconciliación: preparados vendidos (litros desde `DetalleVenta.cantidad` directo, sin multiplicar por `equivalencia_litros` porque el POS ya envía litros), bases a máquina (litros desde `ConsumoBase.equivalencia_litros`), stock bodega actual (unidades × equivalencia_litros), serie diaria, detalle por producto.
+- Registrado en `app/main.py` como `calculator_router`.
+
+**Frontend:**
+- Nueva página `/admin/calculadora` y `/vendedor/calculadora` (componente standalone `CalculadoraComponent`).
+- Servicio `calculadora.service.ts`.
+- Dos pestañas rediseñadas con tarjetas grandes:
+  - **"Registrar consumo"**: formulario multi-fila con selector de base, cantidad, unidad (galón/0.9l/240ml). Conversión automática a litros. Historial del día con opción de anular.
+  - **"Reconciliación"**: KPIs de resumen (preparados, bases a máquina, diferencia, cobertura, stock bodega), gráfico de evolución diaria, tabla de bases con conteo físico editable y exportación Excel.
+- Agregado al menú de navegación en admin-layout y vendedor-layout con ícono `science`.
+- Proxy `/calculator` agregado en `proxy.conf.json`.
+
+**Corrección de reportes de preparados:**
+- `calculator/router.py` y `reports/router.py`: para preparados (`controlar_stock=False`), `DetalleVenta.cantidad` ya viene en litros desde el POS (ej: 0.9 para 1/4 galón). Se eliminó la multiplicación por `Producto.equivalencia_litros` que duplicaba la conversión. Ahora se suma `DetalleVenta.cantidad` directamente.
+
+### Persistencia de estado entre navegaciones
+
+**Objetivo:** Que los filtros, selecciones y el carrito del POS sobrevivan al navegar entre páginas dentro de la misma sesión del navegador.
+
+**Servicio:** `filter-persistence.service.ts` — Servicio genérico que guarda/restaura objetos en `sessionStorage` con prefijo `pos_filtros_`. Soporta serialización JSON de señales, strings, números y fechas.
+
+**Páginas con persistencia de filtros:**
+
+| Página | Clave | Qué persiste | Mecanismo |
+|---|---|---|---|
+| `venta-rapida` (POS) | `pos_carrito` | Carrito completo, cliente, descuento, método de pago, almacén | `guardarEstadoCarrito()` en cada mutación del carrito. Se limpia al cobrar o "Nueva venta". |
+| `calculadora` | `calculadora` | Tab activo, almacén, fechas cuadre | `effect()` en constructor |
+| `historial-ventas` | `historial_ventas` | Sucursal, sort, fechas, búsqueda, paginación | `effect()` en constructor |
+| `reportes` | `reportes` | Fechas, sucursal, almacén, categorías, topN | `effect()` en constructor |
+| `operaciones` | `operaciones` | Tab activo, almacén, filtros historial | `effect()` en constructor |
+| `inventario` | `inventario` | Tab activo, filtros de cada pestaña, orden, lotes | `effect()` en constructor |
+
+**POS — Carrito:**
+- **Guardado**: en `agregarAlCarrito()`, `cambiarCantidad()`, `setCantidad()`, `eliminarItem()`, `seleccionarMetodoPago()`, `recuperarOrden()`, `corregirPrecarga()`.
+- **Restauración**: en `loadData()` después de cargar productos, con `setTimeout(50ms)` para forzar detección de cambios de Angular.
+- **Limpieza**: solo en `nuevaVenta()` (explícito) y al completar venta exitosa.
+- **Integración con Corregir**: `corregirPrecarga()` se ejecuta después de `restaurarEstadoCarrito()` para que la corrección tenga prioridad. Al final guarda el estado.
+
+**Importante:** `effect()` debe usarse SOLO en el constructor o en field initializers, NUNCA en `ngOnInit` u otros lifecycle hooks — causa `NG0203`.
 
 ## Riesgos A Vigilar
 
@@ -222,6 +292,10 @@ Usar helpers de `app.core.scope`:
 - Anulaciones o reversos deben persistir columnas reales del modelo. En `MovimientoStock` las columnas son `anulado`, `anulado_en`, `anulado_por`, `anulado_motivo`; no usar nombres inventados como `nota_anulacion`.
 - No tocar cambios ajenos del worktree sin permiso explícito.
 - No borrar `__pycache__`, archivos generados o cambios previos si no fueron parte de la tarea solicitada.
+- **`effect()` solo en constructor**: Angular lanza `NG0203` si se usa `effect()` en `ngOnInit` u otros lifecycle hooks. Debe ir en el constructor o en field initializers.
+- **Preparados ya usan litros en el POS**: `DetalleVenta.cantidad` para preparados (`controlar_stock=False`) viene en litros desde el frontend (ej: 0.9 = 1/4 galón). No multiplicar por `equivalencia_litros` en reportes — sería doble conversión.
+- **Medidas físicas reales de latas**: galón (3.6 L), cuarto (0.9 L), botella (0.240 L). No usar 1 L ni 0.225 L para cálculos de consumo de bases.
+- **`ConsumoBase.equivalencia_litros` ≠ `Producto.equivalencia_litros`**: mismo nombre de columna, distinto significado. En `ConsumoBase` almacena litros reales consumidos en la operación. En `Producto` almacena el factor de conversión unidades→litros.
 
 ## Principio De Trabajo Para La IA
 

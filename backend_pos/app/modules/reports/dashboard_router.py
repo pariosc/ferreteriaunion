@@ -528,10 +528,14 @@ def get_dashboard(
     if selected_sucursal_id:
         caja_abierta = db.query(SesionCaja).filter(
             SesionCaja.sucursal_id == selected_sucursal_id,
+            SesionCaja.usuario_id == current_user.id,
             SesionCaja.estado == 'abierta'
         ).first()
     else:
-        caja_abierta = db.query(SesionCaja).filter(SesionCaja.estado == 'abierta').first()
+        caja_abierta = db.query(SesionCaja).filter(
+            SesionCaja.usuario_id == current_user.id,
+            SesionCaja.estado == 'abierta'
+        ).first()
 
     efectivo_esperado = 0.0
     ingresos_efectivo = 0.0

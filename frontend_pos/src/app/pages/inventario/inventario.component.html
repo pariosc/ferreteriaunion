@@ -101,10 +101,13 @@
       <button class="tab-btn" *ngIf="canVerCategorias()" [class.active]="tabActivo()==='categorias'" (click)="setTab('categorias')">
         <mat-icon>category</mat-icon> Categorías
       </button>
+      <button class="tab-btn" *ngIf="canVerStock()" [class.active]="tabActivo()==='lotes'" (click)="setTab('lotes')">
+        <mat-icon>batch_prediction</mat-icon> Lotes
+      </button>
     </div>
 
     <!-- TOOLBAR (tabs productos / stock) -->
-    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias'">
+    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias' && tabActivo() !== 'lotes'">
       <div class="toolbar-left-inner">
         <div class="search-box" [class.focused]="searchFocused">
           <mat-icon>search</mat-icon>
@@ -415,7 +418,7 @@
       <div class="toolbar toolbar-movimientos">
         <div class="search-box" [class.focused]="searchFocusedMov">
           <mat-icon>search</mat-icon>
-          <input placeholder="Buscar por nombre o código..."
+          <input placeholder="Buscar por nombre, código o barras..."
             [value]="busquedaMov()"
             (input)="setBusquedaMov($any($event.target).value)"
             (focus)="searchFocusedMov=true" (blur)="searchFocusedMov=false">
@@ -575,6 +578,24 @@
           <input class="form-input" [(ngModel)]="productoForm.codigo" placeholder="Ej: FER-300">
         </div>
         <div class="form-group">
+          <label>Código de barras</label>
+          <div class="input-btn-row">
+            <input class="form-input mono" [(ngModel)]="productoForm.codigo_barras"
+              placeholder="Escáner o manual" maxlength="50" />
+            <button type="button" class="btn-outline-xs" (click)="escanearCodigoBarrasProducto()" matTooltip="Escanear QR o código de barras">
+              <mat-icon>photo_camera</mat-icon>
+            </button>
+            <button type="button" class="btn-outline-xs" *ngIf="!productoForm.codigo_barras && productoForm.codigo"
+              (click)="generarCodigoBarras()" matTooltip="Generar desde código">
+              <mat-icon>qr_code</mat-icon>
+            </button>
+            <button type="button" class="btn-outline-xs" *ngIf="productoForm.codigo_barras"
+              (click)="imprimirEtiqueta()" matTooltip="Imprimir etiqueta">
+              <mat-icon>print</mat-icon>
+            </button>
+          </div>
+        </div>
+        <div class="form-group">
           <label>Unidad</label>
           <select class="form-input" [(ngModel)]="productoForm.unidad">
             <option value="u">Unidades/envases (u)</option>
@@ -636,9 +657,9 @@
         </div>
         <div class="form-group">
           <label>Litros por unidad/envase *</label>
-          <input class="form-input mono" type="number" [(ngModel)]="productoForm.equivalencia_litros" min="0.001" step="0.001" placeholder="Ej: 3.6, 0.9, 0.225">
+          <input class="form-input mono" type="number" [(ngModel)]="productoForm.equivalencia_litros" min="0.001" step="0.001" placeholder="Ej: 3.6, 0.9, 0.240">
           <div class="quick-range-group" style="margin-top:8px;">
-            <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.225)">0.225 L</button>
+            <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.240)">0.240 L</button>
             <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.9)">0.9 L</button>
             <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(1)">1 L</button>
             <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(3.6)">3.6 L</button>
@@ -924,6 +945,238 @@
   </div>
 </div>
 
+
+<!-- LOTES TAB CONTENT -->
+<div *ngIf="tabActivo()==='lotes' && canVerStock()">
+  <div class="lotes-header">
+    <div class="lotes-filtros">
+      <div class="lotes-filtro">
+        <label>Buscar lote</label>
+        <input class="form-input" placeholder="N° lote..." [(ngModel)]="loteFiltroSearch"
+          (keyup.enter)="aplicarFiltrosLotes()">
+      </div>
+      <div class="lotes-filtro">
+        <label>Producto</label>
+        <select class="form-input" [(ngModel)]="loteFiltroProducto" (change)="aplicarFiltrosLotes()">
+          <option value="">Todos</option>
+          <option *ngFor="let p of productos()" [value]="p.id">{{ p.nombre }} ({{ p.codigo }})</option>
+        </select>
+      </div>
+      <div class="lotes-filtro">
+        <label>Almacén</label>
+        <select class="form-input" [(ngModel)]="loteFiltroAlmacen" (change)="aplicarFiltrosLotes()">
+          <option value="">Todos</option>
+          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+        </select>
+      </div>
+      <div class="lotes-filtro lotes-filtro-fecha">
+        <label>Desde</label>
+        <input type="date" class="form-input" [(ngModel)]="loteFiltroFechaDesde" (change)="aplicarFiltrosLotes()">
+      </div>
+      <div class="lotes-filtro lotes-filtro-fecha">
+        <label>Hasta</label>
+        <input type="date" class="form-input" [(ngModel)]="loteFiltroFechaHasta" (change)="aplicarFiltrosLotes()">
+      </div>
+      <div class="lotes-filtro lotes-filtro-btns">
+        <label>&nbsp;</label>
+        <div>
+          <button class="btn-primary btn-sm" (click)="aplicarFiltrosLotes()" matTooltip="Filtrar">
+            <mat-icon>search</mat-icon>
+          </button>
+          <button class="btn-secondary btn-sm" style="margin-left:4px" (click)="limpiarFiltrosLotes()" matTooltip="Limpiar filtros">
+            <mat-icon>clear</mat-icon>
+          </button>
+        </div>
+      </div>
+    </div>
+    <button class="btn-secondary" style="height:32px;padding:0 10px;font-size:0.78rem" (click)="abrirCrearLote()" matTooltip="Solo para casos excepcionales">
+      <mat-icon>add</mat-icon> Manual
+    </button>
+  </div>
+
+  <div class="table-wrap" *ngIf="!loadingLotes() && lotes().length > 0">
+    <table class="data-table data-table-expandable">
+      <thead>
+        <tr>
+          <th class="col-expand"></th>
+          <th>N° Lote</th>
+          <th>Almacén</th>
+          <th>Productos</th>
+          <th>Creado</th>
+        </tr>
+      </thead>
+      <tbody>
+        <ng-container *ngFor="let l of lotes()">
+          <tr class="lote-row"
+            [class.expanded]="loteExpandidoId() === l.id"
+            (click)="toggleHistorial(l)">
+            <td class="col-expand" (click)="$event.stopPropagation(); toggleHistorial(l)">
+              <mat-icon class="expand-icon" [class.rotated]="loteExpandidoId() === l.id">
+                {{ cargandoHistorial()[l.id] ? 'hourglass_top' : 'chevron_right' }}
+              </mat-icon>
+            </td>
+            <td><strong>{{ l.numero_lote || '—' }}</strong></td>
+            <td>{{ l.almacen_nombre || '—' }}</td>
+            <td>{{ l.items.length }} producto{{ l.items.length !== 1 ? 's' : '' }}</td>
+            <td class="text-sm text-muted">{{ l.creado_en | date:'shortDate' }}</td>
+          </tr>
+          <tr *ngIf="loteExpandidoId() === l.id" class="historial-row">
+            <td colspan="5">
+              <div class="historial-inline" *ngIf="historiales()[l.id] as h">
+                <div class="hist-sec" *ngIf="h.origen; else sinOrigen">
+                  <h5 class="hist-titulo"><mat-icon>login</mat-icon> Origen</h5>
+                  <div class="hist-grid">
+                    <div><strong>Tipo:</strong> {{ h.origen.tipo }}</div>
+                    <div><strong>Operación:</strong> {{ h.origen.numero_operacion || '—' }}</div>
+                    <div><strong>Usuario:</strong> {{ h.origen.usuario_nombre || '—' }}</div>
+                    <div><strong>Nota:</strong> {{ h.origen.nota || '—' }}</div>
+                    <div><strong>Fecha:</strong> {{ h.origen.creado_en | date:'short' }}</div>
+                  </div>
+                </div>
+                <ng-template #sinOrigen>
+                  <div class="hist-sec">
+                    <h5 class="hist-titulo"><mat-icon>login</mat-icon> Origen</h5>
+                    <p class="text-muted text-sm">Lote creado manualmente o sin movimiento asociado</p>
+                  </div>
+                </ng-template>
+
+                <div class="hist-sec">
+                  <h5 class="hist-titulo"><mat-icon>inventory_2</mat-icon> Productos</h5>
+                  <table class="data-table hist-consumo-table">
+                    <thead>
+                      <tr>
+                        <th>Producto</th>
+                        <th>Cant. Original</th>
+                        <th>Cant. Restante</th>
+                        <th>Costo Unit.</th>
+                        <th>Precio Venta</th>
+                        <th>Consumo</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr *ngFor="let item of l.items">
+                        <td><strong>{{ item.producto_nombre || '—' }}</strong> <span class="text-muted">({{ item.producto_codigo }})</span></td>
+                        <td class="mono">{{ item.cantidad_original }}</td>
+                        <td class="mono">{{ item.cantidad_restante }}</td>
+                        <td class="mono">Bs {{ item.costo_unitario | number:'1.2-2' }}</td>
+                        <td (click)="$event.stopPropagation()">
+                          <div class="lote-precio-edit" *ngIf="loteEditandoId() === item.id; else showPrecio">
+                            <input type="number" class="form-input input-xs" [(ngModel)]="loteEditPrecio"
+                              (keyup.enter)="guardarPrecioItem(item, l)" (blur)="guardarPrecioItem(item, l)"
+                              step="0.5" min="0">
+                          </div>
+                          <ng-template #showPrecio>
+                            <span class="lote-precio-valor" (click)="editarPrecioItem(item, l)">
+                              {{ item.precio_venta ? ('Bs ' + (item.precio_venta | number:'1.2-2')) : '—' }}
+                            </span>
+                          </ng-template>
+                        </td>
+                        <td class="mono">{{ item.cantidad_original - item.cantidad_restante }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="hist-sec">
+                  <h5 class="hist-titulo">
+                    <mat-icon>receipt_long</mat-icon> Consumo en Ventas
+                    <span class="text-muted text-sm" style="font-weight:400;margin-left:6px">({{ h.consumo.length }} registros)</span>
+                  </h5>
+                  <div *ngIf="h.consumo.length > 0; else sinConsumo">
+                    <table class="data-table hist-consumo-table">
+                      <thead>
+                        <tr>
+                          <th>N° Nota</th>
+                          <th>Cliente</th>
+                          <th>Cantidad</th>
+                          <th>Costo Unit.</th>
+                          <th>Fecha</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr *ngFor="let c of h.consumo">
+                          <td><span class="operacion-id">#{{ c.numero_nota }}</span></td>
+                          <td>{{ c.cliente_nombre || 'Mostrador' }}</td>
+                          <td class="mono">{{ c.cantidad }}</td>
+                          <td class="mono">Bs {{ c.costo_unitario | number:'1.2-2' }}</td>
+                          <td class="text-sm text-muted">{{ c.creado_en | date:'shortDate' }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <ng-template #sinConsumo>
+                    <p class="text-muted text-sm">Este lote no ha sido consumido en ninguna venta</p>
+                  </ng-template>
+                </div>
+              </div>
+            </td>
+          </tr>
+        </ng-container>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="empty-state" *ngIf="!loadingLotes() && lotes().length === 0">
+    <mat-icon>inventory_2</mat-icon>
+    <p class="empty-title">Sin resultados</p>
+    <p class="empty-sub">No se encontraron lotes con los filtros actuales</p>
+  </div>
+
+  <div class="loading-state" *ngIf="loadingLotes()" style="text-align:center;padding:40px;color:var(--muted)">
+    <mat-icon>hourglass_top</mat-icon>
+    <p>Cargando lotes...</p>
+  </div>
+</div>
+
+<!-- MODAL: Crear Lote Manual -->
+<div class="modal-overlay" *ngIf="showModalCrearLote()" (click)="showModalCrearLote.set(false)">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title"><mat-icon>add</mat-icon> Nuevo Lote Manual</div>
+      <button class="modal-close" (click)="showModalCrearLote.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>Almacén</label>
+        <select class="form-input" [(ngModel)]="loteForm.almacen_id">
+          <option value="">Seleccionar...</option>
+          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>N° Lote (opcional)</label>
+        <input class="form-input" [(ngModel)]="loteForm.numero_lote" placeholder="Ej: LOTE-MANUAL-001">
+      </div>
+      <div class="form-group">
+        <label>Productos</label>
+      </div>
+      <div *ngFor="let item of loteForm.items; let i = index" style="display:flex;gap:8px;align-items:flex-end;margin-bottom:8px">
+        <div style="flex:1">
+          <label *ngIf="i===0" style="display:block;font-size:0.72rem;font-weight:600;color:var(--muted);text-transform:uppercase">Producto</label>
+          <select class="form-input" [(ngModel)]="item.producto_id" style="height:36px;font-size:0.85rem">
+            <option value="">Seleccionar...</option>
+            <option *ngFor="let p of productos()" [value]="p.id">{{ p.nombre }} ({{ p.codigo }})</option>
+          </select>
+        </div>
+        <div style="width:90px">
+          <label *ngIf="i===0" style="display:block;font-size:0.72rem;font-weight:600;color:var(--muted);text-transform:uppercase">Cantidad</label>
+          <input type="number" class="form-input" [(ngModel)]="item.cantidad" style="height:36px" min="0">
+        </div>
+        <div style="width:100px">
+          <label *ngIf="i===0" style="display:block;font-size:0.72rem;font-weight:600;color:var(--muted);text-transform:uppercase">Costo Bs</label>
+          <input type="number" class="form-input" [(ngModel)]="item.costo_unitario" style="height:36px" min="0" step="0.5">
+        </div>
+      </div>
+      <button class="btn-secondary btn-sm" (click)="loteForm.items.push({ producto_id: '', costo_unitario: 0, cantidad: 0 })">
+        <mat-icon>add</mat-icon> Agregar producto
+      </button>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalCrearLote.set(false)">Cancelar</button>
+      <button class="btn-primary" (click)="crearLote()">Guardar Lote</button>
+    </div>
+  </div>
+</div>
 
 <!-- CATEGORÍAS TAB CONTENT -->
 <div *ngIf="tabActivo()==='categorias' && canVerCategorias()">

@@ -66,6 +66,8 @@ def assert_sesion_caja_access(db: Session, user: Usuario, sesion_id: UUID):
     if not sesion:
         raise HTTPException(status_code=404, detail="Sesión de caja no encontrada")
     assert_sucursal_access(user, sesion.sucursal_id)
+    if not is_admin(user) and str(sesion.usuario_id) != str(user.id):
+        raise HTTPException(status_code=403, detail="Solo puede acceder a sus propias sesiones de caja")
     return sesion
 
 
@@ -77,3 +79,13 @@ def assert_transferencia_origin_access(db: Session, user: Usuario, transferencia
         raise HTTPException(status_code=404, detail="Transferencia no encontrada")
     assert_almacen_access(db, user, transferencia.almacen_origen_id)
     return transferencia
+
+
+def assert_devolucion_access(db: Session, user: Usuario, devolucion_id: UUID):
+    from app.modules.sales.models import Devolucion
+
+    devolucion = db.query(Devolucion).filter(Devolucion.id == devolucion_id).first()
+    if not devolucion:
+        raise HTTPException(status_code=404, detail="Devolución no encontrada")
+    assert_sucursal_access(user, devolucion.sucursal_id)
+    return devolucion

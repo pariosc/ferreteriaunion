@@ -8,6 +8,7 @@ export interface Sucursal {
   nombre: string;
   direccion?: string;
   telefono?: string;
+  almacen_principal_id?: string | null;
   esta_activo?: boolean;
   creado_en?: string;
 }

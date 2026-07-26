@@ -54,9 +54,12 @@ export class Ventas implements OnInit {
 
     this.searchControl.valueChanges.subscribe(value => {
       if (value && value.length >= 2) {
+        const q = value.toLowerCase();
         this.filteredProducts = this.productos.filter(p =>
-          p.nombre.toLowerCase().includes(value.toLowerCase()) ||
-          (p.marca || '').toLowerCase().includes(value.toLowerCase())
+          (p.nombre || '').toLowerCase().includes(q) ||
+          (p.codigo || '').toLowerCase().includes(q) ||
+          (p.codigo_barras || '').toLowerCase().includes(q) ||
+          (p.marca || '').toLowerCase().includes(q)
         ).slice(0, 10);
       } else {
         this.filteredProducts = [];

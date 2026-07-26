@@ -1,55 +1,79 @@
-<div class="app-layout">
+<div class="app-layout" [class.layout-collapsed]="sidenavCollapsed && !isMobileView">
   <!-- Top Navbar -->
   <header class="top-navbar">
     <div class="navbar-left">
-      <button mat-icon-button class="menu-toggle" (click)="toggleSidenav()">
-        <mat-icon>{{ isMobileView ? (isMobileMenuOpen ? 'close' : 'menu') : (sidenavCollapsed ? 'menu_open' : 'menu') }}</mat-icon>
-      </button>
-      
       <div class="navbar-brand">
         <img src="assets/logo.jpg" alt="Logo" class="brand-logo" (error)="onLogoError($event)">
         <span class="brand-text">SAAVEDRA COLORS</span>
       </div>
     </div>
-
     <div class="navbar-right">
-      <div class="reloj-chip">
-        <mat-icon>schedule</mat-icon>
-        <span>{{ reloj }}</span>
-      </div>
       <div class="caja-chip" *ngIf="cajaActiva" [class.abierta]="cajaActiva.estado === 'abierta'">
         <mat-icon>account_balance_wallet</mat-icon>
         <span>{{ cajaActiva.estado === 'abierta' ? 'Caja abierta' : 'Caja cerrada' }}</span>
       </div>
       <ng-container *ngIf="online$ | async as online">
-        <div class="online-chip" [class.online-chip--down]="!online">
+        <div class="online-chip" [class.online-chip--down]="!online" [matTooltip]="getConnectionTooltip(online)" matTooltipPosition="below">
           <span class="online-dot"></span>
           <span>{{ online ? 'En línea' : 'Sin conexión' }}</span>
         </div>
+        <button mat-icon-button class="sync-btn" [class.syncing]="syncStatus.syncing()" (click)="refreshConnections()" [matTooltip]="online ? 'Actualizar y sincronizar' : 'Reconectar y sincronizar'" matTooltipPosition="below">
+          <mat-icon>{{ syncStatus.syncing() ? 'sync' : 'refresh' }}</mat-icon>
+        </button>
       </ng-container>
 
-      <div class="sucursal-chip">
+      <label class="sucursal-selector" *ngIf="authService.isAdmin(); else sucursalFija">
         <mat-icon>store</mat-icon>
-        <span>{{ sucursalNombre }}</span>
+        <select [(ngModel)]="selectedSucursalId" (ngModelChange)="onSucursalGlobalChange($event)" aria-label="Sucursal activa">
+          <option value="" disabled>Seleccione sucursal</option>
+          <option *ngFor="let s of sucursales" [value]="s.id">{{ s.nombre }}</option>
+        </select>
+      </label>
+      <ng-template #sucursalFija>
+        <div class="sucursal-chip">
+          <mat-icon>store</mat-icon>
+          <span>{{ sucursalNombre }}</span>
+        </div>
+      </ng-template>
+
+      <div class="active-users-chip" *ngIf="activeUsersCount > 0"
+           [matTooltip]="activeUsersTooltip" matTooltipPosition="below">
+        <mat-icon>people</mat-icon>
+        <span>{{ activeUsersCount }}</span>
       </div>
 
-      <button mat-icon-button [matMenuTriggerFor]="notifMenu" class="notif-btn">
-        <mat-icon [matBadge]="3" matBadgeColor="warn" matBadgeSize="small">notifications</mat-icon>
+      <button mat-icon-button [matMenuTriggerFor]="solicitudesMenu" class="request-nav-btn"
+              matTooltip="Solicitudes" matTooltipPosition="below" *ngIf="authService.canAccess(['solicitudes'])">
+        <mat-icon [class.request-nav-has]="solicitudesAbiertas > 0">inbox</mat-icon>
+        <span class="request-badge" *ngIf="solicitudesAbiertas > 0">{{ solicitudesAbiertas > 99 ? '99+' : solicitudesAbiertas }}</span>
       </button>
-      <mat-menu #notifMenu="matMenu">
-        <div class="menu-header">Notificaciones</div>
-        <button mat-menu-item>
-          <mat-icon color="warn">warning</mat-icon>
-          <span>Stock crítico: Rojo Ferrari #300</span>
+      <mat-menu #solicitudesMenu="matMenu" [overlapTrigger]="false" panelClass="request-menu-panel">
+        <div class="request-menu-head" (click)="$event.stopPropagation()">
+          <strong>Solicitudes</strong>
+          <span>{{ solicitudesAbiertas }} abiertas</span>
+        </div>
+        <button mat-menu-item class="request-menu-item" *ngFor="let s of solicitudesNav" (click)="abrirSolicitudNav(s)">
+          <mat-icon>inbox</mat-icon>
+          <span class="request-menu-text">
+            <strong>{{ s.referencia_label || s.titulo }}</strong>
+            <small>{{ estadoSolicitudLabel(s.estado) }} · {{ s.solicitante_nombre || 'Usuario' }}</small>
+          </span>
         </button>
-        <button mat-menu-item>
-          <mat-icon color="primary">check_circle</mat-icon>
-          <span>Venta #0891 completada</span>
+        <button mat-menu-item *ngIf="solicitudesNav.length === 0" disabled>
+          <mat-icon>inbox</mat-icon>
+          <span>Sin solicitudes recientes</span>
         </button>
-        <button mat-menu-item>
-          <mat-icon color="accent">local_shipping</mat-icon>
-          <span>Compra #044 recibida</span>
-        </button>
+        <mat-divider></mat-divider>
+        <button mat-menu-item (click)="irBuzon()"><mat-icon>open_in_new</mat-icon><span>Ver buzón completo</span></button>
+      </mat-menu>
+
+      <button mat-icon-button [matMenuTriggerFor]="notiMenu" class="noti-btn"
+              [matTooltip]="(notiService.noLeidas() | number) + ' notificaciones sin leer'" matTooltipPosition="below">
+        <mat-icon [class.noti-bell--has]="notiService.noLeidas() > 0">notifications</mat-icon>
+        <span class="noti-badge" *ngIf="notiService.noLeidas() > 0">{{ notiService.noLeidas() > 99 ? '99+' : notiService.noLeidas() }}</span>
+      </button>
+      <mat-menu #notiMenu="matMenu" [overlapTrigger]="false" class="noti-menu-trigger" panelClass="noti-menu-panel">
+        <app-notificaciones-panel></app-notificaciones-panel>
       </mat-menu>
 
       <button mat-icon-button [matMenuTriggerFor]="userMenu" class="user-btn">
@@ -75,6 +99,11 @@
 
     <!-- Sidebar -->
     <aside class="sidebar" [class.collapsed]="sidenavCollapsed && !isMobileView" [class.mobile-open]="isMobileView && isMobileMenuOpen">
+      <div class="sidebar-header">
+        <button mat-icon-button class="menu-toggle" (click)="toggleSidenav()">
+          <mat-icon>{{ isMobileView ? (isMobileMenuOpen ? 'close' : 'menu') : (sidenavCollapsed ? 'menu_open' : 'menu') }}</mat-icon>
+        </button>
+      </div>
       <nav class="sidebar-nav">
         <ng-container *ngFor="let item of navItems">
           <a *ngIf="authService.canAccess(item.perms)"

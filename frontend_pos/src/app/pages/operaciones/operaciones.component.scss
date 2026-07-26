@@ -101,6 +101,83 @@
   }
 }
 
+.solicitudes-panel {
+  margin: 12px 24px 0;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+
+  @media (max-width: 768px) {
+    margin: 12px 12px 0;
+  }
+}
+
+.solicitudes-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 0;
+  background: var(--surface);
+  color: var(--text2);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.solicitudes-list {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+}
+
+.solicitud-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--white);
+
+  @media (max-width: 640px) {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+.solicitud-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.solicitud-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.solicitud-estado {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.estado-enviado { background: #DBEAFE; color: #1D4ED8; }
+.estado-aprobado { background: #DCFCE7; color: #15803D; }
+.estado-rechazado { background: #FEE2E2; color: #B91C1C; }
+
 .main-card {
   background: var(--white);
   border: 1px solid var(--border);
@@ -209,6 +286,35 @@ textarea.form-input {
   align-items: center;
 
   &:hover { color: var(--red); }
+}
+
+.scanner-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--red);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+
+  mat-icon {
+    font-size: 20px;
+    width: 20px;
+    height: 20px;
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--red-dim);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 }
 
 .add-product-warning {
@@ -678,6 +784,7 @@ textarea.form-input {
   display: inline-block;
   width: fit-content;
   &.tipo-entrada { background: #D1FAE5; color: #065F46; }
+  &.tipo-devolucion { background: #DBEAFE; color: #1D4ED8; }
   &.tipo-salida { background: #FEE2E2; color: #991B1B; }
   &.tipo-transferencia { background: #DBEAFE; color: #1E40AF; }
 }

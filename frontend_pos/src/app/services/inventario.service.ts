@@ -20,9 +20,65 @@ export interface Producto {
   stock_minimo: number;
   controlar_stock?: boolean;
   equivalencia_litros?: number;
+  usa_conversion?: boolean;
+  unidad_venta?: string;
+  factor_conversion?: number;
+  codigo_barras?: string;
   esta_activo: boolean;
   imagen_url?: string;
   stock?: number;
+}
+
+export interface LoteItem {
+  id: string;
+  lote_id: string;
+  producto_id: string;
+  costo_unitario: number;
+  precio_venta?: number;
+  cantidad_original: number;
+  cantidad_restante: number;
+  compra_id?: string;
+  fecha_vencimiento?: string;
+  producto_nombre?: string;
+  producto_codigo?: string;
+}
+
+export interface Lote {
+  id: string;
+  almacen_id: string;
+  numero_lote?: string;
+  movimiento_id?: string;
+  usuario_id?: string;
+  nota?: string;
+  esta_activo: boolean;
+  creado_en: string;
+  almacen_nombre?: string;
+  items: LoteItem[];
+}
+
+export interface LoteConsumo {
+  detalle_venta_id: string;
+  lote_item_id: string;
+  venta_id: string;
+  numero_nota: number;
+  cantidad: number;
+  costo_unitario: number;
+  creado_en: string;
+  cliente_nombre?: string;
+}
+
+export interface LoteOrigen {
+  tipo: string;
+  numero_operacion?: string;
+  usuario_nombre?: string;
+  nota?: string;
+  creado_en?: string;
+}
+
+export interface LoteHistorial {
+  lote: Lote;
+  origen?: LoteOrigen;
+  consumo: LoteConsumo[];
 }
 
 export interface HistorialPrecio {
@@ -38,6 +94,8 @@ export interface Categoria {
   id: string;
   nombre: string;
   padre_id?: string;
+  controlar_stock_default?: boolean;
+  color_pastel?: string;
 }
 
 export interface Proveedor {
@@ -110,6 +168,7 @@ interface EntradaBulkItem {
   precio_venta?: number;
   nota?: string;
   actualizar_precios: boolean;
+  crear_lote: boolean;
 }
 
 interface SalidaBulkItem {
@@ -131,6 +190,26 @@ interface SalidaBulkData {
   motivo: string;
   observaciones?: string;
   items: SalidaBulkItem[];
+}
+
+interface AjusteItem {
+  producto_id: string;
+  stock_real: number;
+}
+
+interface AjusteData {
+  almacen_id: string;
+  motivo: string;
+  items: AjusteItem[];
+}
+
+interface AjusteResponse {
+  operacion_id: string;
+  numero_operacion: string;
+  exitosos: number;
+  fallidos: number;
+  mensajes: string[];
+  detalles: any[];
 }
 
 interface OperacionBulkResponse {
@@ -164,6 +243,38 @@ export interface OperacionAgrupada {
   detalles: any[];
   estado?: string;
   anulado?: boolean;
+}
+
+export interface OperacionBorradorPayload {
+  almacen_id?: string;
+  proveedor_id?: string;
+  numero_factura?: string;
+  observaciones?: string;
+  motivo?: string;
+  actualizar_precios?: boolean;
+  crear_lote?: boolean;
+  almacen_origen_id?: string;
+  almacen_destino_id?: string;
+  responsable?: string;
+  nota?: string;
+  items: any[];
+}
+
+export interface OperacionBorrador {
+  id: string;
+  usuario_id: string;
+  usuario_nombre?: string;
+  revisado_por?: string;
+  revisor_nombre?: string;
+  tipo_operacion: 'entrada' | 'salida' | 'transferencia';
+  estado: 'borrador' | 'enviado' | 'aprobado' | 'rechazado';
+  titulo: string;
+  payload: OperacionBorradorPayload;
+  respuesta?: string;
+  creado_en: string;
+  actualizado_en: string;
+  enviado_en?: string;
+  revisado_en?: string;
 }
 
 @Injectable({
@@ -212,6 +323,53 @@ export class InventarioService {
 
   getHistorialPrecios(productoId: string): Observable<HistorialPrecio[]> {
     return this.http.get<HistorialPrecio[]>(`${this.apiUrl}/productos/${productoId}/historial-precios`);
+  }
+
+  generarCodigoBarras(productoId: string): Observable<{ codigo_barras: string }> {
+    return this.http.post<{ codigo_barras: string }>(`${this.apiUrl}/productos/${productoId}/generar-barras`, {});
+  }
+
+  // Lotes
+  getLotes(filtros?: {
+    productoId?: string;
+    almacenId?: string;
+    search?: string;
+    fechaDesde?: string;
+    fechaHasta?: string;
+    limit?: number;
+    offset?: number;
+  }): Observable<Lote[]> {
+    const url = `${this.apiUrl}/lotes`;
+    const p = new URLSearchParams();
+    if (filtros?.productoId) p.append('producto_id', filtros.productoId);
+    if (filtros?.almacenId)  p.append('almacen_id', filtros.almacenId);
+    if (filtros?.search)     p.append('search', filtros.search);
+    if (filtros?.fechaDesde) p.append('fecha_desde', filtros.fechaDesde);
+    if (filtros?.fechaHasta) p.append('fecha_hasta', filtros.fechaHasta);
+    if (filtros?.limit)      p.append('limit', String(filtros.limit));
+    if (filtros?.offset)     p.append('offset', String(filtros.offset));
+    const qs = p.toString();
+    return this.http.get<Lote[]>(qs ? `${url}?${qs}` : url);
+  }
+
+  getLote(loteId: string): Observable<Lote> {
+    return this.http.get<Lote>(`${this.apiUrl}/lotes/${loteId}`);
+  }
+
+  getLoteHistorial(loteId: string): Observable<LoteHistorial> {
+    return this.http.get<LoteHistorial>(`${this.apiUrl}/lotes/${loteId}/historial`);
+  }
+
+  updateItemLote(loteId: string, itemId: string, data: Partial<LoteItem>): Observable<LoteItem> {
+    return this.http.put<LoteItem>(`${this.apiUrl}/lotes/${loteId}/items/${itemId}`, data);
+  }
+
+  createLote(data: {
+    almacen_id: string;
+    numero_lote?: string;
+    items: { producto_id: string; costo_unitario: number; precio_venta?: number; cantidad: number; fecha_vencimiento?: string }[];
+  }): Observable<Lote> {
+    return this.http.post<Lote>(`${this.apiUrl}/lotes`, data);
   }
 
   // Categorías
@@ -319,6 +477,7 @@ export class InventarioService {
     precio_venta?: number;
     nota?: string;
     actualizar_precios_producto?: boolean;
+    crear_lote?: boolean;
   }): Observable<MovimientoStock> {
     return this.http.post<MovimientoStock>(`${this.apiUrl}/movimientos/entradas`, data).pipe(tap(() => this.invalidateStockAndProducts()));
   }
@@ -363,6 +522,10 @@ export class InventarioService {
     return this.http.post<OperacionBulkResponse>(`${this.apiUrl}/movimientos/salidas-bulk`, data).pipe(tap(() => this.invalidateStock()));
   }
 
+  ajustarStock(data: AjusteData): Observable<AjusteResponse> {
+    return this.http.post<AjusteResponse>(`${this.apiUrl}/ajustes`, data).pipe(tap(() => this.invalidateStockAndProducts()));
+  }
+
   // Importar productos desde Excel
   importarProductos(file: File): Observable<any> {
     const formData = new FormData();
@@ -391,6 +554,43 @@ export class InventarioService {
     if (params?.fecha_hasta) p = p.set('fecha_hasta', params.fecha_hasta);
     const url = p.toString() ? `${this.apiUrl}/movimientos/agrupados?${p.toString()}` : `${this.apiUrl}/movimientos/agrupados`;
     return this.http.get<OperacionAgrupada[]>(url);
+  }
+
+  getOperacionBorradores(params?: { estado?: string; tipo_operacion?: string }): Observable<OperacionBorrador[]> {
+    let p = new HttpParams();
+    if (params?.estado) p = p.set('estado', params.estado);
+    if (params?.tipo_operacion) p = p.set('tipo_operacion', params.tipo_operacion);
+    const url = p.toString() ? `${this.apiUrl}/operacion-borradores?${p.toString()}` : `${this.apiUrl}/operacion-borradores`;
+    return this.http.get<OperacionBorrador[]>(url);
+  }
+
+  createOperacionBorrador(data: {
+    tipo_operacion: 'entrada' | 'salida' | 'transferencia';
+    titulo: string;
+    payload: OperacionBorradorPayload;
+    estado?: 'borrador' | 'enviado';
+  }): Observable<OperacionBorrador> {
+    return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores`, data);
+  }
+
+  updateOperacionBorrador(id: string, data: Partial<Pick<OperacionBorrador, 'tipo_operacion' | 'titulo' | 'payload'>>): Observable<OperacionBorrador> {
+    return this.http.put<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}`, data);
+  }
+
+  enviarOperacionBorrador(id: string): Observable<OperacionBorrador> {
+    return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}/enviar`, {});
+  }
+
+  aprobarOperacionBorrador(id: string, respuesta?: string): Observable<OperacionBorrador> {
+    return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}/aprobar`, { respuesta });
+  }
+
+  rechazarOperacionBorrador(id: string, respuesta?: string): Observable<OperacionBorrador> {
+    return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}/rechazar`, { respuesta });
+  }
+
+  deleteOperacionBorrador(id: string): Observable<void> {
+    return this.http.delete<void>(`${this.apiUrl}/operacion-borradores/${id}`);
   }
 
   // Descargar plantilla

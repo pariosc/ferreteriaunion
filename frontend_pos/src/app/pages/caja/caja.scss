@@ -40,7 +40,7 @@
   }
 }
 
-.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; padding: 0 24px 20px; }
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; padding: 24px 24px 20px; }
 .kpi-card { background: var(--white); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; display: flex; align-items: center; gap: 12px; }
 .kpi-icon { width: 38px; height: 38px; border-radius: 9px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #F0FDF4; mat-icon { color: #16A34A; font-size: 20px; } }
 .kpi-icon.icon-blue { background: #EFF6FF; mat-icon { color: var(--blue); } }
@@ -264,4 +264,169 @@
     gap: 6px;
     align-items: flex-start;
   }
+}
+
+.caja-owner-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--red-dim);
+  border-radius: 8px;
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+  color: var(--red);
+  font-weight: 600;
+  mat-icon { font-size: 20px; width: 20px; height: 20px; }
+}
+
+.cajas-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.caja-card {
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: box-shadow 0.2s;
+  &:hover {
+    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+  }
+}
+
+.caja-card-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  mat-icon {
+    color: var(--red);
+    font-size: 24px;
+    width: 24px;
+    height: 24px;
+  }
+  div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    strong { color: var(--text); font-size: 0.95rem; }
+  }
+}
+
+.caja-date {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.caja-card-body {
+  display: flex;
+  gap: 16px;
+}
+
+.caja-card-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  .label {
+    font-size: 0.7rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  .value {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--text);
+    font-family: monospace;
+  }
+}
+
+.caja-card-actions {
+  display: flex;
+  gap: 8px;
+  .btn-sm {
+    font-size: 0.8rem;
+    padding: 6px 14px;
+    border-radius: 6px;
+    border: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    &:disabled { opacity: 0.5; cursor: default; }
+  }
+  .btn-primary { background: var(--red); color: #fff; &:hover { background: #c9000b; } }
+  .btn-danger { background: var(--danger); color: #fff; &:hover { background: #b91c1c; } }
+}
+
+.mt-2 { margin-top: 24px; }
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  h3 { margin: 0; font-size: 1.1rem; color: var(--text); font-weight: 600; }
+}
+
+.caja-propia {
+  border-color: var(--red);
+  box-shadow: 0 0 0 1px var(--red);
+}
+
+.caja-propia-tag {
+  display: inline-block;
+  background: var(--red-dim);
+  color: var(--red);
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.caja-card-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 0;
+}
+
+.caja-mini-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border-radius: 6px;
+  text-align: center;
+  .mini-label {
+    font-size: 0.6rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .mini-value {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text);
+    font-family: monospace;
+  }
+  &.positive .mini-value { color: var(--success); }
+  &.negative .mini-value { color: var(--danger); }
+  &.highlight .mini-value { color: var(--red); font-size: 0.85rem; }
+  &.text-green { &.highlight .mini-value { color: var(--success); } }
+  &.text-red { &.highlight .mini-value { color: var(--danger); } }
+}
+
+@media (max-width: 600px) {
+  .caja-card-kpis { grid-template-columns: repeat(2, 1fr); }
 }

@@ -6,19 +6,15 @@
       </div>
       <div>
         <h1 class="page-title">Personas</h1>
-        <p class="page-sub">Gestión de usuarios, clientes, proveedores y roles del sistema.</p>
+        <p class="page-sub">Gestión de usuarios, clientes y proveedores del sistema.</p>
       </div>
     </div>
     <div class="header-actions">
-      <button class="btn-secondary" *ngIf="canVerRoles()" (click)="selectedTab = 3; onTabChange(3)">
-        <mat-icon>admin_panel_settings</mat-icon>
-        <span class="btn-label">Roles</span>
-      </button>
       <button class="btn-primary"
-              *ngIf="(selectedTab === 0 && canVerUsuarios()) || (selectedTab === 1 && canVerClientes()) || (selectedTab === 2 && canVerProveedores()) || (selectedTab === 3 && canVerRoles())"
-              (click)="selectedTab === 0 ? openUsuarioDialog() : selectedTab === 1 ? openClienteDialog() : selectedTab === 2 ? openProveedorDialog() : openRolDialog()">
+              *ngIf="(selectedTab === 0 && canVerUsuarios()) || (selectedTab === 1 && canVerClientes()) || (selectedTab === 2 && canVerProveedores())"
+              (click)="selectedTab === 0 ? openUsuarioDialog() : selectedTab === 1 ? openClienteDialog() : openProveedorDialog()">
         <mat-icon>person_add</mat-icon>
-        {{ selectedTab === 0 ? 'Nuevo Usuario' : selectedTab === 1 ? 'Nuevo Cliente' : selectedTab === 2 ? 'Nuevo Proveedor' : 'Nuevo Rol' }}
+        {{ selectedTab === 0 ? 'Nuevo Usuario' : selectedTab === 1 ? 'Nuevo Cliente' : 'Nuevo Proveedor' }}
       </button>
     </div>
   </div>
@@ -40,11 +36,6 @@
         Proveedores
         <span class="tab-badge">{{ proveedoresDataSource.data.length }}</span>
       </button>
-      <button class="tab-btn" *ngIf="canVerRoles()" [class.active]="selectedTab === 3" (click)="selectedTab = 3; onTabChange(3)">
-        <mat-icon>admin_panel_settings</mat-icon>
-        Roles
-        <span class="tab-badge">{{ roles.length }}</span>
-      </button>
     </div>
 
     <div class="toolbar">
@@ -52,9 +43,9 @@
         <div class="search-box" [class.focused]="searchFocused">
           <mat-icon>search</mat-icon>
           <input type="text" class="search-input"
-                 [placeholder]="selectedTab === 0 ? 'Buscar usuarios...' : selectedTab === 1 ? 'Buscar clientes...' : selectedTab === 2 ? 'Buscar proveedores...' : 'Buscar roles...'"
-                 (focus)="searchFocused = true" (blur)="searchFocused = false"
-                 (keyup)="selectedTab === 0 ? applyUserFilter($event) : selectedTab === 1 ? applyClienteFilter($event) : selectedTab === 2 ? applyProveedorFilter($event) : null">
+                 [placeholder]="selectedTab === 0 ? 'Buscar usuarios...' : selectedTab === 1 ? 'Buscar clientes...' : 'Buscar proveedores...'"
+                  (focus)="searchFocused = true" (blur)="searchFocused = false"
+                  (keyup)="selectedTab === 0 ? applyUserFilter($event) : selectedTab === 1 ? applyClienteFilter($event) : selectedTab === 2 ? applyProveedorFilter($event) : null">
         </div>
 
         <select class="form-input filter-select" *ngIf="selectedTab === 0 && canVerUsuarios()" [(ngModel)]="filterEstado" (change)="applyUserFilters()">
@@ -69,7 +60,7 @@
         </select>
       </div>
       <div class="toolbar-right">
-        <span class="result-count">{{ selectedTab === 0 ? usuariosDataSource.data.length : selectedTab === 1 ? clientesDataSource.data.length : selectedTab === 2 ? proveedoresDataSource.data.length : roles.length }}</span>
+        <span class="result-count">{{ selectedTab === 0 ? usuariosDataSource.data.length : selectedTab === 1 ? clientesDataSource.data.length : proveedoresDataSource.data.length }}</span>
       </div>
     </div>
 
@@ -241,74 +232,6 @@
                   </div>
                   <p class="empty-title">No hay proveedores</p>
                   <p class="empty-sub">Registra un proveedor para comenzar</p>
-                </div>
-              </td>
-            </tr>
-          }
-        </tbody>
-      </table>
-    </div>
-
-    <!-- Roles Tab -->
-    <div class="table-wrap" *ngIf="selectedTab === 3 && canVerRoles()">
-      <div class="toolbar">
-        <button class="btn-primary" *ngIf="canCrearRoles()" (click)="openRolDialog()">
-         <mat-icon>add</mat-icon>
-         Nuevo Rol
-       </button>
-      </div>
-
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Rol</th>
-            <th>Descripción</th>
-            <th>Permisos</th>
-            <th class="col-actions"></th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (rol of roles; track rol.id) {
-            <tr>
-              <td>
-                <div class="user-cell">
-                  <div class="user-avatar">{{ rol.nombre.charAt(0).toUpperCase() }}</div>
-                  <div class="user-info">
-                    <span class="user-name">{{ rol.nombre | titlecase }}</span>
-                  </div>
-                </div>
-              </td>
-              <td>{{ rol.descripcion || '-' }}</td>
-              <td>
-                <div class="permisos-chips">
-                  @for (p of rol.permisos; track p.codigo) {
-                    <span class="permiso-chip">{{ p.nombre }}</span>
-                  } @empty {
-                    <span class="no-permisos">Sin permisos asignados</span>
-                  }
-                </div>
-              </td>
-              <td class="col-actions">
-                <div class="row-actions">
-                  <button class="action-btn btn-edit" *ngIf="canEditarRol(rol)" matTooltip="Editar" (click)="openRolDialog(rol)">
-                    <mat-icon>edit</mat-icon>
-                  </button>
-                  <button class="action-btn btn-delete" *ngIf="canEliminar()" matTooltip="Eliminar" (click)="deleteRol(rol)"
-                    [disabled]="rol.nombre === 'admin'">
-                    <mat-icon>delete</mat-icon>
-                  </button>
-                </div>
-              </td>
-            </tr>
-          } @empty {
-            <tr>
-              <td [attr.colspan]="4">
-                <div class="empty-state">
-                  <div class="empty-icon">
-                    <mat-icon>admin_panel_settings</mat-icon>
-                  </div>
-                  <p class="empty-title">No hay roles</p>
-                  <p class="empty-sub">Crear un nuevo rol para comenzar</p>
                 </div>
               </td>
             </tr>

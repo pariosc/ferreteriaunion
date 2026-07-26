@@ -13,6 +13,7 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { SucursalesService, Sucursal } from '../../services/sucursales.service';
 import { AuthService } from '../../services/auth.service';
+import { SucursalContextService } from '../../services/sucursal-context.service';
 
 Chart.register(...registerables);
 
@@ -45,7 +46,9 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   private router = inject(Router);
   private sucursalesService = inject(SucursalesService);
   private authService = inject(AuthService);
+  private sucursalContext = inject(SucursalContextService);
   private dataSub: Subscription | null = null;
+  private sucursalSub: Subscription | null = null;
 
   private mainChartInstance: Chart | null = null;
   private sparklineCharts: Chart[] = [];
@@ -133,11 +136,22 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     const today = new Date();
     this.fechaFinModel = this.formatDate(today);
     this.fechaInicioModel = this.formatDate(new Date(today.getFullYear(), today.getMonth(), 1));
+    this.selectedSucursalId = this.sucursalContext.id;
+    this.sucursalSub = this.sucursalContext.sucursal$.subscribe(sucursal => {
+      const nextId = sucursal?.id || '';
+      if (nextId && nextId !== this.selectedSucursalId) {
+        this.selectedSucursalId = nextId;
+        this.loadData(this.selectedPeriod, this.usingCustomRange ? this.fechaInicioModel : undefined, this.usingCustomRange ? this.fechaFinModel : undefined, nextId);
+      }
+    });
     this.sucursalesService.getSucursales(true).subscribe({
-      next: (sucursales) => this.sucursales = sucursales || [],
+      next: (sucursales) => {
+        this.sucursales = sucursales || [];
+        if (!this.selectedSucursalId) this.selectedSucursalId = this.sucursalContext.ensureSucursal(this.sucursales)?.id || '';
+      },
       error: () => this.sucursales = [],
     });
-    this.loadData('month');
+    this.loadData('month', undefined, undefined, this.selectedSucursalId || undefined);
   }
 
   onTimeFilterChange(value: string): void {
@@ -214,7 +228,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   guardarMeta(): void {
-    const sucursalId = this.selectedSucursalId || localStorage.getItem('sucursal_id');
+    const sucursalId = this.selectedSucursalId || this.sucursalContext.id;
     if (!sucursalId || this.metaInputValue < 0) return;
     this.editandoMeta = false;
     this.dashboardService.guardarMeta(sucursalId, this.metaInputValue).subscribe({
@@ -234,7 +248,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   guardarPenal(): void {
-    const sucursalId = this.selectedSucursalId || localStorage.getItem('sucursal_id');
+    const sucursalId = this.selectedSucursalId || this.sucursalContext.id;
     if (!sucursalId) return;
     const v = Math.max(0, Math.min(100, this.penalInputValue));
     this.editandoPenal = false;
@@ -304,6 +318,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
 
   ngOnDestroy(): void {
     this.dataSub?.unsubscribe();
+    this.sucursalSub?.unsubscribe();
     if (this.chartFrame !== null) cancelAnimationFrame(this.chartFrame);
     this.destroyAllCharts();
   }
