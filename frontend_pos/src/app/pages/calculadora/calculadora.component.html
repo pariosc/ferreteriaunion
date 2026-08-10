@@ -54,13 +54,20 @@
             <label>Nota (opcional)</label>
             <input [(ngModel)]="consumoNota" placeholder="Ej: Recarga turno mañana" />
           </div>
-          <button class="btn btn-red" type="button" (click)="agregarItemConsumo()" style="margin-top:20px">
+          <button class="btn btn-red" type="button" (click)="agregarItemConsumo()" [disabled]="productosBases.length === 0" style="margin-top:20px">
             <mat-icon>add</mat-icon> Agregar base
           </button>
         </div>
 
+        @if (productosBases.length === 0) {
+          <div class="empty-bases-note">
+            <mat-icon>info</mat-icon>
+            <span>No hay productos en categorías marcadas como Base. Control de Bases solo usa productos cuya categoría tenga tipo Base.</span>
+          </div>
+        }
+
         @if (consumoItems().length > 0) {
-          <div class="table-wrap">
+          <div class="table-wrap consumo-table-wrap">
             <table class="calc-table">
               <thead>
                 <tr>
@@ -76,12 +83,26 @@
                 @for (item of consumoItems(); track item.id) {
                   <tr>
                     <td>
-                      <select [(ngModel)]="item.producto_id" (change)="onProductoCambio(item)" class="select-wide">
-                        <option value="">Seleccionar base...</option>
-                        @for (p of productosBases; track p.id) {
-                          <option [value]="p.id">{{ p.codigo }} - {{ p.nombre }}</option>
+                      <div class="base-search">
+                        <input
+                          type="text"
+                          class="base-search-input"
+                          [ngModel]="item.base_busqueda"
+                          (ngModelChange)="onBaseBusquedaChange(item, $event)"
+                          placeholder="Buscar por código o nombre..."
+                          autocomplete="off"
+                        />
+                        @if (mostrarSugerenciasBase(item)) {
+                          <div class="base-suggestions">
+                            @for (p of basesFiltradas(item); track p.id) {
+                              <button type="button" class="base-suggestion" (mousedown)="seleccionarBaseConsumo(item, p)">
+                                <span class="base-code">{{ p.codigo || 'S/C' }}</span>
+                                <span class="base-name">{{ p.nombre }}</span>
+                              </button>
+                            }
+                          </div>
                         }
-                      </select>
+                      </div>
                     </td>
                     <td>
                       <input type="number" [(ngModel)]="item.cantidad" min="0.001" step="0.001" class="input-num" />

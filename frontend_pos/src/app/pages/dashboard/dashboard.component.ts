@@ -8,12 +8,14 @@ import { Router } from '@angular/router';
 import { Chart, registerables } from 'chart.js';
 import { Subscription } from 'rxjs';
 import { DashboardService, DashboardState } from './dashboard.service';
-import { TrendData, ClientData, DoughnutData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance } from './dashboard.models';
+import { TrendData, ClientData, DoughnutData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedorRendimiento } from './dashboard.models';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { SucursalesService, Sucursal } from '../../services/sucursales.service';
 import { AuthService } from '../../services/auth.service';
 import { SucursalContextService } from '../../services/sucursal-context.service';
+import { WebSocketService } from '../../services/websocket.service';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
 
 Chart.register(...registerables);
 
@@ -36,6 +38,7 @@ interface MiniKpiData {
     MatProgressSpinnerModule,
     MatFormFieldModule,
     MatSelectModule,
+    AutoSelectDirective,
   ],
   templateUrl: './dashboard.component.html',
   styleUrls: ['./dashboard.component.scss']
@@ -47,8 +50,11 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   private sucursalesService = inject(SucursalesService);
   private authService = inject(AuthService);
   private sucursalContext = inject(SucursalContextService);
+  private ws = inject(WebSocketService);
   private dataSub: Subscription | null = null;
   private sucursalSub: Subscription | null = null;
+  private wsSubs: Subscription[] = [];
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   private mainChartInstance: Chart | null = null;
   private sparklineCharts: Chart[] = [];
@@ -90,6 +96,8 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   cashStatus: CashStatus = { abierta: false, efectivoEsperado: 0, ingresosEfectivo: 0, totalVentas: 0 };
   recentEvents: RecentEvent[] = [];
   branchPerformance: BranchPerformance[] = [];
+  vendedores: VendedorRendimiento[] = [];
+  vendedoresTotalVentas = 0;
 
   heroValue = 0;
   heroGrowth = 0;
@@ -152,6 +160,19 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       error: () => this.sucursales = [],
     });
     this.loadData('month', undefined, undefined, this.selectedSucursalId || undefined);
+    this.cargarVendedores();
+    this.wsSubs = [
+      this.ws.on('venta_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('stock_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('caja_abierta').subscribe(() => this.refreshLive()),
+      this.ws.on('caja_cerrada').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_creado').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_estado_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_pago_actualizado').subscribe(() => this.refreshLive()),
+    ];
   }
 
   onTimeFilterChange(value: string): void {
@@ -160,6 +181,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.usingCustomRange = false;
       this.heroGrowthLabel = this.getGrowthLabel(value);
       this.loadData(value);
+      this.cargarVendedores();
     }
   }
 
@@ -190,11 +212,45 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     this.usingCustomRange = true;
     this.heroGrowthLabel = 'vs rango anterior';
     this.loadData(this.selectedPeriod, this.fechaInicioModel, this.fechaFinModel, this.selectedSucursalId || undefined);
+    this.cargarVendedores();
   }
 
   onSucursalFilterChange(value: string): void {
     this.selectedSucursalId = value || '';
     this.loadData(this.selectedPeriod, this.usingCustomRange ? this.fechaInicioModel : undefined, this.usingCustomRange ? this.fechaFinModel : undefined, this.selectedSucursalId || undefined);
+    this.cargarVendedores();
+  }
+
+  private cargarVendedores(): void {
+    const hoy = new Date();
+    let desde: Date;
+    if (this.usingCustomRange) {
+      desde = new Date(this.fechaInicioModel + 'T00:00:00');
+    } else {
+      switch (this.selectedPeriod) {
+        case 'today': desde = hoy; break;
+        case 'week': {
+          const dow = hoy.getDay();
+          const lunesOffset = dow === 0 ? 6 : dow - 1;
+          desde = new Date(hoy);
+          desde.setDate(hoy.getDate() - lunesOffset);
+          break;
+        }
+        case 'month': desde = new Date(hoy.getFullYear(), hoy.getMonth(), 1); break;
+        case 'year': desde = new Date(hoy.getFullYear(), 0, 1); break;
+        default: desde = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
+      }
+    }
+    const hasta = this.usingCustomRange ? this.fechaFinModel : this.formatDate(hoy);
+    const desdeStr = this.formatDate(desde);
+
+    this.dashboardService.getVendedoresReport(desdeStr, hasta, this.selectedSucursalId || undefined).subscribe({
+      next: (res) => {
+        this.vendedores = res.rows || [];
+        this.vendedoresTotalVentas = this.vendedores.reduce((sum, v) => sum + v.ventas_bs, 0);
+      },
+      error: () => { this.vendedores = []; this.vendedoresTotalVentas = 0; }
+    });
   }
 
   esAdmin(): boolean {
@@ -319,8 +375,18 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   ngOnDestroy(): void {
     this.dataSub?.unsubscribe();
     this.sucursalSub?.unsubscribe();
+    this.wsSubs.forEach(s => s.unsubscribe());
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
     if (this.chartFrame !== null) cancelAnimationFrame(this.chartFrame);
     this.destroyAllCharts();
+  }
+
+  private refreshLive(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.loadData(this.selectedPeriod, this.usingCustomRange ? this.fechaInicioModel : undefined, this.usingCustomRange ? this.fechaFinModel : undefined, this.selectedSucursalId || undefined);
+      this.cargarVendedores();
+    }, 600);
   }
 
   // ==================== DATA FLOW ====================

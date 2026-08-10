@@ -1,4 +1,4 @@
-import { Component, signal, computed, inject, effect } from '@angular/core';
+import { Component, OnDestroy, signal, computed, inject, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -12,6 +12,11 @@ import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { BarcodeScannerDialog } from '../../components/shared/barcode-scanner-dialog/barcode-scanner-dialog';
+import { WebSocketService } from '../../services/websocket.service';
+import { Subscription } from 'rxjs';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
+import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 // entradas agrupadas usan /movimientos/entradas-bulk
 
 interface ItemOperacion {
@@ -32,12 +37,13 @@ interface ItemOperacion {
   selector: 'app-operaciones',
   standalone: true,
   imports: [
-    CommonModule, FormsModule, MatIconModule, MatButtonModule, MatSnackBarModule, MatSelectModule, MatDialogModule
+    CommonModule, FormsModule, MatIconModule, MatButtonModule, MatSnackBarModule, MatSelectModule, MatDialogModule,
+    AutoSelectDirective,
   ],
   templateUrl: './operaciones.component.html',
   styleUrls: ['./operaciones.component.scss']
 })
-export class Operaciones {
+export class Operaciones implements OnDestroy {
 
   trackByItemId(_index: number, item: ItemOperacion) {
     return item.id;
@@ -68,6 +74,9 @@ export class Operaciones {
   private reportingService = inject(ReportingService);
   public authService = inject(AuthService);
   private filterPersistence = inject(FilterPersistenceService);
+  private ws = inject(WebSocketService);
+  private wsSubs: Subscription[] = [];
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   canOperarStock(): boolean {
     return this.authService.canModuleAction('operaciones', 'stock_ajustar');
@@ -77,6 +86,14 @@ export class Operaciones {
   canVerTransferencias(): boolean { return this.authService.canAccess(['operaciones']); }
   canVerHistorial(): boolean { return this.authService.canAccess(['operaciones']); }
   canRevisarSolicitudes(): boolean { return this.authService.canModuleAction('operaciones', 'stock_ajustar'); }
+
+  cargarSolicitudLabel(borrador: OperacionBorrador): string {
+    return this.canRevisarSolicitudes() && borrador.estado === 'enviado' ? 'Cargar a tabla' : 'Cargar';
+  }
+
+  puedeDescartarOperacionBorrador(borrador: OperacionBorrador): boolean {
+    return this.canRevisarSolicitudes() || borrador.estado === 'borrador' || borrador.estado === 'rechazado';
+  }
 
   constructor() {
     this.restoreFilters();
@@ -95,6 +112,21 @@ export class Operaciones {
         historialFechaFin: this.historialFechaFin()?.toISOString() ?? null,
       });
     });
+    this.wsSubs = [
+      this.ws.on('stock_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('solicitud_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('solicitud_actualizada').subscribe(() => this.refreshLive()),
+    ];
+  }
+
+  ngOnDestroy() {
+    this.wsSubs.forEach(s => s.unsubscribe());
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+  }
+
+  private refreshLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => this.loadData(), 500);
   }
 
   private restoreFilters() {
@@ -133,7 +165,6 @@ export class Operaciones {
   entradaFactura = signal<string>('');
   entradaItems = signal<ItemOperacion[]>([]);
   entradaActualizarPrecios = signal(false);
-  entradaCrearLote = signal(false);
   entradaObservacion = signal('');
 
   // Salida
@@ -155,7 +186,8 @@ export class Operaciones {
   operacionDetalleHist = signal<OperacionAgrupada | null>(null);
   operacionesHist = signal<OperacionAgrupada[]>([]);
   operacionBorradores = signal<OperacionBorrador[]>([]);
-  solicitudesAbiertas = signal(true);
+  operacionBorradorCargadoId = signal<string | null>(null);
+  solicitudesAbiertas = signal(false);
   operacionesHistFiltradas = computed(() => {
     const q = this.historialBusqueda().toLowerCase().trim();
     const tipo = this.filtroHistTipo();
@@ -250,26 +282,30 @@ export class Operaciones {
 
   onEntradaProveedorChange(proveedorId: string) {
     this.entradaProveedor.set(proveedorId);
-    this.syncCrearLoteDefault();
   }
 
   onEntradaFacturaChange(factura: string) {
     this.entradaFactura.set(factura);
-    this.syncCrearLoteDefault();
-  }
-
-  private syncCrearLoteDefault() {
-    this.entradaCrearLote.set(!!(this.entradaProveedor() || this.entradaFactura().trim()));
   }
 
   limpiarListaProductos(tab: number) {
     const items = tab === 1 ? this.salidaItems() : tab === 2 ? this.tfItems() : this.entradaItems();
     if (items.length === 0) return;
-    if (!window.confirm('¿Limpiar la lista de productos? La cabecera se mantiene.')) return;
-
-    if (tab === 1) this.salidaItems.set([]);
-    else if (tab === 2) this.tfItems.set([]);
-    else this.entradaItems.set([]);
+    this.dialog.open(ConfirmDialog, {
+      width: '520px',
+      data: {
+        title: 'Limpiar lista',
+        message: '¿Limpiar la lista de productos? La cabecera se mantiene.',
+        confirmText: 'Limpiar',
+        icon: 'backspace',
+      }
+    }).afterClosed().subscribe(ok => {
+      if (!ok) return;
+      if (tab === 1) this.salidaItems.set([]);
+      else if (tab === 2) this.tfItems.set([]);
+      else this.entradaItems.set([]);
+      this.operacionBorradorCargadoId.set(null);
+    });
   }
 
   private tipoOperacionActual(): 'entrada' | 'salida' | 'transferencia' {
@@ -292,7 +328,7 @@ export class Operaciones {
         numero_factura: this.entradaFactura() || undefined,
         observaciones: this.entradaObservacion() || undefined,
         actualizar_precios: this.entradaActualizarPrecios(),
-        crear_lote: this.entradaCrearLote(),
+        crear_lote: true,
         items: this.entradaItems().map(item => ({ ...item })),
       };
     }
@@ -343,6 +379,7 @@ export class Operaciones {
   }
 
   cargarOperacionBorrador(borrador: OperacionBorrador) {
+    this.operacionBorradorCargadoId.set(borrador.id);
     const payload = borrador.payload;
     const items = (payload.items || []).map((item: any) => ({
       id: item.id || this.generarItemId(),
@@ -363,7 +400,6 @@ export class Operaciones {
       this.entradaFactura.set(payload.numero_factura || '');
       this.entradaObservacion.set(payload.observaciones || '');
       this.entradaActualizarPrecios.set(!!payload.actualizar_precios);
-      this.entradaCrearLote.set(payload.crear_lote !== false);
       this.entradaItems.set(items);
     } else if (borrador.tipo_operacion === 'salida') {
       this.activeTab.set(1);
@@ -405,20 +441,36 @@ export class Operaciones {
   }
 
   rechazarOperacionBorrador(borrador: OperacionBorrador) {
-    const respuesta = window.prompt('Motivo del rechazo') || undefined;
-    this.inventarioService.rechazarOperacionBorrador(borrador.id, respuesta).subscribe({
-      next: () => {
-        this.toast('Solicitud rechazada', 'success');
-        this.loadOperacionBorradores();
-      },
-      error: err => this.toast(getErrorMessage(err, 'Error al rechazar solicitud'), 'error'),
+    this.dialog.open(InputDialog, {
+      width: '560px',
+      data: {
+        title: 'Rechazar solicitud',
+        label: 'Motivo del rechazo',
+        placeholder: 'Describe el motivo...',
+        confirmText: 'Rechazar',
+        tone: 'danger',
+        icon: 'block',
+        rows: 3,
+      }
+    }).afterClosed().subscribe(respuesta => {
+      if (respuesta === null || respuesta === undefined) return;
+      this.inventarioService.rechazarOperacionBorrador(borrador.id, respuesta || undefined).subscribe({
+        next: () => {
+          this.toast('Solicitud rechazada', 'success');
+          this.loadOperacionBorradores();
+        },
+        error: err => this.toast(getErrorMessage(err, 'Error al rechazar solicitud'), 'error'),
+      });
     });
   }
 
   eliminarOperacionBorrador(borrador: OperacionBorrador) {
     this.inventarioService.deleteOperacionBorrador(borrador.id).subscribe({
       next: () => {
-        this.toast('Borrador eliminado', 'success');
+        if (this.operacionBorradorCargadoId() === borrador.id) {
+          this.operacionBorradorCargadoId.set(null);
+        }
+        this.toast('Solicitud descartada', 'success');
         this.loadOperacionBorradores();
       },
       error: err => this.toast(getErrorMessage(err, 'Error al eliminar borrador'), 'error'),
@@ -567,6 +619,14 @@ export class Operaciones {
       targetItems.push(nuevoItem);
     }
 
+    if (tab === 0 && producto.proveedor_id) {
+      if (!this.entradaProveedor()) {
+        this.entradaProveedor.set(producto.proveedor_id);
+      } else if (this.entradaProveedor() !== producto.proveedor_id) {
+        this.toast(`El producto "${producto.nombre}" tiene un proveedor distinto al seleccionado`);
+      }
+    }
+
     switch (tab) {
       case 0:
         this.entradaItems.set(targetItems);
@@ -657,6 +717,14 @@ export class Operaciones {
         equivalencia_litros: Number(producto.equivalencia_litros) || 0,
       };
       targetItems.push(nuevoItem);
+    }
+
+    if (tab === 0 && producto.proveedor_id) {
+      if (!this.entradaProveedor()) {
+        this.entradaProveedor.set(producto.proveedor_id);
+      } else if (this.entradaProveedor() !== producto.proveedor_id) {
+        this.toast(`El producto "${producto.nombre}" tiene un proveedor distinto al seleccionado`);
+      }
     }
 
     // Actualizar según tab
@@ -772,7 +840,7 @@ export class Operaciones {
         precio_compra: item.precio_compra,
         precio_venta: item.precio_venta,
         actualizar_precios: this.entradaActualizarPrecios(),
-        crear_lote: this.entradaCrearLote(),
+        crear_lote: true,
         nota: notaBulk
       }))
     };
@@ -782,8 +850,8 @@ export class Operaciones {
         this.loading.set(false);
         if (res.fallidos === 0) {
           this.toast(`Entrada procesada: ${res.exitosos} items`, 'success');
-          this.limpiarEntrada();
-          this.loadData();
+          this.limpiarEntrada(false);
+          this.descartarOperacionBorradorProcesado();
         } else {
           this.toast(`Procesado con errores: ${res.exitosos} ok, ${res.fallidos} fail`, 'error');
           if (res.mensajes.length) {
@@ -835,8 +903,8 @@ export class Operaciones {
         this.loading.set(false);
         if (res.fallidos === 0) {
           this.toast(`Salida procesada: ${res.exitosos} items`, 'success');
-          this.limpiarSalida();
-          this.loadData();
+          this.limpiarSalida(false);
+          this.descartarOperacionBorradorProcesado();
         } else {
           this.toast(`Procesado con errores: ${res.exitosos} ok, ${res.fallidos} fail`, 'error');
         }
@@ -890,8 +958,8 @@ export class Operaciones {
           next: () => {
             this.loading.set(false);
             this.toast('Transferencia completada', 'success');
-            this.limpiarTransferencia();
-            this.loadData();
+            this.limpiarTransferencia(false);
+            this.descartarOperacionBorradorProcesado();
           },
           error: (err) => {
             this.loading.set(false);
@@ -906,29 +974,48 @@ export class Operaciones {
     });
   }
 
-  limpiarEntrada() {
+  limpiarEntrada(clearBorrador = true) {
     this.entradaAlmacen.set('');
     this.entradaProveedor.set('');
     this.entradaFactura.set('');
     this.entradaItems.set([]);
     this.entradaActualizarPrecios.set(false);
-    this.entradaCrearLote.set(false);
     this.entradaObservacion.set('');
+    if (clearBorrador) this.operacionBorradorCargadoId.set(null);
   }
 
-  limpiarSalida() {
+  limpiarSalida(clearBorrador = true) {
     this.salidaAlmacen.set('');
     this.salidaMotivo.set('');
     this.salidaObservaciones.set('');
     this.salidaItems.set([]);
+    if (clearBorrador) this.operacionBorradorCargadoId.set(null);
   }
 
-  limpiarTransferencia() {
+  limpiarTransferencia(clearBorrador = true) {
     this.tfOrigen.set('');
     this.tfDestino.set('');
     this.tfResponsable.set('');
     this.tfNota.set('');
     this.tfItems.set([]);
+    if (clearBorrador) this.operacionBorradorCargadoId.set(null);
+  }
+
+  private descartarOperacionBorradorProcesado() {
+    const borradorId = this.operacionBorradorCargadoId();
+    if (!borradorId) {
+      this.loadData();
+      return;
+    }
+
+    this.operacionBorradorCargadoId.set(null);
+    this.inventarioService.deleteOperacionBorrador(borradorId).subscribe({
+      next: () => this.loadData(),
+      error: err => {
+        this.toast(getErrorMessage(err, 'La operación se procesó, pero no se pudo descartar la solicitud'), 'error');
+        this.loadData();
+      },
+    });
   }
 
   toast(message: string, type: 'success' | 'error' = 'success') {

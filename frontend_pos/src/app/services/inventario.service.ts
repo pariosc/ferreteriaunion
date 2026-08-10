@@ -15,11 +15,13 @@ export interface Producto {
   marca?: string;
   precio_compra: number;
   precio_venta: number;
+  precio_venta_minimo?: number;
+  margen_minimo_porcentaje?: number;
   precio?: number;
   unidad: string;
   stock_minimo: number;
   controlar_stock?: boolean;
-  equivalencia_litros?: number;
+  equivalencia_litros?: number | null;
   usa_conversion?: boolean;
   unidad_venta?: string;
   factor_conversion?: number;
@@ -27,6 +29,17 @@ export interface Producto {
   esta_activo: boolean;
   imagen_url?: string;
   stock?: number;
+  componentes_venta?: ProductoComponenteVenta[];
+}
+
+export interface ProductoComponenteVenta {
+  id?: string;
+  producto_principal_id?: string;
+  producto_componente_id: string;
+  producto_componente_nombre?: string;
+  producto_componente_codigo?: string;
+  cantidad_por_unidad: number;
+  esta_activo?: boolean;
 }
 
 export interface LoteItem {
@@ -93,8 +106,8 @@ export interface HistorialPrecio {
 export interface Categoria {
   id: string;
   nombre: string;
-  padre_id?: string;
   controlar_stock_default?: boolean;
+  tipo_uso?: 'preparado' | 'base' | 'catalizador' | null;
   color_pastel?: string;
 }
 
@@ -126,6 +139,8 @@ export interface MovimientoStock {
   tipo: string;
   ref_id?: string;
   producto_id: string;
+  producto_nombre?: string;
+  producto_codigo?: string;
   almacen_id: string;
   cantidad: number;
   precio_compra?: number;
@@ -333,6 +348,7 @@ export class InventarioService {
   getLotes(filtros?: {
     productoId?: string;
     almacenId?: string;
+    soloConStock?: boolean;
     search?: string;
     fechaDesde?: string;
     fechaHasta?: string;
@@ -343,6 +359,7 @@ export class InventarioService {
     const p = new URLSearchParams();
     if (filtros?.productoId) p.append('producto_id', filtros.productoId);
     if (filtros?.almacenId)  p.append('almacen_id', filtros.almacenId);
+    if (filtros?.soloConStock) p.append('solo_con_stock', 'true');
     if (filtros?.search)     p.append('search', filtros.search);
     if (filtros?.fechaDesde) p.append('fecha_desde', filtros.fechaDesde);
     if (filtros?.fechaHasta) p.append('fecha_hasta', filtros.fechaHasta);
@@ -418,6 +435,22 @@ export class InventarioService {
       this.stockCache.set(key, this.http.get<any[]>(`${this.apiUrl}/stock/detallado`, { params }).pipe(shareReplay(1)));
     }
     return this.stockCache.get(key)!;
+  }
+
+  invalidarStock() {
+    this.stockCache.clear();
+  }
+
+  ignorarAlerta(stockId: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/stock/${stockId}/ignorar-alerta`, {});
+  }
+
+  restaurarAlerta(stockId: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/stock/${stockId}/restaurar-alerta`, {});
+  }
+
+  restaurarAlertasTodas(): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/stock/alertas/restaurar-todas`, {});
   }
 
   // Movimientos de stock
@@ -641,4 +674,77 @@ export class InventarioService {
   }
 
   // Nota: se removio importacion/plantilla de compras por Excel.
+
+  // ─── Conteo Físico ───
+  getConteos(almacen_id?: string, estado?: string): Observable<ConteoFisico[]> {
+    const params = new URLSearchParams();
+    if (almacen_id) params.append('almacen_id', almacen_id);
+    if (estado) params.append('estado', estado);
+    const url = `${this.apiUrl}/conteos`;
+    const qs = params.toString();
+    return this.http.get<ConteoFisico[]>(`${qs ? `${url}?${qs}` : url}`);
+  }
+
+  getConteo(id: string): Observable<ConteoFisico> {
+    return this.http.get<ConteoFisico>(`${this.apiUrl}/conteos/${id}`);
+  }
+
+  crearConteo(data: { almacen_id: string; incluir_sin_stock: boolean }): Observable<ConteoFisico> {
+    return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos`, data);
+  }
+
+  iniciarConteo(id: string, data: { almacen_id: string; incluir_sin_stock: boolean }): Observable<ConteoFisico> {
+    return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos/${id}/iniciar`, data);
+  }
+
+  guardarLineasConteo(id: string, lineas: ConteoLineaUpdate[]): Observable<ConteoFisico> {
+    return this.http.put<ConteoFisico>(`${this.apiUrl}/conteos/${id}/lineas`, { lineas });
+  }
+
+  completarConteo(id: string, nota?: string): Observable<ConteoFisico> {
+    return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos/${id}/completar`, { nota: nota || null });
+  }
+
+  anularConteo(id: string): Observable<ConteoFisico> {
+    return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos/${id}/anular`, {});
+  }
+
+}
+
+export interface ConteoFisico {
+  id: string;
+  almacen_id: string;
+  almacen_nombre: string;
+  usuario_id: string;
+  usuario_nombre: string;
+  sucursal_id: string;
+  estado: 'borrador' | 'en_progreso' | 'completado' | 'anulado';
+  numero: string | null;
+  nota: string | null;
+  creado_en: string;
+  actualizado_en: string;
+  iniciado_en: string | null;
+  completado_en: string | null;
+  anulado_en: string | null;
+  total_productos: number;
+  total_contados: number;
+  total_sobrantes: number;
+  total_faltantes: number;
+  detalles: ConteoDetalleItem[];
+}
+
+export interface ConteoDetalleItem {
+  id: string;
+  producto_id: string;
+  producto_nombre: string;
+  producto_codigo: string;
+  producto_unidad: string;
+  stock_sistema: number;
+  cantidad_contada: number | null;
+  diferencia: number | null;
+}
+
+export interface ConteoLineaUpdate {
+  producto_id: string;
+  cantidad_contada: number | null;
 }

@@ -1,4 +1,4 @@
-import { Component, OnInit, ViewChild } from '@angular/core';
+import { Component, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatCardModule } from '@angular/material/card';
 import { MatIconModule } from '@angular/material/icon';
@@ -21,6 +21,8 @@ import { RolesManagerDialog } from './roles-manager-dialog';
 import { AuthService } from '../../services/auth.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { LiveRefreshService } from '../../services/live-refresh.service';
+import { Subscription } from 'rxjs';
 
 @Component({
   selector: 'app-usuarios',
@@ -207,7 +209,7 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
     .rol-almacenista { background: rgba(100, 100, 100, 0.15); color: #B0B0B0; }
   `]
 })
-export class Usuarios implements OnInit {
+export class Usuarios implements OnInit, OnDestroy {
   displayedColumns: string[] = ['nombre_usuario', 'nombre_completo', 'rol', 'sucursal', 'esta_activo', 'acciones'];
   dataSource = new MatTableDataSource<Usuario>();
   rolesList: string[] = [];
@@ -216,17 +218,31 @@ export class Usuarios implements OnInit {
   filterRol = 'todos';
 
   @ViewChild(MatPaginator) paginator!: MatPaginator;
+  private liveSub?: Subscription;
 
   constructor(
     private usuariosService: UsuariosService,
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
-    public authService: AuthService
+    public authService: AuthService,
+    private liveRefresh: LiveRefreshService
   ) {}
 
   ngOnInit() {
     this.loadUsuarios();
     this.loadRoles();
+    this.liveSub = this.liveRefresh.register({
+      events: ['usuario_creado', 'usuario_actualizado', 'usuario_eliminado', 'rol_creado', 'rol_actualizado', 'rol_eliminado'],
+      scopes: ['usuarios', 'roles'],
+      refresh: () => {
+        this.loadUsuarios();
+        this.loadRoles();
+      },
+    });
+  }
+
+  ngOnDestroy() {
+    this.liveSub?.unsubscribe();
   }
 
   loadUsuarios() {

@@ -1,0 +1,110 @@
+<div class="inv-page" [class.inv-page-embedded]="embedded">
+  <div class="page-header" *ngIf="!embedded">
+    <div class="header-left">
+      <div class="header-icon">
+        <mat-icon>price_change</mat-icon>
+      </div>
+      <div>
+        <h1 class="page-title">Actualizar Precios</h1>
+        <p class="page-sub">Edición rápida de precios de compra, venta y mínimos</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="main-card">
+    <!-- Toolbar -->
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <div class="search-box">
+          <mat-icon>search</mat-icon>
+          <input type="text" placeholder="Buscar producto..." [ngModel]="searchTerm()" (ngModelChange)="searchTerm.set($event)">
+        </div>
+        <select class="filter-select" [ngModel]="categoriaFiltro()" (ngModelChange)="categoriaFiltro.set($event)">
+          <option value="">Todas las categorías</option>
+          <option *ngFor="let cat of categorias()" [value]="cat.id">{{ cat.nombre }}</option>
+        </select>
+      </div>
+      <div class="toolbar-right">
+        <div class="porcentaje-group">
+          <input type="number" class="pct-input" placeholder="+/- %" step="0.1"
+            [ngModel]="porcentajeAumento()" (ngModelChange)="porcentajeAumento.set($event)">
+          <button class="btn-secondary" (click)="aplicarPorcentaje()" [disabled]="seleccionadosCount === 0">
+            <mat-icon>percent</mat-icon> Aplicar a {{ seleccionadosCount }} seleccionados
+          </button>
+        </div>
+        <button class="btn-primary" (click)="guardarCambios()" [disabled]="modificadosCount === 0 || saving()">
+          <mat-icon>{{ saving() ? 'hourglass_empty' : 'save' }}</mat-icon>
+          {{ saving() ? 'Guardando...' : 'Guardar ' + modificadosCount + ' cambios' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Status bar -->
+    <div class="status-bar">
+      <span class="hint"><mat-icon>info_outline</mat-icon> El costo (P. Compra) lo gestiona el sistema según los lotes/entradas; aquí solo se editan precios de venta, mínimo y margen.</span>
+    </div>
+    <div class="status-bar" *ngIf="seleccionadosCount > 0 || modificadosCount > 0">
+      <span *ngIf="seleccionadosCount > 0"><mat-icon>check_circle</mat-icon> {{ seleccionadosCount }} seleccionados</span>
+      <span *ngIf="modificadosCount > 0" class="mod-badge"><mat-icon>edit</mat-icon> {{ modificadosCount }} modificados sin guardar</span>
+    </div>
+
+    <!-- Table -->
+    <div class="table-container">
+      <table class="precios-table" *ngIf="!loading(); else loadingTpl">
+        <thead>
+          <tr>
+            <th class="col-check">
+              <input type="checkbox" [checked]="selectAll()" (change)="toggleSelectAll()" title="Seleccionar todos visibles">
+            </th>
+            <th class="col-prod">Producto</th>
+            <th class="col-cat">Categoría</th>
+            <th class="col-num">P. Compra Bs</th>
+            <th class="col-num">P. Venta Bs</th>
+            <th class="col-num">P. Mínimo Bs</th>
+            <th class="col-num">Margen %</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let p of productosFiltrados; trackBy: trackById" [class.row-modified]="p.modificado">
+            <td class="col-check">
+              <input type="checkbox" [checked]="p.selected" (change)="toggleProducto(p)">
+            </td>
+            <td class="col-prod">
+              <span class="prod-name">{{ p.nombre }}</span>
+              <span class="prod-code">{{ p.codigo }}</span>
+            </td>
+            <td class="col-cat">{{ p.categoria_nombre }}</td>
+            <td class="col-num">
+              <input type="number" class="cell-input" step="0.01" min="0" readonly
+                [ngModel]="p.precio_compra" title="Costo gestionado por lotes/entradas">
+            </td>
+            <td class="col-num">
+              <input type="number" class="cell-input" step="0.01" min="0"
+                [ngModel]="p.precio_venta" (ngModelChange)="p.precio_venta = $event; onPrecioChange(p)">
+            </td>
+            <td class="col-num">
+              <input type="number" class="cell-input" step="0.01" min="0"
+                [ngModel]="p.precio_venta_minimo" (ngModelChange)="p.precio_venta_minimo = $event; onPrecioChange(p)"
+                placeholder="—">
+            </td>
+            <td class="col-num">
+              <input type="number" class="cell-input" step="0.1" min="0"
+                [ngModel]="p.margen_minimo_porcentaje" (ngModelChange)="p.margen_minimo_porcentaje = $event; onPrecioChange(p)"
+                placeholder="0">
+            </td>
+          </tr>
+          <tr *ngIf="productosFiltrados.length === 0">
+            <td colspan="7" class="empty-row">No se encontraron productos</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <ng-template #loadingTpl>
+        <div class="loading-state">
+          <mat-icon>hourglass_empty</mat-icon>
+          <span>Cargando productos...</span>
+        </div>
+      </ng-template>
+    </div>
+  </div>
+</div>

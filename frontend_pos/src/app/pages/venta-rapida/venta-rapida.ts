@@ -1,6 +1,6 @@
 import { Component, ViewChild, ElementRef, AfterViewInit, OnDestroy, HostListener, signal, computed, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, ReactiveFormsModule, FormControl } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
@@ -12,7 +12,8 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
-import { VentasService, ClienteBusqueda, OrdenEnEsperaResponse } from '../../services/ventas.service';
+import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
+import { EnviarOrdenRequest, OrdenDestinatario, VentasService, ClienteBusqueda, OrdenEnEsperaResponse } from '../../services/ventas.service';
 import { PreparadosService, OrdenPreparado } from '../../services/preparados.service';
 import { ReportingService } from '../../services/reporting.service';
 import { AuthService } from '../../services/auth.service';
@@ -20,11 +21,15 @@ import { FilterPersistenceService } from '../../services/filter-persistence.serv
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { PosSession, PosSessionService } from '../../services/pos-session.service';
 import { SyncStatusService } from '../../services/sync-status.service';
+import { WebSocketService } from '../../services/websocket.service';
+import { DeliveryProformaPayload, DeliveryService } from '../../services/delivery.service';
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import { getErrorMessage } from '../../utils/http-error';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
-import { forkJoin, Subscription } from 'rxjs';
+import { forkJoin, Subscription, of } from 'rxjs';
+import { debounceTime, switchMap } from 'rxjs/operators';
 
 interface Producto {
   id: string;
@@ -35,9 +40,13 @@ interface Producto {
   stock: number;
   categoria: string;
   categoria_id?: string;
+  categoria_tipo_uso?: 'preparado' | 'base' | 'catalizador' | null;
   color_pastel?: string;
   unidad: string;
   costo?: number;
+  precio_compra?: number;
+  precio_venta_minimo?: number;
+  margen_minimo_porcentaje?: number;
   controlar_stock?: boolean;
   equivalencia_litros?: number;
   usa_conversion?: boolean;
@@ -46,6 +55,15 @@ interface Producto {
   codigo_barras?: string;
   imagen_url?: string;
   esPreparado?: boolean;
+  componentes_venta?: ProductoComponenteVenta[];
+}
+
+interface ProductoComponenteVenta {
+  producto_componente_id: string;
+  producto_componente_nombre?: string;
+  producto_componente_codigo?: string;
+  cantidad_por_unidad: number;
+  esta_activo?: boolean;
 }
 
 interface CarritoItem {
@@ -59,6 +77,9 @@ interface CarritoItem {
   nota_adicional?: string;
   codigo_manual?: string;
   cantidadLibreLitros?: boolean;
+  esComponenteAuto?: boolean;
+  productoPrincipalId?: string | null;
+  componenteDesemparejado?: boolean;
 }
 
 interface Categoria {
@@ -72,6 +93,7 @@ interface Cliente {
   id: string;
   nombre_completo: string;
   nit?: string;
+  telefono?: string;
 }
 
 type NumericPadTargetType = 'price' | 'qty' | 'gallon' | 'received';
@@ -84,7 +106,7 @@ interface NumericPadTarget {
 export interface OrdenEnEspera {
   id: string;
   fecha: string;
-  cliente: { id: string; nombre_completo: string; nit?: string } | null;
+  cliente: { id: string; nombre_completo: string; nit?: string; telefono?: string } | null;
   items: {
     producto: Producto;
     cantidad: number;
@@ -104,11 +126,11 @@ export interface OrdenEnEspera {
 @Component({
   selector: 'app-venta-rapida',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatIconModule, MatButtonModule, MatDividerModule, MatTooltipModule, MatBadgeModule, MatFormFieldModule, MatInputModule, MatDialogModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatIconModule, MatButtonModule, MatDividerModule, MatTooltipModule, MatBadgeModule, MatFormFieldModule, MatInputModule, MatDialogModule, MatAutocompleteModule, AutoSelectDirective],
   template: `
 
 <!-- ═══ FASE 1: SELECTOR DE CLIENTE MÓVIL ═══ -->
-<ng-container *ngIf="isMobileView && !mobileClientConfirmed">
+<ng-container *ngIf="isMobileView && !mobileClientConfirmed && !isDeliveryMode">
   <div class="mobile-client-pick">
     <div class="client-pick-header">
       <mat-icon>person</mat-icon>
@@ -282,19 +304,19 @@ export interface OrdenEnEspera {
               {{ p.precio > 0 ? 'Bs ' + (usaConversionUnidad(p) ? (p.precio / (p.factor_conversion || 1) | number:'1.2-2') : p.precio) : 'Precio Variable' }}<span class="price-unit" *ngIf="p.precio > 0 && usaConversionUnidad(p)">/{{ p.unidad_venta || 'u' }}</span>
             </span>
             <span class="stock-badge servicio-badge" *ngIf="p.controlar_stock === false">∞ LIBRE</span>
-            <span class="stock-badge" style="background:#EEE; color:#666;" *ngIf="p.controlar_stock !== false && p.stock === 0">AGOTADO</span>
-
-            <!-- Agotado badge -->
-            <span class="stock-badge agotado-badge" *ngIf="p.stock === 0 && p.controlar_stock !== false">AGOTADO</span>
-
-            <!-- Stock bajo -->
-            <span class="stock-badge warn-badge" *ngIf="p.stock > 0 && p.stock <= 3 && p.controlar_stock !== false">{{ p.stock }} restantes</span>
+            <span class="stock-badge"
+              *ngIf="p.controlar_stock !== false"
+              [class.agotado-badge]="stockParaMostrar(p) <= 0"
+              [class.warn-badge]="stockParaMostrar(p) > 0 && stockParaMostrar(p) <= 3"
+              [class.stock-ok-badge]="stockParaMostrar(p) > 3">
+              {{ stockTexto(p) }}
+            </span>
 
             <!-- Controles cantidad -->
             <div class="qty-controls" *ngIf="getCantidadEnCarrito(p) > 0" (click)="$event.stopPropagation()">
               <button class="qty-btn minus"
                 (click)="cambiarCantidadCarrito(p, -getPasoCantidad(p))" [disabled]="!canVender()">−</button>
-              <span class="qty-num">{{ usaConversionUnidad(p) ? (getCantidadEnCarrito(p) | number:'1.0-3') + ' ' + (p.unidad_venta || 'u') : (esProductoLiquido(p) ? formatCantidadComercial(getCantidadEnCarrito(p)) : formatCantidad(getCantidadEnCarrito(p))) }}</span>
+              <span class="qty-num">{{ formatCantidadDisplay(p) }}</span>
               <button class="qty-btn plus"
                 (click)="cambiarCantidadCarrito(p, getPasoCantidad(p))" [disabled]="!canVender()">+</button>
             </div>
@@ -321,11 +343,11 @@ export interface OrdenEnEspera {
       <div class="cart-title">
         <mat-icon>shopping_cart</mat-icon>
         <span>{{ carrito.length }} Producto{{ carrito.length !== 1 ? 's' : '' }}</span>
-        <span class="orden-num">#{{ numeroOrden }}</span>
-        <button class="cart-sync-btn" (click)="abrirSyncModal()" matTooltip="Sincronizar carrito">
+        <span class="orden-num">{{ isDeliveryMode ? 'Delivery' : '#' + numeroOrden }}</span>
+        <button class="cart-sync-btn" *ngIf="!isDeliveryMode" (click)="abrirSyncModal()" matTooltip="Sincronizar carrito">
           <mat-icon>sync</mat-icon>
         </button>
-        <button *ngIf="isMobileView" class="change-client-btn" (click)="cambiarClienteMobile()" matTooltip="Cambiar cliente">
+        <button *ngIf="isMobileView && !isDeliveryMode" class="change-client-btn" (click)="cambiarClienteMobile()" matTooltip="Cambiar cliente">
           <mat-icon>edit</mat-icon>
         </button>
         <button class="cart-clear-btn" *ngIf="carrito.length > 0" (click)="nuevaVenta()" matTooltip="Limpiar carrito">
@@ -335,11 +357,22 @@ export interface OrdenEnEspera {
           <mat-icon>close</mat-icon>
         </button>
       </div>
-      <div class="cliente-controls" *ngIf="!isMobileView">
-        <select [(ngModel)]="clienteSeleccionado" (ngModelChange)="onClienteChange($event)" class="cliente-select">
-          <option [ngValue]="null">Consumidor Final</option>
-          <option *ngFor="let c of clientes()" [ngValue]="c">{{ c.nombre_completo }}</option>
-        </select>
+      <div class="delivery-reference" *ngIf="isDeliveryMode">
+        <label>Nombre referencial</label>
+        <input [(ngModel)]="deliveryNombreReferencial" placeholder="Ej: Juan taller zona norte">
+      </div>
+      <div class="cliente-controls" *ngIf="!isMobileView && !isDeliveryMode">
+        <mat-form-field appearance="outline" class="cliente-autocomplete">
+          <mat-label>Cliente</mat-label>
+          <input matInput [formControl]="clienteSearch" [matAutocomplete]="autoCliente" placeholder="Buscar/seleccionar cliente">
+          <button *ngIf="clienteSeleccionado" matSuffix mat-icon-button type="button" (click)="clearClienteSelection()" aria-label="Limpiar cliente"><mat-icon>close</mat-icon></button>
+          <mat-autocomplete #autoCliente="matAutocomplete" (opened)="onClienteAutocompleteOpened()" (optionSelected)="onClienteAutocompleteSelected($event)">
+            <mat-option *ngFor="let c of clientesFiltradosAutocomplete()" [value]="c">
+              <span>{{ c.nombre_completo }}</span>
+              <small class="client-nit" *ngIf="c.nit"> · {{ c.nit }}</small>
+            </mat-option>
+          </mat-autocomplete>
+        </mat-form-field>
          <button class="btn-nuevo-cliente" (click)="showClienteModal = true"
            matTooltip="Agregar nuevo cliente"
            >
@@ -408,6 +441,7 @@ export interface OrdenEnEspera {
           <div class="item-info">
             <div class="item-name-row">
               <span class="item-name">{{ item.producto.nombre }}</span>
+              <span class="item-code" *ngIf="item.esComponenteAuto">Incluido</span>
               <!-- Color/nota inline para preparados o libre stock -->
               <div class="nota-wrap" *ngIf="item.producto.controlar_stock === false || item.producto.esPreparado">
                 <div class="nota-fields">
@@ -437,8 +471,12 @@ export interface OrdenEnEspera {
               </div>
             </div>
             <span class="item-code">{{ item.producto.codigo }}</span>
+            <button class="btn-outline-xs" *ngIf="tieneComponentesVenta(item) && !item.componenteDesemparejado" (click)="desemparejarComponentes(item)">
+              Desemparejar catalizador
+            </button>
+            <span class="item-code" *ngIf="tieneComponentesVenta(item) && item.componenteDesemparejado">Catalizador desemparejado</span>
           </div>
-          <button class="item-delete" (click)="eliminarItem(i)" matTooltip="Eliminar" [disabled]="!canVender()">×</button>
+          <button class="item-delete" (click)="eliminarItem(i)" matTooltip="Eliminar" [disabled]="!canVender() || !!item.esComponenteAuto">×</button>
         </div>
 
         <div class="item-bottom">
@@ -454,13 +492,13 @@ export interface OrdenEnEspera {
               [readonly]="isMobileView"
               (click)="openNumericPad('price', item)"
               matTooltip="Precio negociado"
-              [disabled]="!canVender()">
+              [disabled]="!canVender() || !!item.esComponenteAuto">
           </div>
 
           <!-- Cantidad editable -->
           <ng-container *ngIf="usaConversionUnidad(item.producto); else liquidBlock">
             <div class="qty-row">
-              <button class="qty-sm minus" (click)="cambiarCantidad(item, -getPasoCantidad(item.producto))" [disabled]="!canVender()">−</button>
+              <button class="qty-sm minus" (click)="cambiarCantidad(item, -getPasoCantidad(item.producto))" [disabled]="!canVender() || !!item.esComponenteAuto">−</button>
               <input type="number"
                 class="qty-decimal-input"
                 [value]="item.cantidad"
@@ -471,16 +509,16 @@ export interface OrdenEnEspera {
                 [readonly]="isMobileView"
                 (click)="openNumericPad('qty', item)"
                 matTooltip="{{ item.producto.unidad_venta || '' }}"
-                [disabled]="!canVender()">
+                [disabled]="!canVender() || !!item.esComponenteAuto">
               <span class="qty-suffix">{{ item.producto.unidad_venta || 'u' }}</span>
-              <button class="qty-sm plus" (click)="cambiarCantidad(item, getPasoCantidad(item.producto))" [disabled]="!canVender()">+</button>
+              <button class="qty-sm plus" (click)="cambiarCantidad(item, getPasoCantidad(item.producto))" [disabled]="!canVender() || !!item.esComponenteAuto">+</button>
             </div>
           </ng-container>
           <ng-template #liquidBlock>
             <ng-container *ngIf="esProductoLiquido(item.producto); else cantidadNormal">
               <div class="liquid-block" [attr.data-liquid-product-id]="item.producto.id">
                 <div class="qty-row qty-row-liquid">
-                  <button class="qty-sm minus" (click)="cambiarCantidad(item, -getPasoCantidad(item.producto))" [disabled]="!canVender()">−</button>
+                  <button class="qty-sm minus" (click)="cambiarCantidad(item, -getPasoCantidad(item.producto))" [disabled]="!canVender() || !!item.esComponenteAuto">−</button>
                   <input type="number"
                     class="qty-gallon-input"
                     [ngModel]="getGalonesEnteros(item.cantidad)"
@@ -491,16 +529,16 @@ export interface OrdenEnEspera {
                     [readonly]="isMobileView"
                     (click)="openNumericPad('gallon', item)"
                     matTooltip="Galones enteros"
-                    [disabled]="!canVender()">
+                    [disabled]="!canVender() || !!item.esComponenteAuto">
                   <span class="qty-suffix">g</span>
                   <select class="qty-frac-select"
                     [ngModel]="getSelectorFraccionCantidad(item)"
                     (ngModelChange)="onFraccionLiquidaChange(item, $event)"
                     matTooltip="Fracción"
-                    [disabled]="!canVender()">
+                    [disabled]="!canVender() || !!item.esComponenteAuto">
                     <option *ngFor="let f of fraccionesGalon" [ngValue]="f.value">{{ f.label }}</option>
                   </select>
-                  <button class="qty-sm plus" (click)="cambiarCantidad(item, getPasoCantidad(item.producto))" [disabled]="!canVender()">+</button>
+                  <button class="qty-sm plus" (click)="cambiarCantidad(item, getPasoCantidad(item.producto))" [disabled]="!canVender() || !!item.esComponenteAuto">+</button>
                 </div>
                 <div class="free-liters-row" *ngIf="item.cantidadLibreLitros">
                   <span>Litros libres</span>
@@ -511,7 +549,7 @@ export interface OrdenEnEspera {
                     min="0.001"
                     step="0.001"
                     placeholder="0.000"
-                    [disabled]="!canVender()">
+                    [disabled]="!canVender() || !!item.esComponenteAuto">
                   <strong>L</strong>
                 </div>
               </div>
@@ -520,7 +558,7 @@ export interface OrdenEnEspera {
 
           <ng-template #cantidadNormal>
             <div class="qty-row">
-              <button class="qty-sm minus" (click)="cambiarCantidad(item, -getPasoCantidad(item.producto))" [disabled]="!canVender()">−</button>
+              <button class="qty-sm minus" (click)="cambiarCantidad(item, -getPasoCantidad(item.producto))" [disabled]="!canVender() || !!item.esComponenteAuto">−</button>
               <input type="number"
                 class="qty-decimal-input"
                 [value]="item.cantidad"
@@ -529,10 +567,9 @@ export interface OrdenEnEspera {
                 min="0.001"
                 placeholder="0"
                 [readonly]="isMobileView"
-                (click)="openNumericPad('qty', item)"
-                matTooltip="Cantidad"
-                [disabled]="!canVender()">
-              <button class="qty-sm plus" (click)="cambiarCantidad(item, getPasoCantidad(item.producto))" [disabled]="!canVender()">+</button>
+                (click)="openNumericPad('qty', item)">
+              <span *ngIf="normalizarUnidad(item.producto.unidad) === 'litro'" class="qty-suffix">L</span>
+              <button class="qty-sm plus" (click)="cambiarCantidad(item, getPasoCantidad(item.producto))" [disabled]="!canVender() || !!item.esComponenteAuto">+</button>
             </div>
           </ng-template>
 
@@ -550,8 +587,16 @@ export interface OrdenEnEspera {
         <span class="total-valor mono">Bs {{ total | number:'1.2-2' }}</span>
       </div>
 
+      <button class="cotizacion-btn"
+        [disabled]="!canVender() || carrito.length === 0"
+        (click)="imprimirCotizacionCarrito()">
+        <mat-icon>print</mat-icon>
+        Imprimir cotización
+      </button>
+
       <!-- Botón cobrar -->
       <button class="cobrar-btn"
+        *ngIf="!isDeliveryMode"
         [disabled]="!canVender() || carrito.length === 0"
         (click)="abrirCobrarModal()">
         <mat-icon>point_of_sale</mat-icon>
@@ -560,11 +605,11 @@ export interface OrdenEnEspera {
 
       <!-- Guardar/cargar proformas permanentes -->
       <div class="ordenes-row">
-        <button class="cargar-btn" (click)="abrirOrdenesModal()" [matBadge]="ordenesCount" matBadgeColor="warn" matBadgeSize="small" [matBadgeHidden]="ordenesCount === 0">
+        <button class="cargar-btn" *ngIf="!isDeliveryMode" (click)="abrirOrdenesModal()" [matBadge]="ordenesCount" matBadgeColor="warn" matBadgeSize="small" [matBadgeHidden]="ordenesCount === 0">
           <mat-icon>list_alt</mat-icon> Cargar proforma
         </button>
         <button class="guardar-btn" [disabled]="!canVender() || carrito.length === 0" (click)="guardarOrden()">
-          <mat-icon>save</mat-icon> Guardar proforma
+          <mat-icon>save</mat-icon> {{ isDeliveryMode ? 'Guardar proforma delivery' : 'Guardar proforma' }}
         </button>
       </div>
 
@@ -680,48 +725,135 @@ export interface OrdenEnEspera {
 
 <!-- ═══ MODAL ÓRDENES EN ESPERA ═══ -->
 <div class="modal-overlay" *ngIf="showOrdenesModal" (click)="cerrarOrdenesModal()">
-  <div class="modal-box" style="width: 480px" (click)="$event.stopPropagation()">
-    <div class="modal-header">
-      <h3>Proformas guardadas</h3>
-      <button class="modal-close" (click)="cerrarOrdenesModal()">×</button>
-    </div>
-    <div class="modal-body">
-      <div class="empty-ordenes" *ngIf="ordenesEnEspera().length === 0">
-        <mat-icon>inbox</mat-icon>
-        <p>No hay proformas guardadas</p>
+  <div class="load-proformas-modal" (click)="$event.stopPropagation()">
+    <header class="load-proformas-hero">
+      <div class="hero-copy">
+        <span>PROFORMAS EN ESPERA</span>
+        <h3>Cargar o enviar notas guardadas</h3>
+        <p>Recupera una venta pendiente o mándala directo a otro vendedor o delivery.</p>
       </div>
-      <table class="ordenes-table" *ngIf="ordenesEnEspera().length > 0">
-        <thead>
-          <tr>
-            <th>Hora</th>
-            <th>Cliente</th>
-            <th>Items</th>
-            <th>Total</th>
-            <th>Acciones</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr *ngFor="let o of ordenesEnEspera()">
-            <td class="mono text-sm">{{ o.fecha }}</td>
-            <td>{{ o.cliente?.nombre_completo || 'Consumidor Final' }}</td>
-            <td class="mono text-center">{{ o.items.length }}</td>
-            <td class="mono text-red font-bold">Bs {{ o.total.toFixed(2) }}</td>
-            <td>
-              <div class="orden-actions">
-                <button class="btn-recuperar" (click)="recuperarOrden(o)" matTooltip="Cargar proforma">
-                  <mat-icon>restore</mat-icon>
-                </button>
-                <button class="btn-eliminar" (click)="eliminarOrden(o)" matTooltip="Eliminar proforma">
-                  <mat-icon>delete_outline</mat-icon>
-                </button>
+      <button class="load-close" type="button" (click)="cerrarOrdenesModal()"><mat-icon>close</mat-icon></button>
+    </header>
+
+    <section class="load-proformas-stats">
+      <div><span>Guardadas</span><strong>{{ ordenesEnEspera().length }}</strong></div>
+      <div><span>Filtradas</span><strong>{{ ordenesFiltradas().length }}</strong></div>
+      <div><span>Total</span><strong>Bs {{ totalOrdenesEnEspera() | number:'1.2-2' }}</strong></div>
+    </section>
+
+    <div class="load-toolbar">
+      <div class="load-search">
+        <mat-icon>search</mat-icon>
+        <input [(ngModel)]="proformaBusqueda" placeholder="Buscar por cliente, producto o monto">
+        <button *ngIf="proformaBusqueda" type="button" (click)="proformaBusqueda = ''"><mat-icon>close</mat-icon></button>
+      </div>
+      <button class="load-refresh" type="button" (click)="refrescarOrdenesGuardadas()"><mat-icon>refresh</mat-icon>Actualizar</button>
+    </div>
+
+    <main class="load-proformas-content">
+      <div class="empty-ordenes redesigned" *ngIf="ordenesEnEspera().length === 0">
+        <mat-icon>inventory_2</mat-icon>
+        <strong>No hay proformas guardadas</strong>
+        <p>Arma un carrito y usa “Guardar proforma”. Luego aparecerá aquí para cargarla o enviarla.</p>
+      </div>
+
+      <div class="empty-ordenes redesigned" *ngIf="ordenesEnEspera().length > 0 && ordenesFiltradas().length === 0">
+        <mat-icon>search_off</mat-icon>
+        <strong>Sin resultados</strong>
+        <p>No encontramos proformas con “{{ proformaBusqueda }}”.</p>
+      </div>
+
+      <div class="load-card-list" *ngIf="ordenesFiltradas().length > 0">
+        <article class="load-card" *ngFor="let o of ordenesFiltradas()">
+          <div class="load-card-accent"></div>
+          <div class="load-card-main">
+            <div class="load-card-top">
+              <div class="load-client">
+                <div class="load-client-avatar">{{ getInitials(o.cliente?.nombre_completo || 'CF') }}</div>
+                <div>
+                  <strong>{{ o.cliente?.nombre_completo || 'Consumidor Final' }}</strong>
+                  <span>{{ o.fecha }} · {{ o.items.length }} item{{ o.items.length !== 1 ? 's' : '' }}</span>
+                </div>
               </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              <div class="load-total">
+                <span>Total</span>
+                <strong>Bs {{ ordenTotal(o) | number:'1.2-2' }}</strong>
+              </div>
+            </div>
+
+            <div class="load-products">
+              <span *ngFor="let item of previewItems(o)">{{ item.producto.nombre || 'Producto' }} x {{ item.cantidad | number:'1.0-3' }}</span>
+              <span class="more" *ngIf="o.items.length > 3">+ {{ o.items.length - 3 }} más</span>
+            </div>
+
+            <div class="load-actions">
+              <button class="load-action-primary" type="button" (click)="recuperarOrden(o)"><mat-icon>restore</mat-icon>Cargar al POS</button>
+              <button class="load-action-print" type="button" (click)="imprimirProforma(o)"><mat-icon>print</mat-icon>Imprimir</button>
+              <button class="load-action-send" type="button" (click)="abrirEnviarOrden(o)"><mat-icon>send</mat-icon>Enviar a...</button>
+              <button class="load-action-danger" type="button" (click)="eliminarOrden(o)" matTooltip="Eliminar proforma"><mat-icon>delete_outline</mat-icon></button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- ═══ MODAL ENVIAR PROFORMA ═══ -->
+<div class="modal-overlay" *ngIf="showEnviarOrdenModal" (click)="cerrarEnviarOrden()">
+  <div class="modal-box" style="width: 460px" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <h3>Enviar proforma</h3>
+      <button class="modal-close" (click)="cerrarEnviarOrden()">×</button>
+    </div>
+    <div class="modal-body enviar-body">
+      <p *ngIf="ordenParaEnviar" class="send-summary">
+        {{ ordenParaEnviar.cliente?.nombre_completo || 'Consumidor Final' }} · {{ ordenParaEnviar.items.length }} item(s) · Bs {{ ordenParaEnviar.total | number:'1.2-2' }}
+      </p>
+      <div class="send-type">
+        <button type="button" [class.active]="enviarTipo === 'vendedor'" (click)="enviarTipo = 'vendedor'; enviarUsuarioId = ''">
+          <mat-icon>person</mat-icon> Vendedor
+        </button>
+        <button type="button" [class.active]="enviarTipo === 'delivery'" (click)="enviarTipo = 'delivery'; enviarUsuarioId = ''">
+          <mat-icon>two_wheeler</mat-icon> Delivery
+        </button>
+      </div>
+      <div class="form-group">
+        <label>Destino</label>
+        <select class="form-input" [(ngModel)]="enviarUsuarioId">
+          <option value="">Seleccionar {{ enviarTipo === 'delivery' ? 'delivery' : 'vendedor' }}</option>
+          <option *ngFor="let u of destinatariosFiltrados()" [value]="u.id">
+            {{ destinatarioLabel(u) }}
+          </option>
+        </select>
+        <span class="field-hint" *ngIf="destinatariosFiltrados().length === 0">
+          No hay {{ enviarTipo === 'delivery' ? 'deliveries' : 'vendedores/admins' }} activos disponibles.
+        </span>
+      </div>
+      <ng-container *ngIf="enviarTipo === 'delivery'">
+        <div class="form-group">
+          <label>Fecha entrega</label>
+          <input class="form-input" type="datetime-local" [(ngModel)]="enviarFecha">
+        </div>
+        <div class="form-group">
+          <label>Prioridad</label>
+          <select class="form-input" [(ngModel)]="enviarPrioridad">
+            <option value="normal">Normal</option>
+            <option value="alta">Alta</option>
+            <option value="urgente">Urgente</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Dirección / referencia</label>
+          <input class="form-input" [(ngModel)]="enviarDireccion" placeholder="Zona, calle, referencia">
+        </div>
+      </ng-container>
     </div>
     <div class="modal-footer">
-      <button class="btn-cancel" (click)="cerrarOrdenesModal()">Cerrar</button>
+      <button class="btn-cancel" (click)="cerrarEnviarOrden()">Cancelar</button>
+      <button class="btn-save" [disabled]="enviandoOrden || !enviarUsuarioId" (click)="enviarOrden()">
+        {{ enviandoOrden ? 'Enviando...' : 'Enviar' }}
+      </button>
     </div>
   </div>
 </div>
@@ -793,7 +925,7 @@ export interface OrdenEnEspera {
       <div class="cobrar-items">
         <div *ngFor="let item of carrito" class="cobrar-item">
           <span class="cobrar-item-info">
-            <span class="cobrar-item-qty">{{ usaConversionUnidad(item.producto) ? (item.cantidad | number:'1.0-3') + ' ' + (item.producto.unidad_venta || 'u') : (esProductoLiquido(item.producto) ? formatCantidadComercial(item.cantidad) : formatCantidad(item.cantidad)) }}</span>
+            <span class="cobrar-item-qty">{{ usaConversionUnidad(item.producto) ? (item.cantidad | number:'1.0-3') + ' ' + (item.producto.unidad_venta || 'u') : (esProductoLiquido(item.producto) ? formatCantidadComercial(item.cantidad) : formatCantidad(item.cantidad) + (normalizarUnidad(item.producto.unidad) === 'litro' ? ' L' : '')) }}</span>
             <span class="cobrar-item-name">{{ item.producto.nombre }}</span>
             <span *ngIf="item.nota_adicional" class="cobrar-item-nota">{{ item.nota_adicional }}</span>
           </span>
@@ -814,7 +946,7 @@ export interface OrdenEnEspera {
             <input type="number" [ngModel]="descuento ?? ''"
               (ngModelChange)="onDescuentoChange($event)"
               class="desc-input" placeholder="0" min="0" [disabled]="!canVender()"
-              [max]="descuentoTipo === '%' ? 100 : subtotal">
+              [max]="descuentoTipo === '%' ? (descuentoMaximoPorcentaje > 0 ? descuentoMaximoPorcentaje : 100) : (descuentoMaximoPorcentaje > 0 ? subtotal * descuentoMaximoPorcentaje / 100 : subtotal)">
             <span class="desc-preview" *ngIf="descuento && descuentoTipo === '%'">
               = Bs {{ (subtotal * descuento / 100).toFixed(2) }}
             </span>
@@ -1434,6 +1566,7 @@ export interface OrdenEnEspera {
  .agotado-badge { background: #FEE2E2; color: #991B1B; }
  .warn-badge    { background: #FEF3C7; color: #92400E; }
  .servicio-badge { background: #DBEAFE; color: #1E40AF; font-size: 0.6rem; }
+ .stock-ok-badge { background: #E5E7EB; color: #374151; }
     
     /* Nota adicional para colores preparados */
     .nota-adicional-row {
@@ -1650,16 +1783,39 @@ export interface OrdenEnEspera {
   align-items: center;
 }
 
-.cliente-select {
+.cliente-autocomplete {
   flex: 1;
-  padding: 6px 10px;
+  min-width: 0;
+}
+.cliente-autocomplete .mat-mdc-form-field-subscript-wrapper { display: none; }
+.client-nit { color: #6b7280; }
+
+.delivery-reference {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.delivery-reference label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.delivery-reference input {
+  width: 100%;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: 0.8rem;
-  color: var(--text);
-  background: var(--white);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.9rem;
   outline: none;
-  &:focus { border-color: var(--red); }
+  background: var(--surface);
+}
+
+.delivery-reference input:focus {
+  border-color: var(--red);
+  background: var(--white);
 }
 
 .btn-nuevo-cliente {
@@ -2210,6 +2366,23 @@ export interface OrdenEnEspera {
   }
 }
 
+.cotizacion-btn {
+  width: 100%; height: 38px;
+  background: #FFFFFF; color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  font-size: 0.86rem; font-weight: 700;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  transition: all 150ms ease;
+  mat-icon { font-size: 18px; }
+  &:hover:not(:disabled) {
+    border-color: var(--red);
+    color: var(--red);
+    background: rgba(232, 0, 14, 0.04);
+  }
+  &:disabled { opacity: 0.45; cursor: not-allowed; }
+}
+
 .guardar-btn {
   flex: 1; height: 32px;
   background: transparent; border: 1px solid var(--border);
@@ -2368,29 +2541,281 @@ export interface OrdenEnEspera {
 .text-red { color: var(--red); }
 .font-bold { font-weight: 700; }
 
-.orden-actions {
-  display: flex; gap: 4px; align-items: center;
+.load-proformas-modal {
+  width: min(820px, calc(100vw - 32px));
+  max-height: 88vh;
+  background: #FFFFFF;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .30);
+  display: grid;
+  grid-template-rows: auto auto auto 1fr;
 }
 
-.btn-recuperar {
-  width: 28px; height: 28px;
-  border: 1px solid #059669; background: #ECFDF5;
-  border-radius: 5px; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  color: #059669; transition: all 120ms;
-  mat-icon { font-size: 16px; }
-  &:hover { background: #059669; color: white; }
+.load-proformas-hero {
+  padding: 16px 20px;
+  background: #E8000E;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.btn-eliminar {
-  width: 28px; height: 28px;
-  border: 1px solid #991B1B; background: #FEF2F2;
-  border-radius: 5px; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  color: #991B1B; transition: all 120ms;
-  mat-icon { font-size: 16px; }
-  &:hover { background: #991B1B; color: white; }
+.hero-copy span {
+  display: block;
+  font-size: .68rem;
+  letter-spacing: .12em;
+  font-weight: 800;
+  color: rgba(255,255,255,.82);
 }
+
+.hero-copy h3 {
+  margin: 2px 0 2px;
+  font-size: 1.05rem;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.hero-copy p {
+  margin: 0;
+  color: rgba(255,255,255,.84);
+  font-weight: 500;
+  font-size: .78rem;
+}
+
+.load-close {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  color: #FFFFFF;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: .85;
+}
+
+.load-close:hover { opacity: 1; background: rgba(255,255,255,.12); }
+
+.load-proformas-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 16px 20px 10px;
+  background: #FFFFFF;
+}
+
+.load-proformas-stats div {
+  border: 1px solid #E5E7EB;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #F9FAFB;
+  display: grid;
+  gap: 2px;
+}
+
+.load-proformas-stats span {
+  color: #6B7280;
+  font-size: .72rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.load-proformas-stats strong {
+  color: #111827;
+  font-size: 1.05rem;
+}
+
+.load-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px 14px;
+  background: #FFFFFF;
+  border-bottom: 1px solid #E5E7EB;
+}
+
+.load-search {
+  flex: 1;
+  height: 40px;
+  border: 1px solid #D1D5DB;
+  border-radius: 8px;
+  background: #FFFFFF;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.load-search mat-icon { color: #9CA3AF; }
+.load-search input { flex: 1; border: 0; outline: 0; background: transparent; font: inherit; color: #111827; min-width: 0; }
+.load-search button { border: 0; background: transparent; color: #6B7280; cursor: pointer; display: grid; place-items: center; }
+.load-search:focus-within { border-color: #E8000E; box-shadow: 0 0 0 2px rgba(232,0,14,.10); }
+
+.load-refresh {
+  height: 40px;
+  border: 1px solid #E5E7EB;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #374151;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.load-proformas-content {
+  padding: 16px 20px 20px;
+  overflow: auto;
+  background: #FFFFFF;
+}
+
+.load-card-list {
+  display: grid;
+  gap: 12px;
+}
+
+.load-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 4px 1fr;
+  background: #FFFFFF;
+  border: 1px solid #E5E7EB;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.load-card-accent { background: #E8000E; }
+.load-card-main { padding: 14px 16px; display: grid; gap: 12px; }
+.load-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+
+.load-client {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  align-items: center;
+}
+
+.load-client-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: rgba(232,0,14,.08);
+  color: #B91C1C;
+  font-weight: 900;
+  flex: 0 0 auto;
+}
+
+.load-client strong,
+.load-client span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.load-client strong { color: #111827; font-size: 1rem; }
+.load-client span { color: #6B7280; font-size: .78rem; font-weight: 700; margin-top: 2px; }
+
+.load-total {
+  min-width: 112px;
+  text-align: right;
+}
+
+.load-total span { display: block; color: #6B7280; font-size: .68rem; font-weight: 900; text-transform: uppercase; }
+.load-total strong { color: #E8000E; font-size: 1.15rem; }
+
+.load-products {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.load-products span {
+  border: 1px solid #E5E7EB;
+  border-radius: 999px;
+  background: #F9FAFB;
+  color: #374151;
+  padding: 5px 9px;
+  font-size: .76rem;
+  font-weight: 700;
+}
+
+.load-products .more { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
+
+.load-actions {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr 42px;
+  gap: 8px;
+}
+
+.load-actions button {
+  height: 40px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.load-action-primary { background: #E8000E; color: #FFFFFF; }
+.load-action-print { background: #FFFFFF; color: #1F2937; border-color: #D1D5DB !important; }
+.load-action-send { background: #F9FAFB; color: #374151; border-color: #D1D5DB !important; }
+.load-action-danger { background: #FEF2F2; color: #991B1B; border-color: #FECACA !important; padding: 0; }
+.load-actions mat-icon { width: 18px; height: 18px; font-size: 18px; }
+
+.empty-ordenes.redesigned {
+  background: #FFFFFF;
+  border: 1px dashed #D1D5DB;
+  border-radius: 8px;
+}
+
+@media (max-width: 720px) {
+  .load-proformas-modal { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; }
+  .load-proformas-hero { padding: 16px; }
+  .load-proformas-stats { grid-template-columns: 1fr; }
+  .load-toolbar { flex-direction: column; align-items: stretch; }
+  .load-refresh { justify-content: center; }
+  .load-card-top { flex-direction: column; }
+  .load-total { text-align: left; }
+  .load-actions { grid-template-columns: 1fr; }
+  .load-action-danger { width: 100%; }
+}
+
+.empty-ordenes {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+  min-height: 220px;
+  text-align: center;
+  color: #6B7280;
+
+  mat-icon {
+    width: 42px;
+    height: 42px;
+    font-size: 42px;
+    color: #D1D5DB;
+  }
+
+  strong { color: #111827; font-size: 1rem; }
+  p { margin: 0; max-width: 360px; font-size: .86rem; }
+}
+
+.enviar-body { display: grid; gap: 12px; }
+.send-summary { margin: 0; padding: 10px 12px; border-radius: 10px; background: #F9FAFB; color: #374151; font-weight: 700; }
+.send-type { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.send-type button { border: 1px solid #E5E7EB; border-radius: 10px; padding: 10px 12px; background: #fff; color: #374151; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 800; cursor: pointer; }
+.send-type button.active { border-color: var(--red); background: rgba(232,0,14,.06); color: var(--red); }
 
 /* ═══ MODAL POST-VENTA ═══ */
 .modal-sm-center {
@@ -3287,7 +3712,7 @@ export interface OrdenEnEspera {
   .cliente-controls {
     flex-wrap: wrap;
   }
-  .cliente-select,
+  .cliente-autocomplete,
   .btn-nuevo-cliente {
     width: 100%;
   }
@@ -3387,6 +3812,7 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private posSessionService = inject(PosSessionService);
   private syncStatus = inject(SyncStatusService);
   private preparadosService = inject(PreparadosService);
+  private deliveryService = inject(DeliveryService);
   private dialog = inject(MatDialog);
   private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
@@ -3395,13 +3821,23 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private router = inject(Router);
   private filterPersistence = inject(FilterPersistenceService);
   private sucursalContext = inject(SucursalContextService);
+  private ws = inject(WebSocketService);
   private posSession: PosSession | null = null;
   private posSessionSyncing = false;
   private restoredLocalCartWithItems = false;
+  private correccionPrecargada = false;
+  private preparadoPrecargado = false;
   private posSessionSubs: Subscription[] = [];
   private syncRefreshSub: Subscription | null = null;
+  private wsSubs: Subscription[] = [];
+  private clienteSearchSub: Subscription | null = null;
+  private liveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  isDeliveryMode = typeof window !== 'undefined' && window.location.pathname.startsWith('/delivery');
+  deliveryNombreReferencial = '';
 
   canVender(): boolean { return true; }
+
+  private carritoStorageKey(): string { return this.isDeliveryMode ? 'delivery_pos_carrito' : 'pos_carrito'; }
 
   canCrearCliente(): boolean { return this.authService.canPage('ventas') || this.authService.canModuleAction('clientes', 'editar'); }
 
@@ -3414,7 +3850,7 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   numericPadTarget: NumericPadTarget | null = null;
   fraccionesGalon = [
     { label: 'Sin fracción', value: 0 },
-    { label: '1/16', value: 0.225 },
+    { label: 'Botella 0.240 L', value: 0.240 },
     { label: '1/8', value: 0.45 },
     { label: '3/16', value: 0.675 },
     { label: '1/4', value: 0.9 },
@@ -3473,22 +3909,57 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     return '#374151';
   }
 
-  private categoriaSeVeComoPreparado(nombreCategoria?: string | null): boolean {
-    const cat = (nombreCategoria || '').toLowerCase();
-    return cat.includes('preparado') || cat.includes('matizado');
-  }
-
   private isProductoPreparado(p: Producto): boolean {
-    return p.controlar_stock === false || !!p.esPreparado || this.categoriaSeVeComoPreparado(p.categoria);
+    return p.categoria_tipo_uso === 'preparado' || !!p.esPreparado;
   }
 
   usaConversionUnidad(p: Producto): boolean {
     return p.usa_conversion === true && (p.factor_conversion || 1) > 1;
   }
 
+  normalizarUnidad(unidad?: string): string {
+    const value = (unidad || '').trim().toLowerCase();
+    if (value === 'u' || value === 'unidades' || value === 'envase' || value === 'envases' || value === 'galon' || value === 'galón' || value === 'galones' || value === 'caja' || value === 'cajas' || value === 'rollo' || value === 'rollos') return 'unidad';
+    if (value === 'l' || value === 'litros') return 'litro';
+    if (value === 'kg' || value === 'kilogramos') return 'kilogramo';
+    if (value === 'm' || value === 'mt' || value === 'mts' || value === 'mtr' || value === 'mtrs' || value === 'metros') return 'metro';
+    return value || 'unidad';
+  }
+
+  cantidadStockRequerida(p: Producto, cantidadVenta: number): number {
+    if (this.usaConversionUnidad(p) && p.factor_conversion) {
+      return Number((cantidadVenta / p.factor_conversion).toFixed(4));
+    }
+    if (this.normalizarUnidad(p.unidad) === 'unidad' && this.esProductoLiquido(p) && (p.equivalencia_litros || 1) !== 1) {
+      return Number((cantidadVenta / (p.equivalencia_litros || 1)).toFixed(4));
+    }
+    return cantidadVenta;
+  }
+
+  tieneStockDisponible(p: Producto, cantidadVenta: number): boolean {
+    return p.controlar_stock === false || this.cantidadStockRequerida(p, cantidadVenta) <= p.stock;
+  }
+
+  stockParaMostrar(p: Producto): number {
+    if (this.usaConversionUnidad(p) && p.factor_conversion) {
+      return Number((Number(p.stock || 0) * Number(p.factor_conversion)).toFixed(3));
+    }
+    return Number(p.stock || 0);
+  }
+
+  stockTexto(p: Producto): string {
+    const n = this.stockParaMostrar(p);
+    if (n <= 0) return 'AGOTADO';
+    const base = this.formatCantidad(n);
+    if (this.usaConversionUnidad(p)) {
+      const u = p.unidad_venta || 'u';
+      return n <= 3 ? `${base} ${u} restantes` : `Stock: ${base} ${u}`;
+    }
+    return n <= 3 ? `${base} restantes` : `Stock: ${base}`;
+  }
+
   esProductoLiquido(p: Producto): boolean {
-    return this.isProductoPreparado(p) ||
-      (p.unidad || '').toLowerCase().includes('litro') || (p.unidad || '').toLowerCase() === 'l';
+    return this.isProductoPreparado(p);
   }
 
   getPasoCantidad(p: Producto): number {
@@ -3576,6 +4047,14 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     return partes.length ? partes.join(' | ') : undefined;
   }
 
+  formatCantidadDisplay(p: Producto): string {
+    const cantidad = this.getCantidadEnCarrito(p);
+    if (this.usaConversionUnidad(p)) return `${Number(cantidad).toFixed(3)} ${p.unidad_venta || 'u'}`;
+    if (this.esProductoLiquido(p)) return this.formatCantidadComercial(cantidad);
+    const formatted = this.formatCantidad(cantidad);
+    return this.normalizarUnidad(p.unidad) === 'litro' ? `${formatted} L` : formatted;
+  }
+
   formatCantidadComercial(qty: number): string {
     const galones = this.getGalonesEnteros(qty);
     const fraccion = this.getFraccionCantidad(qty);
@@ -3599,8 +4078,12 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     if (this.descuentoTipo === 'bs') {
       this.descuentoTipo = '%';
       if (this.descuento && this.descuento > 100) this.descuento = 100;
+      if (this.descuentoMaximoPorcentaje > 0 && this.descuento && this.descuento > this.descuentoMaximoPorcentaje) this.descuento = this.descuentoMaximoPorcentaje;
     } else {
       this.descuentoTipo = 'bs';
+      if (this.descuentoMaximoPorcentaje > 0 && this.descuento && this.descuento > (this.subtotal * this.descuentoMaximoPorcentaje / 100)) {
+        this.descuento = +(this.subtotal * this.descuentoMaximoPorcentaje / 100).toFixed(2);
+      }
     }
     this.actualizarMetaPosSession();
   }
@@ -3608,11 +4091,25 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   setDescuentoTipo(tipo: 'bs' | '%') {
     this.descuentoTipo = tipo;
     if (tipo === '%' && this.descuento && this.descuento > 100) this.descuento = 100;
+    if (tipo === '%' && this.descuentoMaximoPorcentaje > 0 && this.descuento && this.descuento > this.descuentoMaximoPorcentaje) this.descuento = this.descuentoMaximoPorcentaje;
+    if (tipo === 'bs' && this.descuentoMaximoPorcentaje > 0 && this.descuento && this.descuento > (this.subtotal * this.descuentoMaximoPorcentaje / 100)) {
+      this.descuento = +(this.subtotal * this.descuentoMaximoPorcentaje / 100).toFixed(2);
+    }
     this.actualizarMetaPosSession();
   }
 
   onDescuentoChange(value: any) {
-    this.descuento = value ? +value : null;
+    const num = value ? +value : null;
+    if (num !== null && this.descuentoMaximoPorcentaje > 0 && !this.authService.isAdmin()) {
+      if (this.descuentoTipo === '%') {
+        this.descuento = Math.min(num, this.descuentoMaximoPorcentaje);
+      } else {
+        const maxBs = this.subtotal * this.descuentoMaximoPorcentaje / 100;
+        this.descuento = Math.min(num, maxBs);
+      }
+    } else {
+      this.descuento = num;
+    }
     this.actualizarMetaPosSession();
   }
 
@@ -3624,9 +4121,13 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   searchFocused = false;
   categoriaSeleccionada = 'todos';
   metodoPago = 'efectivo';
-descuento: number | null = null;
+ descuento: number | null = null;
   descuentoTipo: 'bs' | '%' = 'bs';
+  descuentoMaximoPorcentaje = 0;
+  margenMinimoGlobalPorcentaje = 0;
   clienteSeleccionado: Cliente | null = null;
+  clienteSearch = new FormControl('');
+  clientesFiltradosAutocomplete = signal<Cliente[]>([]);
   montoRecibido: number | null = null;
 cambio = 0;  // solo para el recibo impreso que se genera en string template
   ordenesPreparadoEnCobro: any[] = [];
@@ -3641,6 +4142,16 @@ cambio = 0;  // solo para el recibo impreso que se genera en string template
   
   ordenesEnEspera = signal<OrdenEnEspera[]>([]);
   showOrdenesModal = false;
+  proformaBusqueda = '';
+  showEnviarOrdenModal = false;
+  ordenParaEnviar: OrdenEnEspera | null = null;
+  destinatariosOrden = signal<OrdenDestinatario[]>([]);
+  enviarTipo: 'vendedor' | 'delivery' = 'vendedor';
+  enviarUsuarioId = '';
+  enviarFecha = '';
+  enviarPrioridad = 'normal';
+  enviarDireccion = '';
+  enviandoOrden = false;
   
   showPostVentaModal = signal(false);
   showCobrarModal = false;
@@ -3713,24 +4224,51 @@ productos = signal<Producto[]>([]);
   private sucursalActivaId = this.sucursalContext.id;
 
   ngAfterViewInit() {
-    console.log('[POS] ngAfterViewInit');
     this.syncViewport();
+    if (this.isDeliveryMode) this.mobileClientConfirmed = true;
     this.sucursalSub = this.sucursalContext.sucursal$.subscribe(sucursal => {
       const nextId = sucursal?.id || '';
       if (!nextId || nextId === this.sucursalActivaId) return;
       this.sucursalActivaId = nextId;
       this.resetVenta();
-      this.filterPersistence.clear('pos_carrito');
+      this.filterPersistence.clear(this.carritoStorageKey());
       this.loadData();
-      this.mostrarToast('Sucursal cambiada. Venta reiniciada', 'store');
+      this.mostrarToast(this.isDeliveryMode ? 'Sucursal cambiada. Proforma reiniciada' : 'Sucursal cambiada. Venta reiniciada', 'store');
     });
     this.loadData();
-    this.cargarOrdenesEnEspera();
+    if (!this.isDeliveryMode) this.cargarOrdenesEnEspera();
     this.resetVenta();
+    if (this.isDeliveryMode) this.mobileClientConfirmed = true;
     setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
     this.syncRefreshSub = this.syncStatus.refreshRequested$.subscribe(() => this.refrescarDesdeNavbar());
+    this.clienteSearchSub = this.clienteSearch.valueChanges.pipe(
+      debounceTime(300),
+      switchMap((texto: string | null) => {
+        const q = (texto || '').trim();
+        if (!q) return of(this.clientes().slice(0, 50));
+        return this.ventasService.buscarClientes(q);
+      })
+    ).subscribe(clientes => this.clientesFiltradosAutocomplete.set(clientes || []));
+    this.wsSubs = [
+      this.ws.on('orden_espera_creada').subscribe(() => this.refreshOrdenesLive()),
+      this.ws.on('orden_espera_enviada').subscribe(() => this.refreshOrdenesLive()),
+      this.ws.on('orden_espera_eliminada').subscribe(() => this.refreshOrdenesLive()),
+      this.ws.on('venta_creada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('venta_anulada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('stock_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('producto_creado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('producto_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('producto_eliminado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('productos_importados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('categoria_creada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('categoria_actualizada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('categoria_eliminada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('precios_actualizados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('preparado_estado_actualizado').subscribe(() => this.refreshPreparadosLive()),
+      this.ws.on('preparado_pago_actualizado').subscribe(() => this.refreshPreparadosLive()),
+    ];
     window.addEventListener('keydown', this._onScannerKey, true);
-    this._iniciarPollingRemoto();
+    if (!this.isDeliveryMode) this._iniciarPollingRemoto();
   }
 
   ngOnDestroy() {
@@ -3738,12 +4276,32 @@ productos = signal<Producto[]>([]);
     this.sucursalSub?.unsubscribe();
     this.posSessionSubs.forEach(s => s.unsubscribe());
     this.syncRefreshSub?.unsubscribe();
+    this.wsSubs.forEach(s => s.unsubscribe());
+    this.clienteSearchSub?.unsubscribe();
     if (this.liquidFocusTimer) clearTimeout(this.liquidFocusTimer);
+    if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
     if (this._scannerRemoteTimer) clearInterval(this._scannerRemoteTimer);
     if (this.toastTimer) clearTimeout(this.toastTimer);
     if (this.toastShowTimer) clearTimeout(this.toastShowTimer);
     this.detenerScannerMovil();
     this.detenerCamara();
+  }
+
+  private refreshOrdenesLive() {
+    if (this.isDeliveryMode) return;
+    if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
+    this.liveRefreshTimer = setTimeout(() => this.cargarOrdenesEnEspera(), 350);
+  }
+
+  private refreshCatalogoLive() {
+    if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
+    this.liveRefreshTimer = setTimeout(() => this.loadData(), 500);
+  }
+
+  private refreshPreparadosLive() {
+    if (!this.clienteSeleccionado?.id) return;
+    if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
+    this.liveRefreshTimer = setTimeout(() => this.cargarPreparadosDelCliente(this.clienteSeleccionado!.id), 500);
   }
 
   private _iniciarPollingRemoto() {
@@ -3766,6 +4324,7 @@ productos = signal<Producto[]>([]);
     this.loading.set(true);
     const sucursalId = this.sucursalContext.id;
     this.sucursalActivaId = sucursalId;
+    this.cargarPoliticaPrecios();
 
     this.ventasService.getAlmacenes().subscribe({
       next: (data) => {
@@ -3790,7 +4349,7 @@ productos = signal<Producto[]>([]);
           productos: this.ventasService.getProductos(),
           categorias: this.ventasService.getCategorias(),
           stock: this.ventasService.getStock(this.selectedAlmacen),
-          clientes: this.ventasService.getClientes(),
+          clientes: this.isDeliveryMode ? of([] as ClienteBusqueda[]) : this.ventasService.getClientes(),
         }).subscribe({
           next: ({ productos, categorias, stock, clientes }) => {
             const stockByProduct = new Map<string, number>();
@@ -3817,24 +4376,27 @@ productos = signal<Producto[]>([]);
               categoria: p.categoria?.nombre || 'Sin categoría',
               color_pastel: p.categoria?.color_pastel || null,
               categoria_id: p.categoria_id,
-              unidad: p.unidad || 'unidad',
+              categoria_tipo_uso: p.categoria?.tipo_uso || null,
+              unidad: this.normalizarUnidad(p.unidad || 'unidad'),
               equivalencia_litros: Number(p.equivalencia_litros) || 1,
               usa_conversion: p.usa_conversion === true,
-              unidad_venta: p.unidad_venta || p.unidad || 'unidad',
+              unidad_venta: this.normalizarUnidad(p.unidad_venta || p.unidad || 'unidad'),
               factor_conversion: Number(p.factor_conversion) || 1,
               controlar_stock: p.controlar_stock,
-              esPreparado: p.controlar_stock === false || this.categoriaSeVeComoPreparado(p.categoria?.nombre),
+              esPreparado: p.categoria?.tipo_uso === 'preparado',
               codigo_barras: p.codigo_barras,
               imagen_url: p.imagen_url,
+              componentes_venta: p.componentes_venta || [],
             }));
             this.productos.set(prods);
             this.actualizarConteoCategorias(prods);
             this.clientes.set(clientes || []);
-            console.log('[POS] loadData completado, productos:', prods.length);
-            this.restaurarEstadoCarrito();
-            this.iniciarPosSessionCompartida();
             this.corregirPrecarga();
-            this.cargarOrdenPreparadoDesdePOS();
+            this.restaurarEstadoCarrito();
+            if (!this.isDeliveryMode) {
+              this.cargarOrdenPreparadoDesdePOS();
+              this.iniciarPosSessionCompartida();
+            }
             this.loading.set(false);
           },
           error: () => {
@@ -3851,6 +4413,7 @@ productos = signal<Producto[]>([]);
   }
 
   private corregirPrecarga() {
+    if (this.isDeliveryMode) return;
     const raw = sessionStorage.getItem('corregir_venta');
     if (!raw) return;
     sessionStorage.removeItem('corregir_venta');
@@ -3890,11 +4453,16 @@ productos = signal<Producto[]>([]);
           costoUnitario: 0,
           nota_adicional: d.nota_adicional || '',
           codigo_manual: d.codigo_manual || '',
+          esComponenteAuto: d.es_componente_auto || d.esComponenteAuto || false,
+          productoPrincipalId: d.producto_principal_id || d.productoPrincipalId || null,
+          componenteDesemparejado: d.componente_desemparejado || d.componenteDesemparejado || false,
         };
       });
     } catch (e) {
       console.error('Error precargando corrección:', e);
     }
+    this.correccionPrecargada = this.carrito.length > 0;
+    this.restoredLocalCartWithItems = this.carrito.length > 0;
     this.guardarEstadoCarrito();
   }
 
@@ -3909,36 +4477,40 @@ productos = signal<Producto[]>([]);
         nota_adicional: item.nota_adicional || '',
         codigo_manual: item.codigo_manual || '',
         cantidadLibreLitros: item.cantidadLibreLitros || false,
+        esComponenteAuto: item.esComponenteAuto || false,
+        productoPrincipalId: item.productoPrincipalId || null,
+        componenteDesemparejado: item.componenteDesemparejado || false,
       })),
       cliente: this.clienteSeleccionado,
       descuento: this.descuento,
       descuentoTipo: this.descuentoTipo,
       metodoPago: this.metodoPago,
       selectedAlmacen: this.selectedAlmacen,
+      deliveryNombreReferencial: this.deliveryNombreReferencial,
       ordenesPreparadoEnCobro: this.ordenesPreparadoEnCobro,
       sucursalId: this.sucursalContext.id,
       mobileClientConfirmed: this.mobileClientConfirmed,
       mobileScannerEnabled: this.mobileScannerEnabled,
     };
-    console.log('[POS] guardarEstadoCarrito:', data.carrito.length, 'items');
-    this.filterPersistence.save('pos_carrito', data);
+    this.filterPersistence.save(this.carritoStorageKey(), data);
   }
 
   private restaurarEstadoCarrito() {
+    if (this.correccionPrecargada) return;
     this.restoredLocalCartWithItems = false;
-    const saved = this.filterPersistence.restore('pos_carrito') as {
+    const saved = this.filterPersistence.restore(this.carritoStorageKey()) as {
       carrito?: any[];
       cliente?: any;
       descuento?: number | null;
       descuentoTipo?: string;
       metodoPago?: string;
       selectedAlmacen?: string;
+      deliveryNombreReferencial?: string;
       ordenesPreparadoEnCobro?: any[];
       sucursalId?: string;
       mobileClientConfirmed?: boolean;
       mobileScannerEnabled?: boolean;
     } | null;
-    console.log('[POS] restaurarEstadoCarrito:', saved ? saved.carrito?.length : 'null', 'items');
     if (!saved?.carrito?.length) return;
     if (saved.sucursalId && saved.sucursalId !== this.sucursalContext.id) return;
 
@@ -3947,6 +4519,7 @@ productos = signal<Producto[]>([]);
       this.descuentoTipo = (saved.descuentoTipo || 'bs') as 'bs' | '%';
     }
     this.metodoPago = saved.metodoPago || 'efectivo';
+    this.deliveryNombreReferencial = saved.deliveryNombreReferencial || '';
     this.ordenesPreparadoEnCobro = saved.ordenesPreparadoEnCobro || [];
     if (saved.cliente) this.clienteSeleccionado = saved.cliente;
     if (saved.selectedAlmacen && this.almacenes.some((a: any) => a.id === saved.selectedAlmacen)) {
@@ -3970,7 +4543,7 @@ productos = signal<Producto[]>([]);
         controlar_stock: false,
         esPreparado: true,
       } as Producto;
-      return {
+return {
         producto: prod,
         cantidad: d.cantidad,
         precioUnitario: d.precioUnitario,
@@ -3979,12 +4552,17 @@ productos = signal<Producto[]>([]);
         nota_adicional: d.nota_adicional || '',
         codigo_manual: d.codigo_manual || '',
         cantidadLibreLitros: d.cantidadLibreLitros || false,
+        productoPrincipalId: d.productoPrincipalId || d.producto_principal_id || null,
+        componenteDesemparejado: d.componenteDesemparejado || d.componente_desemparejado || false,
+        esComponenteAuto: d.esComponenteAuto === true
+          || (!!(d.productoPrincipalId || d.producto_principal_id) && d.esComponenteAuto !== false),
       };
     }));
     this.restoredLocalCartWithItems = this.carrito.length > 0;
   }
 
   private iniciarPosSessionCompartida() {
+    if (this.isDeliveryMode) return;
     const sucursalId = this.sucursalContext.id;
     if (!sucursalId || !this.selectedAlmacen) return;
 
@@ -4005,6 +4583,16 @@ productos = signal<Producto[]>([]);
     if (!sucursalId || !this.selectedAlmacen) return;
     this.posSessionService.getActive(sucursalId, this.selectedAlmacen).subscribe({
       next: session => {
+        if ((this.correccionPrecargada || this.preparadoPrecargado) && this.carrito.length > 0) {
+          const message = this.correccionPrecargada ? 'Venta cargada para corrección' : 'Preparado cargado al POS';
+          this.posSession = session;
+          this.correccionPrecargada = false;
+          this.preparadoPrecargado = false;
+          this.restoredLocalCartWithItems = false;
+          this.reemplazarPosSessionConCarritoActual(message);
+          this.syncStatus.markSynced();
+          return;
+        }
         if (this.restoredLocalCartWithItems && this.carrito.length > 0 && (session.items || []).length === 0) {
           this.posSession = session;
           this.restoredLocalCartWithItems = false;
@@ -4032,6 +4620,7 @@ productos = signal<Producto[]>([]);
   }
 
   private onPosSessionEvent(data: any) {
+    if (this.syncingCart) return;
     if (!this.posSession || data?.session_id !== this.posSession.id) return;
     if (data?.version === this.posSession.version) return;
     this.recargarPosSession();
@@ -4095,6 +4684,9 @@ productos = signal<Producto[]>([]);
         nota_adicional: item.nota_adicional || '',
         codigo_manual: item.codigo_manual || '',
         cantidadLibreLitros: item.cantidad_libre_litros || false,
+        esComponenteAuto: item.es_componente_auto || false,
+        productoPrincipalId: item.producto_principal_id || null,
+        componenteDesemparejado: item.componente_desemparejado || false,
       } as CarritoItem;
     }));
     this.posSessionSyncing = false;
@@ -4111,6 +4703,9 @@ productos = signal<Producto[]>([]);
       nota_adicional: item.nota_adicional || undefined,
       codigo_manual: item.codigo_manual || undefined,
       cantidad_libre_litros: item.cantidadLibreLitros || false,
+      es_componente_auto: item.esComponenteAuto || false,
+      producto_principal_id: item.productoPrincipalId || null,
+      componente_desemparejado: item.componenteDesemparejado || false,
       line_id: item.lineId,
     };
   }
@@ -4168,6 +4763,9 @@ productos = signal<Producto[]>([]);
     if (!this.posSession) return;
     const sessionId = this.posSession.id;
     const version = this.posSession.version;
+    const expectedItems = this.carrito.length;
+    const sucursalId = this.sucursalContext.id;
+    const almacenId = this.selectedAlmacen;
     this.syncingCart = true;
     this.posSessionService.replace(sessionId, {
       cliente_id: this.clienteSeleccionado?.id || null,
@@ -4178,7 +4776,31 @@ productos = signal<Producto[]>([]);
       items: this.carrito.map(item => this.posItemPayload(item)),
     } as any).subscribe({
       next: session => {
+        if (expectedItems > 0 && (session.items || []).length !== expectedItems && sucursalId && almacenId) {
+          this.posSessionService.getActive(sucursalId, almacenId).subscribe({
+            next: refreshed => {
+              this.syncingCart = false;
+              if ((refreshed.items || []).length !== expectedItems) {
+                this.posSession = refreshed;
+                if (successMessage) this.mostrarToast(successMessage, 'sync');
+                return;
+              }
+              this.aplicarPosSession(refreshed);
+              if (successMessage) this.mostrarToast(successMessage, 'sync');
+            },
+            error: err => {
+              this.syncingCart = false;
+              this.mostrarToast(getErrorMessage(err, 'Carrito sincronizado, pero no se pudo refrescar'), 'warning');
+            }
+          });
+          return;
+        }
         this.syncingCart = false;
+        if (expectedItems > 0 && (session.items || []).length !== expectedItems) {
+          this.posSession = session;
+          if (successMessage) this.mostrarToast(successMessage, 'sync');
+          return;
+        }
         this.aplicarPosSession(session);
         if (successMessage) this.mostrarToast(successMessage, 'sync');
       },
@@ -4231,7 +4853,9 @@ productos = signal<Producto[]>([]);
     try {
       const parsed = JSON.parse(raw);
       const ordenes = Array.isArray(parsed) ? parsed : [parsed];
+      const itemsAntes = this.carrito.length;
       this.cargarOrdenesPreparadoAlCarrito(ordenes);
+      this.preparadoPrecargado = this.carrito.length > itemsAntes;
       const first = ordenes[0];
       if (first?.cliente_id) {
         const found = this.clientes().find(c => c.id === first.cliente_id);
@@ -4320,6 +4944,79 @@ productos = signal<Producto[]>([]);
       .reduce((sum, c) => sum + c.cantidad, 0);
   }
 
+  tieneComponentesVenta(item: CarritoItem): boolean {
+    return !item.esComponenteAuto && (item.producto.componentes_venta || []).some(c => c.esta_activo !== false);
+  }
+
+  private sincronizarComponentesVenta(item: CarritoItem) {
+    if (item.esComponenteAuto) return;
+    const reglas = (item.producto.componentes_venta || []).filter(c => c.esta_activo !== false);
+    const componentesActuales = this.carrito.filter(c => c.esComponenteAuto && c.productoPrincipalId === item.producto.id);
+
+    if (item.componenteDesemparejado || reglas.length === 0) {
+      for (const comp of componentesActuales) this.eliminarPosItem(comp);
+      this.carrito = this.carrito.filter(c => !(c.esComponenteAuto && c.productoPrincipalId === item.producto.id));
+      return;
+    }
+
+    for (const comp of componentesActuales) {
+      if (!reglas.some(r => r.producto_componente_id === comp.producto.id)) {
+        this.eliminarPosItem(comp);
+        this.carrito = this.carrito.filter(c => c !== comp);
+      }
+    }
+
+    for (const regla of reglas) {
+      const productoComponente = this.productos().find(p => p.id === regla.producto_componente_id);
+      if (!productoComponente) continue;
+      const cantidad = Number((item.cantidad * Number(regla.cantidad_por_unidad || 1)).toFixed(3));
+      const existente = this.carrito.find(c => c.esComponenteAuto && c.productoPrincipalId === item.producto.id && c.producto.id === productoComponente.id);
+      if (existente) {
+        existente.cantidad = cantidad;
+        existente.precioUnitario = 0;
+        existente.subtotal = 0;
+        existente.costoUnitario = productoComponente.costo || 0;
+        this.actualizarPosItem(existente);
+      } else {
+        const nuevoItem: CarritoItem = {
+          lineId: this.makeLineId(),
+          producto: productoComponente,
+          cantidad,
+          precioUnitario: 0,
+          subtotal: 0,
+          costoUnitario: productoComponente.costo || 0,
+          nota_adicional: 'Componente incluido',
+          esComponenteAuto: true,
+          productoPrincipalId: item.producto.id,
+        };
+        this.carrito = [...this.carrito, nuevoItem];
+        this.crearPosItem(nuevoItem);
+      }
+    }
+  }
+
+  desemparejarComponentes(item: CarritoItem) {
+    if (!this.tieneComponentesVenta(item)) return;
+    this.dialog.open(ConfirmDialog, {
+      width: '520px',
+      data: {
+        title: 'Quitar catalizador',
+        message: 'Se quitará el catalizador asociado de esta venta. ¿Deseas continuar?',
+        confirmText: 'Quitar',
+        icon: 'link_off',
+      }
+    }).afterClosed().subscribe(ok => {
+      if (!ok) return;
+      item.componenteDesemparejado = true;
+      item.nota_adicional = item.nota_adicional
+        ? `${item.nota_adicional} | Catalizador desemparejado`
+        : 'Catalizador desemparejado';
+      this.actualizarPosItem(item);
+      this.sincronizarComponentesVenta(item);
+      this.guardarEstadoCarrito();
+    });
+  }
+
   agregarAlCarrito(p: Producto) {
     const delta = this.getPasoCantidad(p);
     const esLineaNueva = !!p.esPreparado || p.controlar_stock === false;
@@ -4328,7 +5025,7 @@ productos = signal<Producto[]>([]);
       const nuevaCant = p.esPreparado
         ? Number((item.cantidad + delta).toFixed(3))
         : item.cantidad + delta;
-      if (p.controlar_stock !== false && nuevaCant > p.stock) {
+      if (!this.tieneStockDisponible(p, nuevaCant)) {
         this.mostrarToast('Stock máximo alcanzado', 'warning');
         return;
       }
@@ -4336,9 +5033,11 @@ productos = signal<Producto[]>([]);
       item.subtotal = this.calcularSubtotalProducto(item.producto, nuevaCant, item.precioUnitario);
       if (this.esProductoLiquido(p) && !this.usaConversionUnidad(p)) this.focusLiquidEditor(p.id);
       this.actualizarPosItem(item);
+      this.sincronizarComponentesVenta(item);
+      setTimeout(() => this.searchInput?.nativeElement.focus(), 50);
     } else {
       const cantidadInicial = this.getPasoCantidad(p);
-      if (p.controlar_stock !== false && cantidadInicial > p.stock) {
+      if (!this.tieneStockDisponible(p, cantidadInicial)) {
         this.mostrarToast('Stock máximo alcanzado', 'warning');
         return;
       }
@@ -4351,6 +5050,8 @@ productos = signal<Producto[]>([]);
       this.carrito = [...this.carrito, nuevoItem];
       if (this.esProductoLiquido(p) && !this.usaConversionUnidad(p)) this.focusLiquidEditor(p.id);
       this.crearPosItem(nuevoItem);
+      this.sincronizarComponentesVenta(nuevoItem);
+      setTimeout(() => this.searchInput?.nativeElement.focus(), 50);
     }
     this.guardarEstadoCarrito();
   }
@@ -4359,19 +5060,21 @@ productos = signal<Producto[]>([]);
     const nueva = Number((item.cantidad + delta).toFixed(3));
     if (nueva <= 0) {
       this.eliminarItem(this.carrito.indexOf(item));
-    } else if (item.producto.controlar_stock === false || nueva <= item.producto.stock) {
+    } else if (this.tieneStockDisponible(item.producto, nueva)) {
       item.cantidad = nueva;
       item.subtotal = this.calcularSubtotalProducto(item.producto, nueva, item.precioUnitario);
       this.actualizarPosItem(item);
+      this.sincronizarComponentesVenta(item);
     }
     this.guardarEstadoCarrito();
   }
 
   setCantidad(item: CarritoItem, cantidad: number) {
-    if (item.producto.controlar_stock === false || cantidad <= item.producto.stock) {
+    if (this.tieneStockDisponible(item.producto, cantidad)) {
       item.cantidad = cantidad;
       item.subtotal = this.calcularSubtotalProducto(item.producto, cantidad, item.precioUnitario);
       this.actualizarPosItem(item);
+      this.sincronizarComponentesVenta(item);
     } else {
       this.mostrarToast('Stock máximo alcanzado', 'warning');
     }
@@ -4385,10 +5088,11 @@ productos = signal<Producto[]>([]);
       input.value = String(item.cantidad);
       return;
     }
-    if (item.producto.controlar_stock === false || nueva <= item.producto.stock) {
+    if (this.tieneStockDisponible(item.producto, nueva)) {
       item.cantidad = nueva;
       item.subtotal = this.calcularSubtotalProducto(item.producto, nueva, item.precioUnitario);
       this.actualizarPosItem(item);
+      this.sincronizarComponentesVenta(item);
     } else {
       input.value = String(item.cantidad);
       this.mostrarToast('Stock máximo alcanzado', 'warning');
@@ -4402,15 +5106,49 @@ productos = signal<Producto[]>([]);
   }
 
   actualizarPrecio(item: CarritoItem, precio: number) {
+    const minimo = this.getPrecioMinimoProducto(item.producto);
+    if (minimo > 0 && precio < minimo && !this.authService.isAdmin()) {
+      this.mostrarToast(`Precio mínimo para "${item.producto.nombre}" es Bs ${minimo.toFixed(2)}`, 'error');
+      item.precioUnitario = Math.max(item.precioUnitario, minimo);
+      item.subtotal = this.calcularSubtotalProducto(item.producto, item.cantidad, item.precioUnitario);
+      return;
+    }
     item.precioUnitario = precio;
     item.subtotal = this.calcularSubtotalProducto(item.producto, item.cantidad, precio);
     this.actualizarPosItem(item);
   }
 
+  getPrecioMinimoProducto(p: Producto): number {
+    let minimo = 0;
+    if (p.margen_minimo_porcentaje && p.margen_minimo_porcentaje > 0) {
+      minimo = (p.precio_compra || 0) * (1 + (p.margen_minimo_porcentaje / 100));
+    } else if (this.margenMinimoGlobalPorcentaje > 0) {
+      minimo = (p.precio_compra || 0) * (1 + (this.margenMinimoGlobalPorcentaje / 100));
+    }
+    if (p.precio_venta_minimo && p.precio_venta_minimo > minimo) {
+      minimo = p.precio_venta_minimo;
+    }
+    return minimo;
+  }
+
+  cargarPoliticaPrecios() {
+    this.http.get<any>('/config/precios').subscribe({
+      next: (cfg) => {
+        this.descuentoMaximoPorcentaje = cfg.descuento_maximo_porcentaje || 0;
+        this.margenMinimoGlobalPorcentaje = cfg.margen_minimo_global_porcentaje || 0;
+      },
+      error: () => {}
+    });
+  }
+
   eliminarItem(idx: number) {
     const item = this.carrito[idx];
+    if (item?.esComponenteAuto) return;
     if (idx >= 0) this.carrito = this.carrito.filter((_, i) => i !== idx);
     if (item) this.eliminarPosItem(item);
+    const componentes = item ? this.carrito.filter(c => c.esComponenteAuto && c.productoPrincipalId === item.producto.id) : [];
+    for (const comp of componentes) this.eliminarPosItem(comp);
+    if (item) this.carrito = this.carrito.filter(c => !(c.esComponenteAuto && c.productoPrincipalId === item.producto.id));
     this.guardarEstadoCarrito();
   }
 
@@ -4551,8 +5289,32 @@ productos = signal<Producto[]>([]);
 
   onClienteChange(cliente: any) {
     this.clienteSeleccionado = cliente;
+    if (cliente) {
+      this.clienteSearch.setValue(cliente.nombre_completo || '', { emitEvent: false });
+    }
     this.actualizarMetaPosSession();
     this.cargarPreparadosDelCliente(cliente?.id);
+  }
+
+  onClienteAutocompleteOpened() {
+    const texto = (this.clienteSearch.value || '').trim();
+    if (!texto) this.clientesFiltradosAutocomplete.set(this.clientes().slice(0, 50));
+  }
+
+  onClienteAutocompleteSelected(event: MatAutocompleteSelectedEvent) {
+    const cliente: Cliente = event.option.value;
+    this.clienteSearch.setValue(cliente.nombre_completo, { emitEvent: false });
+    this.onClienteChange(cliente);
+  }
+
+  clearClienteSelection() {
+    this.clienteSeleccionado = null;
+    this.clienteSearch.setValue('', { emitEvent: false });
+    this.preparadosCliente.set([]);
+    this.anticipoPreparadosDisponible.set(0);
+    this.clientePreparadosPanelVisible = false;
+    this.actualizarMetaPosSession();
+    this.guardarEstadoCarrito();
   }
 
   private cargarPreparadosDelCliente(clienteId?: string) {
@@ -4627,7 +5389,6 @@ productos = signal<Producto[]>([]);
     this.mobileScannerLastAt = now;
     this.mobileScannerError = false;
     this.mobileScannerMessage = `Escaneado: ${barcode}`;
-    console.log(`[POS] ${source} detectado:`, barcode);
     this._buscarPorBarcodeScanner(barcode);
 
     setTimeout(() => {
@@ -4669,6 +5430,9 @@ productos = signal<Producto[]>([]);
   }
 
   private _handleScannerKey(event: KeyboardEvent) {
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) return;
+
     if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt') return;
 
     const now = Date.now();
@@ -4954,6 +5718,10 @@ productos = signal<Producto[]>([]);
   }
 
   guardarOrden() {
+    if (this.isDeliveryMode) {
+      this.guardarProformaDelivery();
+      return;
+    }
     if (this.carrito.length === 0) {
       this.mostrarToast('Carrito vacío', 'warning');
       return;
@@ -4963,7 +5731,8 @@ productos = signal<Producto[]>([]);
       cliente: this.clienteSeleccionado ? {
         id: this.clienteSeleccionado.id,
         nombre_completo: this.clienteSeleccionado.nombre_completo,
-        nit: this.clienteSeleccionado.nit
+        nit: this.clienteSeleccionado.nit,
+        telefono: this.clienteSeleccionado.telefono,
       } : null,
       items: this.carrito.map(i => ({
         producto: i.producto,
@@ -4998,8 +5767,70 @@ productos = signal<Producto[]>([]);
     });
   }
 
+  private guardarProformaDelivery() {
+    const sucursalId = this.sucursalContext.id || this.almacenes.find(a => a.id === this.selectedAlmacen)?.sucursal_id || '';
+    if (!sucursalId || !this.selectedAlmacen) {
+      this.mostrarToast('No hay sucursal o almacén disponible', 'error');
+      return;
+    }
+    if (this.carrito.length === 0) {
+      this.mostrarToast('Carrito vacío', 'warning');
+      return;
+    }
+    const nombreReferencial = (this.deliveryNombreReferencial || this.clienteSeleccionado?.nombre_completo || '').trim();
+    if (!nombreReferencial) {
+      this.mostrarToast('Ingrese nombre referencial para la proforma', 'warning');
+      return;
+    }
+
+    const proforma: DeliveryProformaPayload = {
+      offline_id: `del-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      sucursal_id: sucursalId,
+      almacen_id: this.selectedAlmacen,
+      nombre_referencial: nombreReferencial,
+      total_bruto: this.totalBruto,
+      descuento: this.descuento || 0,
+      descuento_tipo: this.descuentoTipo,
+      total: this.total,
+      metodo_pago: this.metodoPago,
+      monto_a_cobrar: this.total,
+      creado_en: new Date().toISOString(),
+      detalles: this.carrito.map(item => ({
+        producto_id: item.producto.id,
+        cantidad: item.cantidad,
+        costo_unitario: item.costoUnitario || item.producto.costo || item.producto.precio_compra || 0,
+        precio_unitario: item.precioUnitario,
+        subtotal: item.subtotal,
+        nota_adicional: this.getNotaVentaItem(item),
+        es_componente_auto: item.esComponenteAuto || false,
+        producto_principal_id: item.productoPrincipalId || null,
+        componente_desemparejado: item.componenteDesemparejado || false,
+        producto_nombre: item.producto.nombre,
+        producto_codigo: item.producto.codigo,
+      })),
+    };
+
+    this.loading.set(true);
+    this.deliveryService.syncProformas([proforma]).subscribe({
+      next: () => {
+        this.loading.set(false);
+        this.resetVenta(false);
+        this.filterPersistence.clear(this.carritoStorageKey());
+        this.mostrarToast('Proforma delivery guardada', 'bookmark');
+      },
+      error: () => {
+        this.loading.set(false);
+        this.mostrarToast('Sin conexión al servidor. Conéctese a internet para crear proformas.', 'error');
+      }
+    });
+  }
+
   abrirOrdenesModal() {
     this.cargarOrdenesEnEspera(true);
+  }
+
+  refrescarOrdenesGuardadas() {
+    this.cargarOrdenesEnEspera();
   }
 
   cerrarOrdenesModal() {
@@ -5033,6 +5864,301 @@ productos = signal<Producto[]>([]);
     });
   }
 
+  imprimirProforma(orden: OrdenEnEspera) {
+    const items = orden.items || [];
+    const subtotal = items.reduce((s: number, i: any) => s + Number(i.subtotal || 0), 0);
+    const descuentoTipo = orden.descuentoTipo || 'bs';
+    const descuento = Number(orden.descuento || 0);
+    const descuentoVal = descuentoTipo === '%' ? subtotal * descuento / 100 : descuento;
+    const total = Number(orden.total || 0) || Math.max(0, subtotal - descuentoVal);
+    const cliente = orden.cliente;
+    const atendido = (this.authService.getUser()?.nombreCompleto || this.authService.getUser()?.username || '').trim();
+
+    const html = `<!DOCTYPE html><html><head>
+<title>Proforma ${cliente?.nombre_completo || 'Consumidor Final'}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  @media print {
+    @page { size: letter; margin: 15mm; }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+  body { font-family: Arial, sans-serif; max-width: 210mm; width: 100%; margin: 0 auto; padding: 20px 40px; box-sizing: border-box; font-size: 11px; color: #000; }
+  .brand-bar { background: #fff; padding: 14px 16px; border-bottom: 2px solid #E8000E; display: flex; align-items: center; justify-content: space-between; }
+  .brand-bar .brand-left { font-size: 18px; font-weight: 800; color: #000; letter-spacing: 0.5px; }
+  .brand-bar .brand-right { font-size: 10px; color: #444; text-align: right; }
+  .doc-title { text-align: center; font-size: 18px; font-weight: 800; color: #000; margin: 18px 0 4px; letter-spacing: 1px; }
+  .doc-subtitle { text-align: center; font-size: 10px; color: #555; margin-bottom: 14px; }
+  .sin-valor { text-align: center; font-size: 10px; font-weight: 700; color: #E8000E; letter-spacing: .05em; margin-bottom: 14px; text-transform: uppercase; }
+  .meta-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .meta-box { background: #fff; border: 1px solid #ccc; border-radius: 2px; padding: 8px 10px; }
+  .meta-box label { font-size: 9px; text-transform: uppercase; color: #888; letter-spacing: .05em; display: block; margin-bottom: 2px; }
+  .meta-box span { font-size: 12px; font-weight: 600; color: #000; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; max-width: 100%; }
+  thead th { background: #f0f0f0; color: #000; padding: 7px 10px; text-align: left; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; border-bottom: 1px solid #ccc; }
+  tbody td { padding: 6px 10px; border-bottom: 1px solid #e0e0e0; font-size: 11px; color: #000; }
+  tbody tr:nth-child(even) td { background: #fafafa; }
+  .text-right { text-align: right; }
+  .totals-section { display: flex; justify-content: flex-end; margin-bottom: 20px; }
+  .totals-box { min-width: 260px; border: 1px solid #ccc; border-radius: 2px; overflow: hidden; }
+  .totals-box .row { display: flex; justify-content: space-between; padding: 6px 12px; font-size: 11px; color: #000; }
+  .totals-box .row:nth-child(even) { background: #f8f8f8; }
+  .totals-box .grand-total { background: #fff; color: #000; font-size: 14px; font-weight: 800; border-top: 2px solid #000; }
+  .notice { border: 1px solid #E8000E; border-left: 4px solid #E8000E; background: #FFF5F5; padding: 10px 14px; font-size: 10px; color: #7F1D1D; margin-bottom: 20px; }
+  .footer-section { margin-top: 20px; padding-top: 14px; border-top: 1px solid #ccc; }
+  .signatures { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 40px; }
+  .signature-box { border-top: 1px solid #000; padding-top: 6px; text-align: center; font-size: 10px; color: #555; }
+  .signature-box strong { display: block; font-size: 11px; color: #000; margin-bottom: 2px; }
+  .doc-footer { text-align: center; font-size: 9px; color: #888; margin-top: 16px; padding-top: 8px; border-top: 1px dashed #ccc; }
+</style>
+</head><body>
+<div class="brand-bar">
+  <div class="brand-left">SAAVEDRA COLORS</div>
+  <div class="brand-right">
+    <div>Matizado de Pinturas Automotrices</div>
+    <div>${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
+  </div>
+</div>
+<div class="doc-title">PROFORMA / COTIZACIÓN</div>
+<div class="doc-subtitle">Para ser realizada en fecha posterior</div>
+<div class="sin-valor">Documento sin valor fiscal</div>
+<div class="meta-grid">
+  <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(orden.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
+  <div class="meta-box"><label>Atendido por</label><span>${atendido || '—'}</span></div>
+  <div class="meta-box"><label>Cant. Items</label><span>${items.length}</span></div>
+</div>
+${cliente ? `
+<div class="meta-grid">
+  <div class="meta-box"><label>Cliente</label><span>${cliente.nombre_completo}</span></div>
+  ${cliente.nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${cliente.nit}</span></div>` : `<div class="meta-box"></div>`}
+  ${cliente.telefono ? `<div class="meta-box"><label>Teléfono</label><span>${cliente.telefono}</span></div>` : `<div class="meta-box"></div>`}
+</div>` : ''}
+<table>
+  <thead><tr>
+    <th>#</th><th>Producto</th><th>Cant.</th><th>P. Unit.</th><th class="text-right">Subtotal</th>
+  </tr></thead>
+  <tbody>
+    ${items.map((i: any, idx: number) => `<tr>
+      <td>${idx + 1}</td>
+      <td>${i.producto?.nombre || 'Producto'}${i.nota_adicional ? `<br><small style="color:#555">${i.nota_adicional}</small>` : ''}</td>
+      <td>${this.formatearCantidadTicket(i.producto || null, i.cantidad)}</td>
+      <td>Bs ${Number(i.precioUnitario).toFixed(2)}</td>
+      <td class="text-right">Bs ${Number(i.subtotal).toFixed(2)}</td>
+    </tr>`).join('')}
+  </tbody>
+</table>
+<div class="totals-section">
+  <div class="totals-box">
+    <div class="row"><span>Subtotal:</span><span>Bs ${subtotal.toFixed(2)}</span></div>
+    ${descuentoVal > 0 ? `<div class="row"><span>Descuento${descuentoTipo === '%' ? ' (' + descuento + '%)' : ''}:</span><span>-Bs ${descuentoVal.toFixed(2)}</span></div>` : ''}
+    <div class="row grand-total"><span>TOTAL Bs:</span><span>Bs ${total.toFixed(2)}</span></div>
+  </div>
+</div>
+<div class="notice">
+  <strong>Cotización sin compromiso:</strong> este documento no genera ningún tipo de obligación de compra.
+  Los precios pueden variar según disponibilidad de stock y cambios en la lista de precios al momento de la realización de la venta.
+</div>
+<div class="footer-section">
+  <div class="signatures">
+    <div class="signature-box"><strong>Entregado / Cotizado por</strong>Firma y Nombre</div>
+    <div class="signature-box"><strong>Recibido por</strong>Firma y Nombre</div>
+  </div>
+  <div class="doc-footer">SAAVEDRA COLORS — Matizado de Pinturas Automotrices · Proforma emitida el ${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
+</div>
+</body></html>`;
+    const w = window.open('', '_blank');
+    if (w) { w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300); }
+  }
+
+  imprimirProformaTicket(orden: OrdenEnEspera) {
+    const items = orden.items || [];
+    const subtotal = items.reduce((s: number, i: any) => s + Number(i.subtotal || 0), 0);
+    const descuentoTipo = orden.descuentoTipo || 'bs';
+    const descuento = Number(orden.descuento || 0);
+    const descuentoVal = descuentoTipo === '%' ? subtotal * descuento / 100 : descuento;
+    const total = Number(orden.total || 0) || Math.max(0, subtotal - descuentoVal);
+    const cliente = orden.cliente;
+    const atendido = (this.authService.getUser()?.nombreCompleto || this.authService.getUser()?.username || '').trim();
+
+    const html = `<!DOCTYPE html><html><head>
+<title>Proforma ${cliente?.nombre_completo || 'Consumidor Final'}</title>
+<style>
+  @media print {
+    @page { size: 80mm auto; margin: 3mm; }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: 'Courier New', monospace; font-size: 11px; width: 72mm; margin: 0 auto; padding: 6px; color: #000; }
+  .center { text-align: center; }
+  .brand { font-size: 15px; font-weight: 800; }
+  .subtitle { font-size: 10px; margin-top: 2px; }
+  .doc-title { font-size: 13px; font-weight: 800; margin-top: 8px; }
+  .warning { font-size: 10px; font-weight: 800; margin-top: 3px; }
+  .line { border-top: 1px dashed #000; margin: 7px 0; }
+  .row { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
+  .row span:first-child { flex: 1; }
+  .right { text-align: right; white-space: nowrap; }
+  .item { margin: 5px 0; }
+  .item-name { font-weight: 700; }
+  .item-note { font-size: 10px; color: #333; margin-left: 4px; }
+  .total { font-size: 13px; font-weight: 800; }
+  .notice { font-size: 10px; text-align: center; margin-top: 8px; }
+</style>
+</head><body>
+  <div class="center">
+    <div class="brand">SAAVEDRA COLORS</div>
+    <div class="subtitle">Matizado de Pinturas Automotrices</div>
+    <div class="doc-title">PROFORMA / COTIZACION</div>
+    <div class="warning">DOCUMENTO SIN VALOR FISCAL</div>
+  </div>
+  <div class="line"></div>
+  <div>Fecha: ${new Date(orden.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
+  <div>Atendido: ${atendido || '-'}</div>
+  <div>Cliente: ${cliente?.nombre_completo || 'Consumidor Final'}</div>
+  ${cliente?.nit ? `<div>NIT/CI: ${cliente.nit}</div>` : ''}
+  ${cliente?.telefono ? `<div>Tel: ${cliente.telefono}</div>` : ''}
+  <div class="line"></div>
+  ${items.map((i: any, idx: number) => `<div class="item">
+    <div class="item-name">${idx + 1}. ${i.producto?.nombre || 'Producto'}</div>
+    <div class="row"><span>${this.formatearCantidadTicket(i.producto || null, i.cantidad)} x Bs ${Number(i.precioUnitario).toFixed(2)}</span><span class="right">Bs ${Number(i.subtotal).toFixed(2)}</span></div>
+    ${i.nota_adicional ? `<div class="item-note">Nota: ${i.nota_adicional}</div>` : ''}
+  </div>`).join('')}
+  <div class="line"></div>
+  <div class="row"><span>Subtotal:</span><span class="right">Bs ${subtotal.toFixed(2)}</span></div>
+  ${descuentoVal > 0 ? `<div class="row"><span>Descuento${descuentoTipo === '%' ? ' (' + descuento + '%)' : ''}:</span><span class="right">-Bs ${descuentoVal.toFixed(2)}</span></div>` : ''}
+  <div class="row total"><span>TOTAL:</span><span class="right">Bs ${total.toFixed(2)}</span></div>
+  <div class="line"></div>
+  <div class="notice">Cotizacion sin compromiso. Los precios pueden variar segun disponibilidad y lista vigente al momento de la venta.</div>
+</body></html>`;
+
+    const w = window.open('', '_blank');
+    if (w) { w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300); }
+  }
+
+  imprimirCotizacionCarrito() {
+    if (this.carrito.length === 0) {
+      this.mostrarToast('Carrito vacío', 'warning');
+      return;
+    }
+
+    const ordenTemporal: OrdenEnEspera = {
+      id: `cot-${Date.now()}`,
+      fecha: new Date().toISOString(),
+      cliente: this.clienteSeleccionado ? {
+        id: this.clienteSeleccionado.id,
+        nombre_completo: this.clienteSeleccionado.nombre_completo,
+        nit: this.clienteSeleccionado.nit,
+        telefono: this.clienteSeleccionado.telefono,
+      } : null,
+      items: this.carrito.map(item => ({
+        producto: item.producto,
+        cantidad: item.cantidad,
+        subtotal: item.subtotal,
+        precioUnitario: item.precioUnitario,
+        costoUnitario: item.costoUnitario,
+        nota_adicional: this.getNotaVentaItem(item),
+        codigo_manual: item.codigo_manual,
+        cantidadLibreLitros: item.cantidadLibreLitros,
+      })),
+      total: this.total,
+      descuento: this.descuento,
+      descuentoTipo: this.descuentoTipo,
+      metodoPago: this.metodoPago,
+    };
+
+    if (this.reportingService.getFormatoPreferido() === 'ticket') {
+      this.imprimirProformaTicket(ordenTemporal);
+    } else {
+      this.imprimirProforma(ordenTemporal);
+    }
+  }
+
+  ordenTotal(orden: OrdenEnEspera | null | undefined): number {
+    return Number(orden?.total || 0) || 0;
+  }
+
+  totalOrdenesEnEspera(): number {
+    return this.ordenesEnEspera().reduce((sum, orden) => sum + this.ordenTotal(orden), 0);
+  }
+
+  previewItems(orden: OrdenEnEspera) {
+    return (orden.items || []).slice(0, 3);
+  }
+
+  ordenesFiltradas(): OrdenEnEspera[] {
+    const q = this.proformaBusqueda.trim().toLowerCase();
+    if (!q) return this.ordenesEnEspera();
+    return this.ordenesEnEspera().filter(orden => {
+      const cliente = orden.cliente?.nombre_completo || 'Consumidor Final';
+      const total = String(this.ordenTotal(orden));
+      const productos = (orden.items || [])
+        .map(item => `${item.producto?.nombre || ''} ${item.producto?.codigo || ''}`)
+        .join(' ');
+      return `${cliente} ${total} ${productos}`.toLowerCase().includes(q);
+    });
+  }
+
+  abrirEnviarOrden(orden: OrdenEnEspera) {
+    this.ordenParaEnviar = orden;
+    this.enviarTipo = 'vendedor';
+    this.enviarUsuarioId = '';
+    this.enviarFecha = '';
+    this.enviarPrioridad = 'normal';
+    this.enviarDireccion = '';
+    this.showEnviarOrdenModal = true;
+    this.ventasService.getOrdenDestinatarios().subscribe({
+      next: data => this.destinatariosOrden.set(data || []),
+      error: err => this.mostrarToast(getErrorMessage(err, 'Error al cargar destinatarios'), 'error')
+    });
+  }
+
+  cerrarEnviarOrden() {
+    if (this.enviandoOrden) return;
+    this.showEnviarOrdenModal = false;
+    this.ordenParaEnviar = null;
+  }
+
+  destinatariosFiltrados() {
+    return this.destinatariosOrden().filter(u => u.tipo === this.enviarTipo);
+  }
+
+  destinatarioLabel(u: OrdenDestinatario): string {
+    const nombre = u.nombre_completo || u.nombre_usuario;
+    const rol = u.rol_nombre || (u.tipo === 'delivery' ? 'Delivery' : 'Vendedor');
+    const sucursal = u.sucursal_nombre ? ` · ${u.sucursal_nombre}` : '';
+    return `${nombre} · ${rol}${sucursal}`;
+  }
+
+  enviarOrden() {
+    if (!this.ordenParaEnviar || !this.enviarUsuarioId) return;
+    const payload: EnviarOrdenRequest = {
+      tipo_destino: this.enviarTipo,
+      usuario_destino_id: this.enviarUsuarioId,
+    };
+    if (this.enviarTipo === 'delivery') {
+      payload.almacen_id = this.selectedAlmacen || null;
+      payload.fecha_entrega = this.enviarFecha ? new Date(this.enviarFecha).toISOString() : null;
+      payload.prioridad = this.enviarPrioridad || 'normal';
+      payload.direccion_referencia = this.enviarDireccion || null;
+      payload.lugar_nombre = this.enviarDireccion || null;
+    }
+    this.enviandoOrden = true;
+    this.ventasService.enviarOrdenEnEspera(this.ordenParaEnviar.id, payload).subscribe({
+      next: () => {
+        const tipo = this.enviarTipo === 'delivery' ? 'delivery' : 'vendedor';
+        const id = this.ordenParaEnviar?.id;
+        this.enviandoOrden = false;
+        this.showEnviarOrdenModal = false;
+        this.ordenParaEnviar = null;
+        if (id) this.ordenesEnEspera.update(list => list.filter(o => o.id !== id));
+        this.mostrarToast(`Proforma enviada a ${tipo}`, 'send');
+      },
+      error: err => {
+        this.enviandoOrden = false;
+        this.mostrarToast(getErrorMessage(err, 'Error al enviar proforma'), 'error');
+      }
+    });
+  }
+
   get ordenesCount(): number {
     return this.ordenesEnEspera().length;
   }
@@ -5051,6 +6177,7 @@ productos = signal<Producto[]>([]);
   }
 
   private cargarOrdenesEnEspera(abrir = false) {
+    this.ventasService.invalidateOrdenesEnEspera();
     this.ventasService.getOrdenesEnEspera().subscribe({
       next: (ordenes) => {
         this.ordenesEnEspera.set(ordenes.map(o => this.mapOrdenEnEspera(o)));
@@ -5067,13 +6194,17 @@ productos = signal<Producto[]>([]);
     this.descuentoTipo = 'bs';
     this.montoRecibido = null;
     this.clienteSeleccionado = null;
+    this.clienteSearch.setValue('', { emitEvent: false });
     this.numeroOrden = '';
+    this.deliveryNombreReferencial = '';
     this.ordenesPreparadoEnCobro = [];
     this.preparadosCliente.set([]);
     this.anticipoPreparadosDisponible.set(0);
     this.clientePreparadosPanelVisible = false;
-    this.mobileClientConfirmed = false;
+    this.mobileClientConfirmed = this.isDeliveryMode;
     this.clienteSincronizadoDelServidor = null;
+    this.correccionPrecargada = false;
+    this.preparadoPrecargado = false;
     if (sessionToCancel?.id) {
       this.posSessionService.cancel(sessionToCancel.id).subscribe({
         next: () => this.recargarPosSession(),
@@ -5084,7 +6215,7 @@ productos = signal<Producto[]>([]);
 
   nuevaVenta() {
     this.resetVenta();
-    this.filterPersistence.clear('pos_carrito');
+    this.filterPersistence.clear(this.carritoStorageKey());
     setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
   }
 
@@ -5139,8 +6270,19 @@ productos = signal<Producto[]>([]);
     });
   }
 
-  formatCantidad(qty: number): string {
-    return Number.isInteger(qty) ? String(qty) : qty.toFixed(3).replace(/\.?0+$/, '');
+  formatCantidad(qty: number | string): string {
+    const n = Number(qty);
+    return Number.isInteger(n) ? String(n) : n.toFixed(3).replace(/\.?0+$/, '');
+  }
+
+  formatearCantidadTicket(p: Producto | null, cantidad: number | string): string {
+    const qty = Number(cantidad);
+    if (p) {
+      if (this.esProductoLiquido(p)) return this.formatCantidadComercial(qty);
+      if (this.usaConversionUnidad(p)) return `${this.formatCantidad(qty)} ${p.unidad_venta || 'u'}`;
+      if (this.normalizarUnidad(p.unidad) === 'litro') return `${this.formatCantidad(qty)} L`;
+    }
+    return this.formatCantidad(qty);
   }
 
   imprimirRecibo() {
@@ -5148,7 +6290,7 @@ productos = signal<Producto[]>([]);
     const filas = this.carrito.map(i => {
       const nota = this.getNotaVentaItem(i);
       const notaLine = nota ? `<div class="row nota-row"><span>Nota: ${nota}</span></div>` : '';
-      return `<div class="row"><span>${i.cantidad}x ${i.producto.nombre}</span><span>Bs ${Number(i.subtotal).toFixed(2)}</span></div>${notaLine}`;
+      return `<div class="row"><span>${this.formatearCantidadTicket(i.producto, i.cantidad)} ${i.producto.nombre}</span><span>Bs ${Number(i.subtotal).toFixed(2)}</span></div>${notaLine}`;
     }).join('');
 
     const html = `
@@ -5164,7 +6306,7 @@ productos = signal<Producto[]>([]);
   <div>Matizado de Pinturas Automotivas</div></div>
   <div class="line"></div>
   <div>N° Orden: ${this.numeroOrden}</div>
-  <div>Fecha: ${new Date().toLocaleString()}</div>
+  <div>Fecha: ${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
   <div>Cliente: ${clienteNombre}</div>
   <div class="line"></div>
   ${filas}
@@ -5206,7 +6348,8 @@ productos = signal<Producto[]>([]);
     this.clienteSeleccionado = {
       id: cliente.id,
       nombre_completo: cliente.nombre_completo,
-      nit: cliente.nit
+      nit: cliente.nit,
+      telefono: cliente.telefono,
     };
     this.cargarPreparadosDelCliente(cliente.id);
     this.actualizarMetaPosSession();
@@ -5294,7 +6437,10 @@ productos = signal<Producto[]>([]);
           precio_unitario: item.precioUnitario,
           subtotal: item.subtotal,
           nota_adicional: this.getNotaVentaItem(item),
-          codigo_manual: item.codigo_manual || undefined
+          codigo_manual: item.codigo_manual || undefined,
+          es_componente_auto: item.esComponenteAuto || false,
+          producto_principal_id: item.productoPrincipalId || undefined,
+          componente_desemparejado: item.componenteDesemparejado || false,
         }))
     };
 
@@ -5314,7 +6460,7 @@ productos = signal<Producto[]>([]);
           products.map(p => {
             const vendido = itemsAVendidos.find(i => i.producto.id === p.id);
             if (vendido && p.controlar_stock !== false) {
-              return { ...p, stock: p.stock - vendido.cantidad };
+              return { ...p, stock: p.stock - this.cantidadStockRequerida(p, vendido.cantidad) };
             }
             return p;
           })
@@ -5338,13 +6484,13 @@ productos = signal<Producto[]>([]);
             } else if (impresion === 'preguntar') {
               this.showPostVentaModal.set(true);
             }
-            this.filterPersistence.clear('pos_carrito');
+            this.filterPersistence.clear(this.carritoStorageKey());
             this.resetVenta(!usarCheckoutCompartido && !!this.posSession);
             if (usarCheckoutCompartido) this.recargarPosSession();
             setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
           },
           error: () => {
-            this.filterPersistence.clear('pos_carrito');
+            this.filterPersistence.clear(this.carritoStorageKey());
             this.resetVenta(!usarCheckoutCompartido && !!this.posSession);
             if (usarCheckoutCompartido) this.recargarPosSession();
             setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
@@ -5389,10 +6535,13 @@ productos = signal<Producto[]>([]);
 
 imprimirTicketVenta(detalle: any) {
     const items = detalle.detalles || [];
-    const subtotal = Number(detalle.subtotal || (detalle.total + (detalle.descuento || 0)));
+    const subtotal = Number(detalle.subtotal || items.reduce((s: number, i: any) => s + Number(i.subtotal || 0), 0));
     const descuentoVal = detalle.descuento_tipo === '%'
       ? subtotal * Number(detalle.descuento) / 100
       : Number(detalle.descuento || 0);
+    const totalVenta = Number(detalle.total_bruto ?? Math.max(0, subtotal - descuentoVal));
+    const acuentaAplicado = Number(detalle.acuenta_aplicado || 0);
+    const totalCobrado = Number(detalle.total || 0);
     const html = `<!DOCTYPE html><html><head>
 <title>Ticket ${detalle.numero_nota}</title>
 <style>
@@ -5435,14 +6584,16 @@ ${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${deta
 <div class="item-row"><strong>DESCRIPCION</strong><strong class="item-price">IMPORTE</strong></div>
 ${items.map((i: any) => `
 <div class="item-row">
-  <span class="item-name">${i.cantidad} x ${(i.producto_nombre || i.producto_id).substring(0, 22)}</span>
+  <span class="item-name">${this.formatearCantidadTicket(this.productos().find(p => p.id === i.producto_id) || null, i.cantidad)} ${(i.producto_nombre || i.producto_id).substring(0, 22)}</span>
   <span class="item-price">Bs ${Number(i.subtotal).toFixed(2)}</span>
 </div>`).join('')}
 <div class="divider"></div>
 <div class="total-section">
   <div class="total-row"><span>Subtotal:</span><span>Bs ${subtotal.toFixed(2)}</span></div>
   ${descuentoVal > 0 ? `<div class="total-row"><span>Descuento:</span><span>-Bs ${descuentoVal.toFixed(2)}</span></div>` : ''}
-  <div class="total-row grand-total"><span>TOTAL:</span><span>Bs ${Number(detalle.total).toFixed(2)}</span></div>
+  <div class="total-row"><span>Total venta:</span><span>Bs ${totalVenta.toFixed(2)}</span></div>
+  ${acuentaAplicado > 0 ? `<div class="total-row"><span>A cuenta aplicado:</span><span>-Bs ${acuentaAplicado.toFixed(2)}</span></div>` : ''}
+  <div class="total-row grand-total"><span>TOTAL COBRADO:</span><span>Bs ${totalCobrado.toFixed(2)}</span></div>
 </div>
 <div class="divider"></div>
 <div class="info-row"><strong>Metodo:</strong><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
@@ -5465,10 +6616,13 @@ ${items.map((i: any) => `
 
   imprimirNotaVenta(detalle: any) {
     const items = detalle.detalles || [];
-    const subtotal = Number(detalle.subtotal || (detalle.total + (detalle.descuento || 0)));
+    const subtotal = Number(detalle.subtotal || items.reduce((s: number, i: any) => s + Number(i.subtotal || 0), 0));
     const descuentoVal = detalle.descuento_tipo === '%'
       ? subtotal * Number(detalle.descuento) / 100
       : Number(detalle.descuento || 0);
+    const totalVenta = Number(detalle.total_bruto ?? Math.max(0, subtotal - descuentoVal));
+    const acuentaAplicado = Number(detalle.acuenta_aplicado || 0);
+    const totalCobrado = Number(detalle.total || 0);
 const html = `<!DOCTYPE html><html><head>
 <title>Nota de Venta ${detalle.numero_nota}</title>
 <style>
@@ -5532,7 +6686,7 @@ ${detalle.cliente_nombre ? `
     ${items.map((i: any, idx: number) => `<tr>
       <td>${idx + 1}</td>
       <td>${i.producto_nombre || i.producto_id}${i.nota_adicional ? `<br><small style="color:#555">${i.nota_adicional}</small>` : ''}</td>
-      <td>${i.cantidad}</td>
+      <td>${this.formatearCantidadTicket(this.productos().find(p => p.id === i.producto_id) || null, i.cantidad)}</td>
       <td>Bs ${Number(i.precio_unitario).toFixed(2)}</td>
       <td class="text-right">Bs ${Number(i.subtotal).toFixed(2)}</td>
     </tr>`).join('')}
@@ -5542,7 +6696,9 @@ ${detalle.cliente_nombre ? `
   <div class="totals-box">
     <div class="row"><span>Subtotal:</span><span>Bs ${subtotal.toFixed(2)}</span></div>
     ${descuentoVal > 0 ? `<div class="row"><span>Descuento${detalle.descuento_tipo === '%' ? ' (' + detalle.descuento + '%)' : ''}:</span><span>-Bs ${descuentoVal.toFixed(2)}</span></div>` : ''}
-    <div class="row grand-total"><span>TOTAL Bs:</span><span>Bs ${Number(detalle.total).toFixed(2)}</span></div>
+    <div class="row"><span>Total venta:</span><span>Bs ${totalVenta.toFixed(2)}</span></div>
+    ${acuentaAplicado > 0 ? `<div class="row"><span>A cuenta aplicado:</span><span>-Bs ${acuentaAplicado.toFixed(2)}</span></div>` : ''}
+    <div class="row grand-total"><span>TOTAL COBRADO Bs:</span><span>Bs ${totalCobrado.toFixed(2)}</span></div>
   </div>
 </div>
 <div class="footer-section">

@@ -54,7 +54,7 @@ export class SesionDetalleDialog {
 
   formatDate(d: any): string {
     if (!d) return '-';
-    return new Date(d).toLocaleString('es-BO');
+    return new Date(d).toLocaleString('es-BO', { timeZone: 'America/La_Paz' });
   }
 
   getPrecioUnitario(detalle: any): string {

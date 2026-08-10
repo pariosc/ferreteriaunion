@@ -99,6 +99,68 @@
               </div>
             </div>
 
+            <div class="backup-card schedule">
+              <div class="backup-icon schedule-icon">
+                <mat-icon>schedule</mat-icon>
+              </div>
+              <div class="backup-info">
+                <h4>Respaldos automáticos</h4>
+                <p>Guarda respaldos en una carpeta del equipo/servidor donde corre el backend. En Docker la ruta por defecto persistente es <code>/app/backups</code>.</p>
+
+                <div class="backup-config-grid">
+                  <label class="backup-switch">
+                    <span>Activar respaldos automáticos</span>
+                    <mat-slide-toggle
+                      [checked]="backupConfig().enabled"
+                      (change)="backupConfig.update(c => ({...c, enabled: $event.checked}))"
+                      color="warn">
+                    </mat-slide-toggle>
+                  </label>
+
+                  <label>
+                    Ruta de guardado
+                    <input class="admin-password-input" [ngModel]="backupConfig().directory" (ngModelChange)="backupConfig.update(c => ({...c, directory: $event}))" placeholder="/app/backups">
+                  </label>
+
+                  <label>
+                    Hora Bolivia
+                    <input type="time" class="admin-password-input" [ngModel]="backupConfig().time" (ngModelChange)="backupConfig.update(c => ({...c, time: $event}))">
+                  </label>
+                </div>
+
+                <div class="backup-days">
+                  <button *ngFor="let d of backupDays" type="button" [class.active]="backupConfig().days.includes(d.value)" (click)="toggleBackupDay(d.value)">{{ d.label }}</button>
+                </div>
+
+                <div class="backup-status server-time" *ngIf="backupConfig().server_time">
+                  <mat-icon>schedule</mat-icon>
+                  <span>Hora servidor Bolivia: {{ backupConfig().server_time }} · {{ backupDays[backupConfig().server_weekday || 0].label }}</span>
+                </div>
+
+                <div class="backup-status" *ngIf="backupConfig().last_run_at">
+                  <mat-icon>{{ backupConfig().last_status === 'ok' ? 'check_circle' : 'error' }}</mat-icon>
+                  <span>Último respaldo: {{ backupConfig().last_run_at }} · {{ backupConfig().last_status || '-' }}</span>
+                </div>
+                <p class="warning-text" *ngIf="backupConfig().last_error">{{ backupConfig().last_error }}</p>
+
+                <div class="backup-actions-row">
+                  <button class="btn-primary" (click)="guardarBackupConfig()" [disabled]="loadingBackupSettings()">
+                    <mat-icon>save</mat-icon>
+                    {{ loadingBackupSettings() ? 'Guardando...' : 'Guardar programación' }}
+                  </button>
+                </div>
+
+                <div class="manual-configured-backup">
+                  <input type="password" class="admin-password-input" [(ngModel)]="configuredBackupPassword" placeholder="Contraseña para generar ahora en la ruta configurada">
+                  <button class="btn-secondary" (click)="generarBackupConfigurado()" [disabled]="loadingConfiguredBackup()">
+                    <mat-icon *ngIf="!loadingConfiguredBackup()">folder</mat-icon>
+                    <mat-icon *ngIf="loadingConfiguredBackup()">hourglass_empty</mat-icon>
+                    {{ loadingConfiguredBackup() ? 'Generando...' : 'Generar ahora en carpeta' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div class="backup-card restore">
               <div class="backup-icon restore-icon">
                 <mat-icon>upload</mat-icon>
@@ -208,6 +270,65 @@
           </div>
         </div>
       </mat-tab>
+
+      <!-- Pestaña 4: Política de Precios -->
+      <mat-tab>
+        <ng-template mat-tab-label>
+          <mat-icon>price_change</mat-icon>
+          <span>Límites de Precios</span>
+        </ng-template>
+        <div class="tab-content">
+          <div class="config-section">
+            <h3 class="section-title">Política de Precios para Vendedores</h3>
+            <p class="section-desc">Define los límites de descuento y precio mínimo que los vendedores pueden aplicar en el punto de venta. Los administradores no están sujetos a estas restricciones.</p>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Descuento Máximo por Venta</span>
+                <span class="label-hint">Porcentaje máximo de descuento que un vendedor puede aplicar sobre el total del carrito. 0 = sin límite.</span>
+              </div>
+              <div class="config-control">
+                <input type="number" class="form-input" style="width:120px" step="0.1" min="0" max="100"
+                  [ngModel]="politicaPrecios().descuento_maximo_porcentaje"
+                  (ngModelChange)="politicaPrecios.update(c => ({...c, descuento_maximo_porcentaje: $event}))">
+                <span class="config-suffix">%</span>
+              </div>
+            </div>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Margen Mínimo Global</span>
+                <span class="label-hint">Porcentaje de margen mínimo sobre el precio de costo para todos los productos. 0 = sin límite. Se usa si el producto no tiene un margen propio definido.</span>
+              </div>
+              <div class="config-control">
+                <input type="number" class="form-input" style="width:120px" step="0.1" min="0"
+                  [ngModel]="politicaPrecios().margen_minimo_global_porcentaje"
+                  (ngModelChange)="politicaPrecios.update(c => ({...c, margen_minimo_global_porcentaje: $event}))">
+                <span class="config-suffix">%</span>
+              </div>
+            </div>
+
+            <div class="policy-info-box">
+              <div class="config-label">
+                <span class="label-text">Cómo funciona:</span>
+                <ul class="policy-list">
+                  <li><strong>Precio mínimo por producto:</strong> El mayor entre precio_venta_mínimo (manual) y precio_compra × (1 + margen%)</li>
+                  <li><strong>Descuento máximo:</strong> El vendedor no puede superar este % de descuento en ninguna venta</li>
+                  <li>Configura el precio mínimo y margen de cada producto individualmente en el formulario de producto</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="config-actions">
+            <button class="btn-primary" (click)="guardarPoliticaPrecios()" [disabled]="loadingPrecios()">
+              <mat-icon>{{ loadingPrecios() ? 'hourglass_empty' : 'save' }}</mat-icon>
+              {{ loadingPrecios() ? 'Guardando...' : 'Guardar Política' }}
+            </button>
+          </div>
+        </div>
+      </mat-tab>
+
     </mat-tab-group>
   </div>
 </div>

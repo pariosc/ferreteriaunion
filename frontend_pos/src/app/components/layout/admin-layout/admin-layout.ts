@@ -38,25 +38,43 @@ export class AdminLayout implements OnInit, OnDestroy {
   isMobileView = typeof window !== 'undefined' ? window.innerWidth <= 900 : false;
   isMobileMenuOpen = false;
 
-  navItems = [
-    { label: 'Dashboard', icon: 'dashboard', link: '/admin/dashboard', perms: ['dashboard'] },
-    { label: 'Punto de Venta', icon: 'point_of_sale', link: '/admin/ventas', perms: ['ventas'] },
-    { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
-    { label: 'Historial Ventas', icon: 'receipt_long', link: '/admin/historial-ventas', perms: ['ventas_historial'] },
-    { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
-    { label: 'Preparados', icon: 'palette', link: '/admin/preparados', perms: [] },
-    { label: 'Operaciones', icon: 'swap_horiz', link: '/admin/operaciones', perms: ['operaciones'] },
-    { label: 'Inventario', icon: 'inventory', link: '/admin/inventario', perms: ['inventario'] },
-    { label: 'Personas', icon: 'people', link: '/admin/personas', perms: ['personas', 'clientes'] },
-    { label: 'Sucursales', icon: 'store', link: '/admin/sucursales', perms: ['sucursales'] },
-    { label: 'Reportes', icon: 'bar_chart', link: '/admin/reportes', perms: ['reportes'] },
-    { label: 'Control Bases', icon: 'science', link: '/admin/calculadora', perms: ['calculadora', 'operaciones', 'inventario'] },
+  navGroups = [
+    { key: 'inicio', label: 'Inicio', icon: 'home', items: [
+      { label: 'Dashboard', icon: 'dashboard', link: '/admin/dashboard', perms: ['dashboard'] },
+    ]},
+    { key: 'ventas', label: 'Ventas', icon: 'point_of_sale', items: [
+      { label: 'Punto de Venta', icon: 'point_of_sale', link: '/admin/ventas', perms: ['ventas'] },
+      { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
+      { label: 'Historial Ventas', icon: 'receipt_long', link: '/admin/historial-ventas', perms: ['ventas_historial'] },
+    ]},
+    { key: 'delivery', label: 'Delivery', icon: 'two_wheeler', items: [
+      { label: 'Delivery', icon: 'two_wheeler', link: '/admin/delivery', perms: ['ventas', 'delivery_proformas'] },
+    ]},
+    { key: 'inventario', label: 'Inventario', icon: 'inventory', items: [
+      { label: 'Inventario', icon: 'inventory', link: '/admin/inventario', perms: ['inventario'] },
+      { label: 'Operaciones', icon: 'swap_horiz', link: '/admin/operaciones', perms: ['operaciones'] },
+    ]},
+    { key: 'produccion', label: 'Producción', icon: 'factory', items: [
+      { label: 'Preparados', icon: 'palette', link: '/admin/preparados', perms: [] },
+      { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
+      { label: 'Control Bases', icon: 'science', link: '/admin/calculadora', perms: ['calculadora', 'operaciones', 'inventario'] },
+    ]},
+    { key: 'administracion', label: 'Administración', icon: 'admin_panel_settings', items: [
+      { label: 'Administración', icon: 'admin_panel_settings', link: '/admin/administracion', perms: ['personas', 'clientes', 'sucursales'] },
+    ]},
+    { key: 'analisis', label: 'Análisis', icon: 'bar_chart', items: [
+      { label: 'Reportes', icon: 'bar_chart', link: '/admin/reportes', perms: ['reportes'] },
+    ]},
   ];
+
+  navItems = this.navGroups.flatMap(group => group.items);
+  openGroups: Record<string, boolean> = this.loadOpenGroups();
 
   mobileNavItems = [
     { label: 'Inicio', icon: 'dashboard', link: '/admin/dashboard', perms: ['dashboard'] },
     { label: 'Ventas', icon: 'point_of_sale', link: '/admin/ventas', perms: ['ventas'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
+    { label: 'Delivery', icon: 'two_wheeler', link: '/admin/delivery', perms: ['ventas', 'delivery_proformas'] },
     { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
     { label: 'Preparados', icon: 'palette', link: '/admin/preparados', perms: [] },
     { label: 'Más', icon: 'menu', link: '/admin/operaciones', perms: ['operaciones'] },
@@ -72,6 +90,7 @@ export class AdminLayout implements OnInit, OnDestroy {
   sucursales: Sucursal[] = [];
   cajaActiva: SesionCaja | null = null;
   private routerSub: Subscription | null = null;
+  private wsSubs: Subscription[] = [];
   activeUsers: any[] = [];
   activeUsersCount = 0;
   activeUsersTooltip = '';
@@ -110,21 +129,30 @@ export class AdminLayout implements OnInit, OnDestroy {
       this.cargarSolicitudesNav();
       this.activeUsersInterval = setInterval(() => this.cargarUsuariosActivos(), 30000);
       this.solicitudesInterval = setInterval(() => this.cargarSolicitudesNav(), 15000);
+      this.wsSubs = [
+        this.ws.on('solicitud_creada').subscribe(() => this.cargarSolicitudesNav()),
+        this.ws.on('solicitud_actualizada').subscribe(() => this.cargarSolicitudesNav()),
+        this.ws.on('caja_abierta').subscribe(() => this.cargarCajaActiva()),
+        this.ws.on('caja_cerrada').subscribe(() => this.cargarCajaActiva()),
+      ];
     });
   }
 
   ngOnInit() {
     this.routerSub = this.router.events.subscribe(event => {
       if (event instanceof NavigationEnd) {
+        this.openGroupForRoute(event.urlAfterRedirects || event.url);
         setTimeout(() => this.cargarCajaActiva());
       }
     });
+    this.openGroupForRoute(this.router.url);
   }
 
   ngOnDestroy() {
     this.routerSub?.unsubscribe();
     clearInterval(this.activeUsersInterval);
     if (this.solicitudesInterval) clearInterval(this.solicitudesInterval);
+    this.wsSubs.forEach(s => s.unsubscribe());
   }
 
   private cargarSolicitudesNav() {
@@ -216,8 +244,8 @@ export class AdminLayout implements OnInit, OnDestroy {
     return [
       online ? 'Conexión en tiempo real activa' : 'Sin conexión en tiempo real',
       `Sucursal: ${this.sucursalNombre}`,
-      lastConnected ? `Conectado: ${lastConnected.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}` : 'Conectado: pendiente',
-      lastSync ? `Última sincronización: ${lastSync.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}` : 'Última sincronización: pendiente',
+      lastConnected ? `Conectado: ${lastConnected.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' })}` : 'Conectado: pendiente',
+      lastSync ? `Última sincronización: ${lastSync.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' })}` : 'Última sincronización: pendiente',
     ].join('\n');
   }
 
@@ -269,6 +297,43 @@ export class AdminLayout implements OnInit, OnDestroy {
       return;
     }
     this.sidenavCollapsed = !this.sidenavCollapsed;
+  }
+
+  visibleItems(group: { items: any[] }) {
+    return group.items.filter(item => this.authService.canAccess(item.perms));
+  }
+
+  isGroupVisible(group: { items: any[] }) {
+    return this.visibleItems(group).length > 0;
+  }
+
+  visibleCollapsedItems() {
+    return this.navGroups.flatMap(group => this.visibleItems(group));
+  }
+
+  toggleGroup(key: string) {
+    if (this.sidenavCollapsed && !this.isMobileView) return;
+    this.openGroups[key] = !this.openGroups[key];
+    localStorage.setItem('admin_sidebar_groups', JSON.stringify(this.openGroups));
+  }
+
+  isGroupOpen(key: string) {
+    return this.openGroups[key] !== false;
+  }
+
+  private loadOpenGroups(): Record<string, boolean> {
+    try {
+      const saved = localStorage.getItem('admin_sidebar_groups');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return { inicio: true, ventas: true, delivery: true, inventario: true, produccion: false, administracion: false, analisis: false };
+  }
+
+  private openGroupForRoute(url: string) {
+    const group = this.navGroups.find(g => g.items.some(item => url.startsWith(item.link)));
+    if (!group || this.openGroups[group.key]) return;
+    this.openGroups[group.key] = true;
+    localStorage.setItem('admin_sidebar_groups', JSON.stringify(this.openGroups));
   }
 
   closeMobileMenu() {

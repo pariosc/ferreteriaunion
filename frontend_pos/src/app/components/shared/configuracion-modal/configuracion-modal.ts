@@ -1,4 +1,4 @@
-import { Component, signal, inject, OnInit } from '@angular/core';
+import { Component, signal, inject, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -13,6 +13,9 @@ import { ReportingService, ConfigPOS } from '../../../services/reporting.service
 import { AuthService } from '../../../services/auth.service';
 import { getErrorMessage } from '../../../utils/http-error';
 import { ConfirmDialog } from '../confirm-dialog/confirm-dialog';
+import { LiveRefreshService } from '../../../services/live-refresh.service';
+import { Subscription } from 'rxjs';
+import { AutoSelectDirective } from '../../../directives/auto-select.directive';
 
 @Component({
   selector: 'app-configuracion-modal',
@@ -21,26 +24,36 @@ import { ConfirmDialog } from '../confirm-dialog/confirm-dialog';
     CommonModule, FormsModule,
     MatIconModule, MatButtonModule,
     MatTabsModule, MatSlideToggleModule,
-    MatSelectModule, MatSnackBarModule,
+    MatSelectModule, MatSnackBarModule, AutoSelectDirective,
   ],
   templateUrl: './configuracion-modal.html',
   styleUrl: './configuracion-modal.scss',
 })
-export class ConfiguracionModalComponent implements OnInit {
+export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   private http = inject(HttpClient);
   private dialog = inject(MatDialog);
   private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
   private authService = inject(AuthService);
+  private liveRefresh = inject(LiveRefreshService);
+  private liveSub?: Subscription;
 
   showModal = signal(false);
   selectedTab = signal(0);
   loadingBackup = signal(false);
   loadingRestore = signal(false);
+  loadingBackupSettings = signal(false);
+  loadingConfiguredBackup = signal(false);
   restoreFile: File | null = null;
   backupPassword = '';
+  configuredBackupPassword = '';
   restorePassword = '';
   loadingWhatsApp = signal(false);
+  loadingPrecios = signal(false);
+  politicaPrecios = signal({
+    descuento_maximo_porcentaje: 0,
+    margen_minimo_global_porcentaje: 0,
+  });
   whatsappConfig = signal({
     enabled: false,
     mode: 'manual',
@@ -53,6 +66,28 @@ export class ConfiguracionModalComponent implements OnInit {
     template_language: 'es',
     default_country_code: '591',
   });
+  backupConfig = signal({
+    enabled: false,
+    directory: '/app/backups',
+    time: '22:00',
+    days: [0, 1, 2, 3, 4, 5, 6] as number[],
+    last_run_date: null as string | null,
+    last_run_at: null as string | null,
+    last_status: null as string | null,
+    last_error: null as string | null,
+    server_now: null as string | null,
+    server_time: null as string | null,
+    server_weekday: null as number | null,
+  });
+  backupDays = [
+    { value: 0, label: 'Lun' },
+    { value: 1, label: 'Mar' },
+    { value: 2, label: 'Mié' },
+    { value: 3, label: 'Jue' },
+    { value: 4, label: 'Vie' },
+    { value: 5, label: 'Sáb' },
+    { value: 6, label: 'Dom' },
+  ];
 
   posConfig = signal<ConfigPOS>({
     formatoImpresion: 'ticket',
@@ -62,6 +97,15 @@ export class ConfiguracionModalComponent implements OnInit {
 
   ngOnInit() {
     this.cargarConfig();
+    this.liveSub = this.liveRefresh.register({
+      events: ['config_actualizada', 'politica_precios_actualizada', 'precios_actualizados'],
+      scopes: ['configuracion', 'precios'],
+      refresh: () => this.cargarConfig(),
+    });
+  }
+
+  ngOnDestroy() {
+    this.liveSub?.unsubscribe();
   }
 
   abrir(tabIndex = 0) {
@@ -76,7 +120,11 @@ export class ConfiguracionModalComponent implements OnInit {
 
   private cargarConfig() {
     this.posConfig.set(this.reportingService.getConfig());
-    if (this.authService.isAdmin()) this.cargarWhatsAppConfig();
+    if (this.authService.isAdmin()) {
+      this.cargarWhatsAppConfig();
+      this.cargarPoliticaPrecios();
+      this.cargarBackupConfig();
+    }
   }
 
   private formatLocalDate(d: Date): string {
@@ -127,6 +175,29 @@ export class ConfiguracionModalComponent implements OnInit {
     });
   }
 
+  cargarPoliticaPrecios() {
+    this.http.get<any>('/config/precios').subscribe({
+      next: (cfg) => this.politicaPrecios.set(cfg),
+      error: () => {}
+    });
+  }
+
+  guardarPoliticaPrecios() {
+    const cfg = this.politicaPrecios();
+    this.loadingPrecios.set(true);
+    this.http.put<any>('/config/precios', cfg).subscribe({
+      next: (saved) => {
+        this.loadingPrecios.set(false);
+        this.politicaPrecios.set(saved);
+        this.toast('Política de precios guardada');
+      },
+      error: (err) => {
+        this.loadingPrecios.set(false);
+        this.toast(getErrorMessage(err, 'Error al guardar política de precios'), 'error');
+      }
+    });
+  }
+
   descargarBackup() {
     if (!this.backupPassword.trim()) {
       this.toast('Ingresa tu contraseña de administrador para descargar el respaldo', 'error');
@@ -148,6 +219,70 @@ export class ConfiguracionModalComponent implements OnInit {
       error: (err) => {
         this.loadingBackup.set(false);
         this.toast(getErrorMessage(err, 'Error al generar respaldo'), 'error');
+      }
+    });
+  }
+
+  cargarBackupConfig() {
+    this.http.get<any>('/config/backup/settings').subscribe({
+      next: (cfg) => this.backupConfig.update(current => ({ ...current, ...cfg, days: cfg.days || current.days })),
+      error: () => {}
+    });
+  }
+
+  toggleBackupDay(day: number) {
+    this.backupConfig.update(cfg => {
+      const exists = cfg.days.includes(day);
+      const days = exists ? cfg.days.filter(d => d !== day) : [...cfg.days, day].sort((a, b) => a - b);
+      return { ...cfg, days };
+    });
+  }
+
+  guardarBackupConfig() {
+    const cfg = this.backupConfig();
+    if (!cfg.directory.trim()) {
+      this.toast('Ingrese una ruta para guardar respaldos automáticos', 'error');
+      return;
+    }
+    if (cfg.days.length === 0) {
+      this.toast('Seleccione al menos un día para el respaldo automático', 'error');
+      return;
+    }
+    this.loadingBackupSettings.set(true);
+    this.http.put<any>('/config/backup/settings', {
+      enabled: cfg.enabled,
+      directory: cfg.directory.trim(),
+      time: cfg.time,
+      days: cfg.days,
+    }).subscribe({
+      next: (saved) => {
+        this.loadingBackupSettings.set(false);
+        this.backupConfig.update(current => ({ ...current, ...saved, days: saved.days || current.days }));
+        this.toast('Configuración de respaldos guardada');
+      },
+      error: (err) => {
+        this.loadingBackupSettings.set(false);
+        this.toast(getErrorMessage(err, 'Error al guardar configuración de respaldos'), 'error');
+      }
+    });
+  }
+
+  generarBackupConfigurado() {
+    if (!this.configuredBackupPassword.trim()) {
+      this.toast('Ingresa tu contraseña de administrador para generar el respaldo', 'error');
+      return;
+    }
+    this.loadingConfiguredBackup.set(true);
+    this.http.post<any>('/config/backup/run-configured', { password: this.configuredBackupPassword }).subscribe({
+      next: (res) => {
+        this.loadingConfiguredBackup.set(false);
+        this.configuredBackupPassword = '';
+        this.cargarBackupConfig();
+        this.toast(`Respaldo generado en ${res.path}`);
+      },
+      error: (err) => {
+        this.loadingConfiguredBackup.set(false);
+        this.toast(getErrorMessage(err, 'Error al generar respaldo configurado'), 'error');
       }
     });
   }

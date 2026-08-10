@@ -15,6 +15,7 @@ export interface InputDialogData {
   cancelText?: string;
   required?: boolean;
   rows?: number;
+  inputType?: string;
   tone?: 'default' | 'danger';
   icon?: string;
 }
@@ -31,7 +32,14 @@ export interface InputDialogData {
     <mat-dialog-content class="dialog-content">
       <p class="dialog-message" *ngIf="data.message">{{ data.message }}</p>
       <label>{{ data.label || 'Detalle' }}</label>
+      <input
+        *ngIf="(data.rows || 1) <= 1"
+        [(ngModel)]="value"
+        [type]="data.inputType || 'text'"
+        [placeholder]="data.placeholder || ''"
+        cdkFocusInitial>
       <textarea
+        *ngIf="(data.rows || 1) > 1"
         [(ngModel)]="value"
         [rows]="data.rows || 4"
         [placeholder]="data.placeholder || ''"
@@ -50,8 +58,9 @@ export interface InputDialogData {
     .dialog-content { display:grid; gap:10px; min-width:min(520px, 82vw); }
     .dialog-message { margin:0; color:#4B5563; white-space:pre-line; line-height:1.45; }
     label { font-weight:800; color:#374151; font-size:.85rem; }
-    textarea { width:100%; box-sizing:border-box; resize:vertical; min-height:110px; border:1px solid #D1D5DB; border-radius:14px; padding:12px 14px; font:inherit; color:#111827; background:#F9FAFB; }
-    textarea:focus { outline:2px solid #2563EB; outline-offset:2px; background:#fff; }
+    input, textarea { width:100%; box-sizing:border-box; border:1px solid #D1D5DB; border-radius:14px; padding:12px 14px; font:inherit; color:#111827; background:#F9FAFB; }
+    textarea { resize:vertical; min-height:110px; }
+    input:focus, textarea:focus { outline:2px solid #2563EB; outline-offset:2px; background:#fff; }
   `],
 })
 export class InputDialog {

@@ -7,6 +7,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatSelectModule } from '@angular/material/select';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { CalculadoraService, ConsumoBaseResponse, CuadreResponse, CuadreProductoRow } from '../../services/calculadora.service';
 import { InventarioService, Producto, Almacen, Categoria } from '../../services/inventario.service';
 import { SucursalesService, Sucursal } from '../../services/sucursales.service';
@@ -14,12 +15,15 @@ import { ReportingService } from '../../services/reporting.service';
 import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { getErrorMessage } from '../../utils/http-error';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
+import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 
 interface ItemConsumo {
   id: string;
   producto_id: string;
   producto_nombre: string;
   producto_codigo: string;
+  base_busqueda: string;
   cantidad: number;
   unidad: string;
   equivalencia_litros: number;
@@ -27,9 +31,15 @@ interface ItemConsumo {
 }
 
 function toLocalYMD(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const dy = String(d.getDate()).padStart(2, '0');
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const y = parts.find(p => p.type === 'year')?.value || String(d.getFullYear());
+  const m = parts.find(p => p.type === 'month')?.value || String(d.getMonth() + 1).padStart(2, '0');
+  const dy = parts.find(p => p.type === 'day')?.value || String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${dy}`;
 }
 
@@ -38,7 +48,7 @@ function toLocalYMD(d: Date): string {
   standalone: true,
   imports: [
     CommonModule, FormsModule, MatIconModule, MatButtonModule,
-    MatSnackBarModule, MatSelectModule, MatTooltipModule,
+    MatSnackBarModule, MatSelectModule, MatTooltipModule, MatDialogModule, AutoSelectDirective,
   ],
   templateUrl: './calculadora.component.html',
   styleUrls: ['./calculadora.component.scss']
@@ -49,6 +59,7 @@ export class CalculadoraComponent {
   private sucursalesService = inject(SucursalesService);
   private reportingService = inject(ReportingService);
   private snackBar = inject(MatSnackBar);
+  private dialog = inject(MatDialog);
   private http = inject(HttpClient);
   public authService = inject(AuthService);
   private filterPersistence = inject(FilterPersistenceService);
@@ -116,15 +127,17 @@ export class CalculadoraComponent {
     if (!saved) return;
     this.activeTab.set(saved['activeTab'] ?? 0);
     this.consumoAlmacen.set(saved['consumoAlmacen'] ?? '');
-    this.cuadreDesde.set(saved['cuadreDesde'] ?? toLocalYMD(new Date()));
-    this.cuadreHasta.set(saved['cuadreHasta'] ?? toLocalYMD(new Date()));
+    const hoy = toLocalYMD(new Date());
+    this.cuadreDesde.set(hoy);
+    this.cuadreHasta.set(hoy);
     this.cuadreSucursal.set(saved['cuadreSucursal'] ?? '');
     this.cuadreAlmacen.set(saved['cuadreAlmacen'] ?? '');
     this.cuadreCategorias.set(saved['cuadreCategorias'] ?? []);
   }
 
   get productosBases(): Producto[] {
-    return this.productos().filter(p => p.controlar_stock !== false && p.esta_activo !== false);
+    const categoriasBase = new Set(this.categoriasBases.map(c => c.id));
+    return this.productos().filter(p => p.esta_activo !== false && !!p.categoria_id && categoriasBase.has(p.categoria_id));
   }
 
   get almacenesDisponibles(): Almacen[] {
@@ -132,12 +145,7 @@ export class CalculadoraComponent {
   }
 
   get categoriasBases(): Categoria[] {
-    return this.categorias().filter(c => {
-      const n = (c.nombre || '').toLowerCase();
-      return n.includes('base') || n.includes('barniz') || n.includes('pintura')
-        || n.includes('esmalte') || n.includes('thinner') || n.includes('masilla')
-        || n.includes('laca') || n.includes('fondo');
-    });
+    return this.categorias().filter(c => c.tipo_uso === 'base');
   }
 
   get maxLitros(): number {
@@ -169,6 +177,7 @@ export class CalculadoraComponent {
       producto_id: '',
       producto_nombre: '',
       producto_codigo: '',
+      base_busqueda: '',
       cantidad: 1,
       unidad: '0.9l',
       equivalencia_litros: 1,
@@ -181,6 +190,68 @@ export class CalculadoraComponent {
   }
 
   onProductoCambio(item: ItemConsumo) {
+    const p = this.productos().find(pr => pr.id === item.producto_id);
+    if (p) {
+      this.seleccionarBaseConsumo(item, p);
+    }
+  }
+
+  seleccionarBaseConsumo(item: ItemConsumo, p: Producto) {
+    item.producto_id = p.id;
+    item.producto_nombre = p.nombre;
+    item.producto_codigo = p.codigo;
+    item.base_busqueda = this.getBaseLabel(p);
+    item.equivalencia_litros = p.equivalencia_litros || 1;
+    const sd = this.stockData();
+    const s = sd.find((st: any) => st.producto_id === p.id && st.almacen_id === this.consumoAlmacen());
+    item.stock_actual = s ? s.cantidad : 0;
+  }
+
+  onBaseBusquedaChange(item: ItemConsumo, value: string) {
+    item.base_busqueda = value;
+    const term = this.normalizarBusqueda(value);
+    const exacta = this.productosBases.find(p => {
+      const codigo = this.normalizarBusqueda(p.codigo || '');
+      const nombre = this.normalizarBusqueda(p.nombre || '');
+      const label = this.normalizarBusqueda(this.getBaseLabel(p));
+      return term && (term === codigo || term === nombre || term === label);
+    });
+    if (exacta) {
+      this.seleccionarBaseConsumo(item, exacta);
+      return;
+    }
+    item.producto_id = '';
+    item.producto_nombre = '';
+    item.producto_codigo = '';
+    item.equivalencia_litros = 1;
+    item.stock_actual = 0;
+  }
+
+  basesFiltradas(item: ItemConsumo): Producto[] {
+    const term = this.normalizarBusqueda(item.base_busqueda);
+    if (!term) return this.productosBases.slice(0, 8);
+    return this.productosBases
+      .filter(p => this.normalizarBusqueda(`${p.codigo || ''} ${p.nombre || ''}`).includes(term))
+      .slice(0, 8);
+  }
+
+  mostrarSugerenciasBase(item: ItemConsumo): boolean {
+    return !!item.base_busqueda && this.getBaseLabelByItem(item) !== item.base_busqueda && this.basesFiltradas(item).length > 0;
+  }
+
+  getBaseLabel(p: Producto): string {
+    return `${p.codigo ? p.codigo + ' - ' : ''}${p.nombre}`;
+  }
+
+  private getBaseLabelByItem(item: ItemConsumo): string {
+    return `${item.producto_codigo ? item.producto_codigo + ' - ' : ''}${item.producto_nombre}`;
+  }
+
+  private normalizarBusqueda(value: string): string {
+    return (value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  }
+
+  onProductoCambioLegacy(item: ItemConsumo) {
     const p = this.productos().find(pr => pr.id === item.producto_id);
     if (p) {
       item.producto_nombre = p.nombre;
@@ -257,15 +328,28 @@ export class CalculadoraComponent {
   }
 
   anularConsumo(c: ConsumoBaseResponse) {
-    const motivo = prompt('Motivo de anulación:');
-    if (!motivo) return;
-    this.calculadoraService.anularConsumo(c.id, motivo).subscribe({
-      next: () => {
-        this.snackBar.open('Consumo anulado correctamente', 'Cerrar', { duration: 3000 });
-        this.cargarConsumosRecientes();
-        this.inventarioService.getStock().subscribe(d => this.stockData.set(d));
-      },
-      error: (err) => this.snackBar.open(getErrorMessage(err), 'Cerrar', { duration: 5000 }),
+    this.dialog.open(InputDialog, {
+      width: '560px',
+      data: {
+        title: 'Anular consumo',
+        label: 'Motivo de anulación',
+        placeholder: 'Describe el motivo...',
+        confirmText: 'Anular',
+        tone: 'danger',
+        icon: 'cancel',
+        required: true,
+        rows: 3,
+      }
+    }).afterClosed().subscribe(motivo => {
+      if (!motivo) return;
+      this.calculadoraService.anularConsumo(c.id, motivo).subscribe({
+        next: () => {
+          this.snackBar.open('Consumo anulado correctamente', 'Cerrar', { duration: 3000 });
+          this.cargarConsumosRecientes();
+          this.inventarioService.getStock().subscribe(d => this.stockData.set(d));
+        },
+        error: (err) => this.snackBar.open(getErrorMessage(err), 'Cerrar', { duration: 5000 }),
+      });
     });
   }
 

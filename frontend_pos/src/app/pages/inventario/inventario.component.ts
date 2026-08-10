@@ -1,4 +1,4 @@
-import { Component, OnInit, signal, computed, ViewChild, ElementRef, inject, effect, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, signal, computed, ViewChild, ElementRef, inject, effect, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import JsBarcode from 'jsbarcode';
@@ -11,29 +11,40 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatCheckboxModule } from '@angular/material/checkbox';
-import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial } from '../../services/inventario.service';
+import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial, ConteoFisico, ConteoDetalleItem } from '../../services/inventario.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { BarcodeScannerDialog } from '../../components/shared/barcode-scanner-dialog/barcode-scanner-dialog';
+import { WebSocketService } from '../../services/websocket.service';
+import { ActualizarPrecios } from '../actualizar-precios/actualizar-precios';
+import { Subscription } from 'rxjs';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
 
 export interface StockItem {
   id: string;
   producto_id: string; producto: string; codigo: string;
   codigo_barras?: string;
+  categoria?: string;
+  categoria_id?: string;
   almacen_id: string; almacen: string; sucursal: string;
   cantidad: number; stock_minimo: number; unidad: string; precio_venta: number;
+  precio_compra?: number;
   imagen_url?: string;
+  alerta_ignorada?: boolean;
+  alerta_ignorada_en?: string | null;
+  alerta_oculta_efectiva?: boolean;
+  sin_stock_sintetico?: boolean;
 }
 
-export interface Categoria { id: string; nombre: string; padre_id?: string; controlar_stock_default?: boolean; color_pastel?: string; }
+export interface Categoria { id: string; nombre: string; controlar_stock_default?: boolean; tipo_uso?: 'preparado' | 'base' | 'catalizador' | null; color_pastel?: string; }
 export interface Proveedor  { id: string; nombre: string; }
 export interface Almacen    { id: string; nombre: string; sucursal_id: string; sucursal?: string; }
 
-export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes';
+export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes' | 'conteo' | 'actualizar-precios';
 
 export interface FormEntrada {
   producto_id: string;
@@ -72,22 +83,30 @@ export interface FormTransferencia {
     MatIconModule, MatButtonModule, MatTooltipModule,
     MatFormFieldModule, MatInputModule, MatSelectModule, MatSnackBarModule,
     MatCheckboxModule,
+    ActualizarPrecios,
+    AutoSelectDirective,
   ],
   templateUrl: './inventario.component.html',
   styleUrl:    './inventario.component.scss',
 })
-export class InventarioComponent implements OnInit {
+export class InventarioComponent implements OnInit, OnDestroy {
 
   @ViewChild('fileInput') fileInput!: ElementRef<HTMLInputElement>;
   private reportingService = inject(ReportingService);
   private dialog = inject(MatDialog);
   private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private ws = inject(WebSocketService);
+  private wsSubs: Subscription[] = [];
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   tabActivo       = signal<TabId>('productos');
   busqueda        = signal('');
   filtroCategoria = signal('todas');
   filtroAlmacen   = signal('todos');
   filtroCategoriaStock = signal('todas');
+  filtroEstadoStock = signal<'todos' | 'agotado' | 'bajo' | 'ok'>('todos');
+  incluirSinStock = signal(false);
   pageSize        = signal(10);
   paginaProductos = signal(1);
   paginaStock     = signal(1);
@@ -123,6 +142,7 @@ export class InventarioComponent implements OnInit {
 
   // Lotes
   lotes = signal<Lote[]>([]);
+  loteSoloConStock = signal(false);
   showModalCrearLote = signal(false);
   loteEditandoId = signal<string | null>(null);
   loteEditPrecio: number | null = null;
@@ -137,6 +157,28 @@ export class InventarioComponent implements OnInit {
   loteFiltroFechaDesde = signal('');
   loteFiltroFechaHasta = signal('');
   loadingLotes = signal(false);
+
+  // Conteo físico
+  conteos = signal<ConteoFisico[]>([]);
+  loadingConteos = signal(false);
+  conteoActivo = signal<ConteoFisico | null>(null);
+  showConteoNuevo = signal(false);
+  conteoNuevoAlmacen = '';
+  conteoIncluirSinStock = false;
+  conteoGuardando = false;
+  conteoBusqueda = signal('');
+  conteoProductoResaltado = signal<string | null>(null);
+  conteoDetallesFiltrados = computed(() => {
+    const q = this.conteoBusqueda().toLowerCase().trim();
+    const conteo = this.conteoActivo();
+    if (!conteo) return [];
+    if (!q) return conteo.detalles;
+    return conteo.detalles.filter(d =>
+      d.producto_nombre.toLowerCase().includes(q) ||
+      d.producto_codigo.toLowerCase().includes(q) ||
+      false
+    );
+  });
 
   filtroMovTipo    = signal('');
   filtroMovAlmacen = signal('todos');
@@ -156,7 +198,7 @@ export class InventarioComponent implements OnInit {
   almacenes     = signal<Almacen[]>([]);
   movimientos   = signal<MovimientoStock[]>([]);
 
-  productoForm: Partial<Producto & { color: string }> = {};
+  productoForm: Partial<Producto> = {};
   productoEditando: (Producto & { color?: string }) | null = null;
   productoDeleting: Producto | null = null;
   imagenFile: File | null = null;
@@ -169,11 +211,10 @@ export class InventarioComponent implements OnInit {
   };
 
   newCatNombre   = '';
-  newCatPadreId = '';
   newCatControlarStock = true;
+  newCatTipoUso: 'preparado' | 'base' | 'catalizador' | '' = '';
   newCatColorPastel = '';
   editandoCategoria = signal<Categoria | null>(null);
-  categoriasTree = signal<any[]>([]);
   newProvNombre  = '';
   newProvNit     = '';
   newProvTelefono = '';
@@ -192,8 +233,13 @@ export class InventarioComponent implements OnInit {
   ];
 
   kpiTotal      = computed(() => this.productos().length);
-  kpiCritico    = computed(() => this.stock().filter(s => s.cantidad > 0 && s.cantidad <= s.stock_minimo).length);
-  kpiAgotado    = computed(() => this.stock().filter(s => s.cantidad === 0).length);
+  alertasSituacion = computed(() => this.stock().filter(s => {
+    if ((s.stock_minimo ?? 0) <= 0) return false;
+    if (s.alerta_oculta_efectiva) return false;
+    return s.cantidad <= s.stock_minimo;
+  }));
+  kpiCritico    = computed(() => this.alertasSituacion().filter(s => s.cantidad > 0).length);
+  kpiAgotado    = computed(() => this.alertasSituacion().filter(s => s.cantidad === 0).length);
   kpiAlertas    = computed(() => this.kpiCritico() + this.kpiAgotado());
   kpiValorCosto = computed(() =>
     this.stock().reduce((sum, s) => {
@@ -219,22 +265,118 @@ export class InventarioComponent implements OnInit {
     const q   = this.busqueda().toLowerCase().trim();
     const alm = this.filtroAlmacen();
     const cat = this.filtroCategoriaStock();
-    return this.stock().filter(s => {
+    const estado = this.filtroEstadoStock();
+
+    const base = this.stock().filter(s => {
       const p = this.productos().find(x => x.id === s.producto_id);
       const ok = !q ||
         s.producto.toLowerCase().includes(q) ||
         s.codigo.toLowerCase().includes(q) ||
         (s.codigo_barras || p?.codigo_barras || '').toLowerCase().includes(q);
       const okCat = cat === 'todas' || p?.categoria_id === cat;
-      return ok && okCat && (alm === 'todos' || s.almacen_id === alm);
+      const okEstado = estado === 'todos' || this.estadoItem(s) === estado;
+      return ok && okCat && okEstado && (alm === 'todos' || s.almacen_id === alm);
     });
+
+    if (!this.incluirSinStock() || alm !== 'todos') return base;
+
+    const conStockIds = new Set(this.stock().map(s => s.producto_id));
+    const sinteticos = this.productos()
+      .filter(p => {
+        if (p.controlar_stock === false) return false;
+        if (p.esta_activo === false) return false;
+        if (conStockIds.has(p.id)) return false;
+        const ok = !q ||
+          p.nombre.toLowerCase().includes(q) ||
+          (p.codigo || '').toLowerCase().includes(q) ||
+          (p.codigo_barras || '').toLowerCase().includes(q);
+        const okCat = cat === 'todas' || p.categoria_id === cat;
+        const okEstado = estado === 'todos' || estado === 'agotado';
+        return ok && okCat && okEstado;
+      })
+      .map(p => ({
+        id: 'sin-stock-' + p.id,
+        producto_id: p.id,
+        producto: p.nombre,
+        codigo: p.codigo || '',
+        codigo_barras: p.codigo_barras,
+        categoria: this.getCategoriaNombre(p.categoria_id),
+        categoria_id: p.categoria_id || null,
+        almacen_id: '',
+        almacen: '—',
+        sucursal: '—',
+        cantidad: 0,
+        stock_minimo: Number(p.stock_minimo || 0),
+        unidad: p.unidad || 'unidad',
+        precio_venta: Number(p.precio_venta || 0),
+        precio_compra: Number(p.precio_compra || 0),
+        imagen_url: p.imagen_url,
+        sin_stock_sintetico: true,
+        alerta_ignorada: false,
+        alerta_oculta_efectiva: false,
+      } as StockItem));
+
+    return [...base, ...sinteticos];
   });
 
   alertas = computed(() =>
-    this.stock()
-      .filter(s => s.cantidad <= s.stock_minimo)
+    this.alertasSituacion()
+      .slice()
       .sort((a, b) => a.cantidad - b.cantidad)
   );
+
+  alertasOcultas = computed(() =>
+    this.stock().filter(s => s.alerta_oculta_efectiva)
+  );
+
+  verAlertasOcultas = signal(false);
+
+  ignorarAlerta(s: StockItem) {
+    this.dialog.open(ConfirmDialog, {
+      data: {
+        title: 'Quitar alerta',
+        message: `¿Ocultar la alerta de "${s.producto}" (${s.almacen})? Reaparecerá cuando el producto tenga movimiento de stock.`,
+        confirmText: 'Quitar',
+        cancelText: 'Cancelar',
+        icon: 'visibility_off',
+      },
+    }).afterClosed().subscribe(ok => {
+      if (!ok) return;
+      this.inventarioService.ignorarAlerta(s.id).subscribe({
+        next: () => {
+          this.toast('Alerta ocultada', 'success');
+          this.recargarStock();
+        },
+        error: err => this.toast(getErrorMessage(err, 'Error'), 'error'),
+      });
+    });
+  }
+
+  restaurarAlerta(s: StockItem) {
+    this.inventarioService.restaurarAlerta(s.id).subscribe({
+      next: () => {
+        this.toast('Alerta restaurada', 'success');
+        this.recargarStock();
+      },
+      error: err => this.toast(getErrorMessage(err, 'Error'), 'error'),
+    });
+  }
+
+  restaurarAlertasOcultas() {
+    this.inventarioService.restaurarAlertasTodas().subscribe({
+      next: () => {
+        this.toast('Alertas restaurdas', 'success');
+        this.verAlertasOcultas.set(false);
+        this.recargarStock();
+      },
+      error: err => this.toast(getErrorMessage(err, 'Error'), 'error'),
+    });
+  }
+
+  private recargarStock() {
+    this.inventarioService.invalidarStock();
+    this.inventarioService.getStock().subscribe(d => this.stock.set(d));
+  }
 
   movimientosFiltrados = computed(() => {
     const q   = this.busquedaMov().toLowerCase().trim();
@@ -320,6 +462,8 @@ export class InventarioComponent implements OnInit {
         filtroCategoria: this.filtroCategoria(),
         filtroAlmacen: this.filtroAlmacen(),
         filtroCategoriaStock: this.filtroCategoriaStock(),
+        filtroEstadoStock: this.filtroEstadoStock(),
+        incluirSinStock: this.incluirSinStock(),
         pageSize: this.pageSize(),
         busquedaMov: this.busquedaMov(),
         filtroMovTipo: this.filtroMovTipo(),
@@ -340,11 +484,14 @@ export class InventarioComponent implements OnInit {
   private restoreFilters() {
     const saved = this.filterPersistence.restore('inventario');
     if (!saved) return;
-    this.tabActivo.set(saved['tabActivo'] ?? 'productos');
+    const tab = saved['tabActivo'] as TabId | undefined;
+    if (tab && this.tabPermitido(tab)) this.tabActivo.set(tab);
     if (saved['busqueda']) this.busqueda.set(saved['busqueda']);
     if (saved['filtroCategoria']) this.filtroCategoria.set(saved['filtroCategoria']);
     if (saved['filtroAlmacen']) this.filtroAlmacen.set(saved['filtroAlmacen']);
     if (saved['filtroCategoriaStock']) this.filtroCategoriaStock.set(saved['filtroCategoriaStock']);
+    if (saved['filtroEstadoStock']) this.filtroEstadoStock.set(saved['filtroEstadoStock']);
+    if (saved['incluirSinStock'] != null) this.incluirSinStock.set(saved['incluirSinStock']);
     if (saved['pageSize']) this.pageSize.set(saved['pageSize']);
     if (saved['busquedaMov']) this.busquedaMov.set(saved['busquedaMov']);
     if (saved['filtroMovTipo']) this.filtroMovTipo.set(saved['filtroMovTipo']);
@@ -368,24 +515,72 @@ export class InventarioComponent implements OnInit {
   canVerAlertas(): boolean { return this.authService.canAccess(['inventario']); }
   canVerMovimientos(): boolean { return this.authService.canAccess(['inventario']); }
   canVerCategorias(): boolean { return this.authService.canAccess(['inventario']); }
+  canVerConteo(): boolean { return this.authService.isAdmin(); }
+  canActualizarPrecios(): boolean { return this.authService.canAccess(['inventario', 'configuracion']); }
+
+  tabPermitido(t: TabId): boolean {
+    if (t === 'productos' || t === 'stock' || t === 'alertas' || t === 'movimientos' || t === 'categorias') return this.canVerProductos();
+    if (t === 'lotes') return this.canVerStock();
+    if (t === 'conteo') return this.canVerConteo();
+    if (t === 'actualizar-precios') return this.canActualizarPrecios();
+    return false;
+  }
 
   ngOnInit() {
-    const hoy = this.formatDate(new Date());
-    this.filtroFechaDesde = hoy;
-    this.filtroFechaHasta = hoy;
-    if (this.canVerProductos()) this.tabActivo.set('productos');
-    else if (this.canVerStock()) this.tabActivo.set('stock');
-    else if (this.canVerAlertas()) this.tabActivo.set('alertas');
-    else if (this.canVerMovimientos()) this.tabActivo.set('movimientos');
-    else if (this.canVerCategorias()) this.tabActivo.set('categorias');
+    this.filtroFechaDesde = '';
+    this.filtroFechaHasta = '';
+    if (!this.tabPermitido(this.tabActivo())) {
+      if (this.canVerProductos()) this.tabActivo.set('productos');
+      else if (this.canVerStock()) this.tabActivo.set('stock');
+      else if (this.canVerAlertas()) this.tabActivo.set('alertas');
+      else if (this.canVerMovimientos()) this.tabActivo.set('movimientos');
+      else if (this.canVerCategorias()) this.tabActivo.set('categorias');
+      else if (this.canVerConteo()) this.tabActivo.set('conteo');
+      else if (this.canActualizarPrecios()) this.tabActivo.set('actualizar-precios');
+    }
     this.loadData();
+    this.wsSubs = [
+      this.ws.on('stock_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('producto_creado').subscribe(() => this.refreshLive()),
+      this.ws.on('producto_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('producto_eliminado').subscribe(() => this.refreshLive()),
+      this.ws.on('productos_importados').subscribe(() => this.refreshLive()),
+      this.ws.on('categoria_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('categoria_actualizada').subscribe(() => this.refreshLive()),
+      this.ws.on('categoria_eliminada').subscribe(() => this.refreshLive()),
+      this.ws.on('proveedor_creado').subscribe(() => this.refreshLive()),
+      this.ws.on('proveedor_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('proveedor_eliminado').subscribe(() => this.refreshLive()),
+      this.ws.on('almacen_creado').subscribe(() => this.refreshLive()),
+      this.ws.on('almacen_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('almacen_eliminado').subscribe(() => this.refreshLive()),
+      this.ws.on('precios_actualizados').subscribe(() => this.refreshLive()),
+    ];
 
     this.route.queryParams.subscribe(params => {
-      const tab = params['tab'] as TabId | undefined;
-      if (tab && ['productos', 'stock', 'alertas', 'movimientos', 'categorias'].includes(tab)) {
+      const raw = params['tab'] as string | undefined;
+      if (!raw) return;
+      const valid = ['productos', 'stock', 'alertas', 'movimientos', 'categorias', 'lotes', 'conteo', 'actualizar-precios'] as string[];
+      const tab = (raw === 'precios' ? 'actualizar-precios' : raw) as TabId | undefined;
+      if (tab && valid.includes(tab as string)) {
         this.setTab(tab);
+        this.router.navigate([], { replaceUrl: true, queryParams: {} });
       }
     });
+  }
+
+  ngOnDestroy() {
+    this.wsSubs.forEach(s => s.unsubscribe());
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+  }
+
+  private refreshLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => this.loadData(), 500);
   }
 
   loadData() {
@@ -394,7 +589,7 @@ export class InventarioComponent implements OnInit {
       error: () => console.error('[inventario] Error al cargar productos'),
     });
     this.inventarioService.getCategorias().subscribe({
-      next: d => { this.categorias.set(d); this.buildTree(d); },
+      next: d => { this.categorias.set(d); },
       error: () => console.error('[inventario] Error al cargar categorías'),
     });
     this.inventarioService.getAlmacenes().subscribe({
@@ -433,11 +628,7 @@ export class InventarioComponent implements OnInit {
   }
 
   setTab(t: TabId) {
-    if ((t === 'productos' && !this.canVerProductos()) ||
-        (t === 'stock' && !this.canVerStock()) ||
-        (t === 'alertas' && !this.canVerAlertas()) ||
-        (t === 'movimientos' && !this.canVerMovimientos()) ||
-        (t === 'categorias' && !this.canVerCategorias())) {
+    if (!this.tabPermitido(t)) {
       return;
     }
     this.tabActivo.set(t);
@@ -447,6 +638,7 @@ export class InventarioComponent implements OnInit {
     this.paginaMovimientos.set(1);
     if (t === 'movimientos' && this.movimientos().length === 0) this.loadMovimientos();
     if (t === 'lotes') this.cargarLotes();
+    if (t === 'conteo') this.cargarConteos();
   }
 
   cargarLotes() {
@@ -456,6 +648,7 @@ export class InventarioComponent implements OnInit {
     this.inventarioService.getLotes({
       productoId: this.loteFiltroProducto() || undefined,
       almacenId: this.loteFiltroAlmacen() || undefined,
+      soloConStock: this.loteSoloConStock(),
       search: this.loteFiltroSearch() || undefined,
       fechaDesde: this.loteFiltroFechaDesde() || undefined,
       fechaHasta: this.loteFiltroFechaHasta() || undefined,
@@ -467,6 +660,13 @@ export class InventarioComponent implements OnInit {
 
   aplicarFiltrosLotes() {
     this.cargarLotes();
+  }
+
+  origenLote(l: Lote): string {
+    const n = (l.nota || '');
+    if (n.startsWith('Ajuste autom')) return 'Auto-ajuste';
+    if (n.startsWith('Devolución')) return 'Devolución';
+    return 'Manual';
   }
 
   limpiarFiltrosLotes() {
@@ -557,6 +757,22 @@ export class InventarioComponent implements OnInit {
   setBusquedaMov(v: string) {
     this.busquedaMov.set(v);
     this.paginaMovimientos.set(1);
+  }
+
+  setEstadoStock(v: 'todos' | 'agotado' | 'bajo' | 'ok') {
+    this.filtroEstadoStock.set(v);
+    this.paginaStock.set(1);
+  }
+
+  setCategoriaStock(v: string) {
+    this.filtroCategoriaStock.set(v);
+    this.paginaStock.set(1);
+  }
+
+  setAlmacen(v: string) {
+    this.filtroAlmacen.set(v);
+    this.paginaProductos.set(1);
+    this.paginaStock.set(1);
   }
 
   stockTotal(id: string): number {
@@ -663,24 +879,229 @@ export class InventarioComponent implements OnInit {
     });
   }
 
+  // ─── Conteo Físico ───
+  cargarConteos() {
+    this.loadingConteos.set(true);
+    this.inventarioService.getConteos().subscribe({
+      next: d => { this.conteos.set(d || []); this.loadingConteos.set(false); },
+      error: () => { this.conteos.set([]); this.loadingConteos.set(false); }
+    });
+  }
+
+  abrirNuevoConteo() {
+    this.conteoNuevoAlmacen = '';
+    this.conteoIncluirSinStock = false;
+    this.showConteoNuevo.set(true);
+  }
+
+  crearConteo() {
+    if (!this.conteoNuevoAlmacen) { this.toast('Selecciona un almacén', 'error'); return; }
+    this.conteoGuardando = true;
+    this.inventarioService.crearConteo({ almacen_id: this.conteoNuevoAlmacen, incluir_sin_stock: this.conteoIncluirSinStock }).subscribe({
+      next: conteo => {
+        this.conteoGuardando = false;
+        this.inventarioService.iniciarConteo(conteo.id, { almacen_id: this.conteoNuevoAlmacen, incluir_sin_stock: this.conteoIncluirSinStock }).subscribe({
+          next: iniciado => {
+            this.showConteoNuevo.set(false);
+            this.conteoActivo.set(iniciado);
+            this.cargarConteos();
+          },
+          error: err => { this.toast(getErrorMessage(err, 'Error al iniciar conteo'), 'error'); this.cargarConteos(); }
+        });
+      },
+      error: err => { this.conteoGuardando = false; this.toast(getErrorMessage(err, 'Error al crear conteo'), 'error'); }
+    });
+  }
+
+  continuarConteo(conteo: ConteoFisico) {
+    this.loadingConteos.set(true);
+    this.inventarioService.getConteo(conteo.id).subscribe({
+      next: d => { this.conteoActivo.set(this.normalizarConteo(d)); this.loadingConteos.set(false); },
+      error: err => { this.toast(getErrorMessage(err, 'Error al cargar conteo'), 'error'); this.loadingConteos.set(false); }
+    });
+  }
+
+  private normalizarConteo(conteo: ConteoFisico): ConteoFisico {
+    if (!conteo?.detalles) return conteo;
+    return { ...conteo, detalles: conteo.detalles.map(d => ({
+      ...d,
+      cantidad_contada: d.cantidad_contada !== null ? Math.round(d.cantidad_contada * 100) / 100 : null,
+      diferencia: d.diferencia !== null ? Math.round(d.diferencia * 100) / 100 : null
+    })) };
+  }
+
+  verConteo(conteo: ConteoFisico) {
+    this.loadingConteos.set(true);
+    this.inventarioService.getConteo(conteo.id).subscribe({
+      next: d => { this.conteoActivo.set(this.normalizarConteo(d)); this.loadingConteos.set(false); },
+      error: err => { this.toast(getErrorMessage(err, 'Error al cargar conteo'), 'error'); this.loadingConteos.set(false); }
+    });
+  }
+
+  cerrarConteoActivo() {
+    this.conteoActivo.set(null);
+    this.conteoBusqueda.set('');
+    this.conteoProductoResaltado.set(null);
+  }
+
+  escanearEnConteo() {
+    const dialogRef = this.dialog.open(BarcodeScannerDialog, {
+      panelClass: 'scanner-dialog-panel',
+      autoFocus: false,
+      restoreFocus: false,
+    });
+    dialogRef.afterClosed().subscribe((code?: string) => {
+      const value = (code || '').trim();
+      if (!value) return;
+      const conteo = this.conteoActivo();
+      if (!conteo) return;
+
+      const found = conteo.detalles.find(d =>
+        (d.producto_codigo && d.producto_codigo.toLowerCase() === value.toLowerCase())
+      );
+      if (found) {
+        this.buscarYResaltarProducto(found.producto_id);
+        return;
+      }
+
+      this.toast('Producto no encontrado en este conteo. Busca por nombre o código.', 'warning');
+    });
+  }
+
+  buscarYResaltarProducto(productoId: string) {
+    this.conteoProductoResaltado.set(productoId);
+    this.conteoBusqueda.set('');
+    setTimeout(() => {
+      const row = document.getElementById(`conteo-fila-${productoId}`);
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 100);
+    setTimeout(() => this.conteoProductoResaltado.set(null), 2500);
+  }
+
+  actualizarLineaConteo(detalle: ConteoDetalleItem, valor: any) {
+    const raw = (valor === null || valor === undefined || valor === '' || isNaN(Number(valor))) ? null : Number(valor);
+    const val = raw !== null ? Math.round(raw * 100) / 100 : null;
+    detalle.cantidad_contada = val;
+    detalle.diferencia = val !== null ? Math.round((val - detalle.stock_sistema) * 100) / 100 : null;
+  }
+
+  guardarConteoProgreso() {
+    const conteo = this.conteoActivo();
+    if (!conteo) return;
+    const lineas = conteo.detalles
+      .filter(d => d.cantidad_contada !== null)
+      .map(d => ({ producto_id: d.producto_id, cantidad_contada: d.cantidad_contada }));
+    if (lineas.length === 0) { this.toast('No hay productos contados para guardar', 'warning'); return; }
+    this.conteoGuardando = true;
+    this.inventarioService.guardarLineasConteo(conteo.id, lineas).subscribe({
+      next: saved => {
+        this.conteoGuardando = false;
+        this.conteoActivo.set(this.normalizarConteo(saved));
+        this.toast('Progreso guardado', 'check_circle');
+        this.cargarConteos();
+      },
+      error: err => { this.conteoGuardando = false; this.toast(getErrorMessage(err, 'Error al guardar'), 'error'); }
+    });
+  }
+
+  completarConteo() {
+    const conteo = this.conteoActivo();
+    if (!conteo) return;
+    const total = conteo.detalles.length;
+    const contados = conteo.detalles.filter(d => d.cantidad_contada !== null).length;
+    const sinContar = total - contados;
+    const conDiferencia = conteo.detalles.filter(d => d.diferencia !== null && d.diferencia !== 0).length;
+
+    let mensaje = `Productos contados: ${contados} de ${total}`;
+    if (sinContar > 0) mensaje += `\nSin contar: ${sinContar} (no se ajustarán)`;
+    if (conDiferencia > 0) mensaje += `\n\nSe aplicarán ${conDiferencia} ajustes de stock.`;
+    else if (conDiferencia === 0 && contados > 0) mensaje += `\n\nNo hay diferencias. El stock no cambiará.`;
+
+    this.dialog.open(ConfirmDialog, {
+      width: '440px',
+      data: {
+        title: 'Finalizar conteo',
+        message: mensaje,
+        confirmText: 'Finalizar',
+        cancelText: 'Cancelar',
+        icon: 'checklist',
+      }
+    }).afterClosed().subscribe(confirmed => {
+      if (!confirmed) return;
+
+      this.conteoGuardando = true;
+      this.inventarioService.completarConteo(conteo.id).subscribe({
+        next: completado => {
+          this.conteoGuardando = false;
+          this.conteoActivo.set(null);
+          this.toast('Conteo finalizado y stock ajustado', 'check_circle');
+          this.cargarConteos();
+          this.inventarioService.invalidateProductos();
+          this.inventarioService.invalidateStock();
+          this.loadData();
+          if (this.tabActivo() === 'movimientos') this.loadMovimientos();
+        },
+        error: err => { this.conteoGuardando = false; this.toast(getErrorMessage(err, 'Error al completar'), 'error'); }
+      });
+    });
+  }
+
+  anularConteo(conteo: ConteoFisico) {
+    this.dialog.open(ConfirmDialog, {
+      width: '420px',
+      data: {
+        title: 'Anular conteo',
+        message: `¿Anular el conteo ${conteo.numero || ''}?\n\nLos productos contados no se ajustarán y el conteo quedará cancelado.`,
+        confirmText: 'Anular conteo',
+        cancelText: 'Cancelar',
+        tone: 'danger',
+        icon: 'block',
+      }
+    }).afterClosed().subscribe(confirmed => {
+      if (!confirmed) return;
+
+      this.inventarioService.anularConteo(conteo.id).subscribe({
+        next: () => {
+          this.toast('Conteo anulado', 'warning');
+          this.cargarConteos();
+        },
+        error: err => this.toast(getErrorMessage(err, 'Error al anular'), 'error'),
+      });
+    });
+  }
+
+  conteoEstadoLabel(estado: string): string {
+    const map: Record<string, string> = { borrador: 'Borrador', en_progreso: 'En progreso', completado: 'Completado', anulado: 'Anulado' };
+    return map[estado] || estado;
+  }
+
+  conteoEstadoColor(estado: string): string {
+    const map: Record<string, string> = { borrador: '#6b7280', en_progreso: '#2563eb', completado: '#059669', anulado: '#9ca3af' };
+    return map[estado] || '#6b7280';
+  }
+
   abrirNuevo() {
     this.subiendoImagen.set(false);
     this.modoEdicion.set(false);
     this.productoEditando = null;
     this.imagenFile = null;
     this.productoForm = {
-      codigo: '', nombre: '', color: '#E8000E',
+      codigo: '', nombre: '',
       categoria_id: undefined, proveedor_id: undefined,
       precio_compra: undefined, precio_venta: undefined, stock_minimo: undefined,
-      unidad: 'u', controlar_stock: true, equivalencia_litros: 1,
+      precio_venta_minimo: undefined, margen_minimo_porcentaje: 0,
+      unidad: 'unidad', controlar_stock: true, equivalencia_litros: null,
       usa_conversion: false, unidad_venta: 'unidad', factor_conversion: 1,
       codigo_barras: '',
+      componentes_venta: [],
       esta_activo: true,
     };
     this.showModal.set(true);
   }
 
-  abrirEditar(p: Producto & { color?: string }) {
+  abrirEditar(p: Producto) {
     this.subiendoImagen.set(false);
     this.modoEdicion.set(true);
     this.productoEditando = p;
@@ -689,26 +1110,28 @@ export class InventarioComponent implements OnInit {
       id:           p.id,
       codigo:       p.codigo,
       nombre:       p.nombre,
-      color:        p.color ?? '#E8000E',
       categoria_id: p.categoria_id,
       proveedor_id: p.proveedor_id,
       precio_compra: Number(p.precio_compra),
       precio_venta:  Number(p.precio_venta),
       stock_minimo:  Number(p.stock_minimo),
-      unidad:        p.unidad ?? 'L',
+      precio_venta_minimo: p.precio_venta_minimo != null ? Number(p.precio_venta_minimo) : undefined,
+      margen_minimo_porcentaje: Number(p.margen_minimo_porcentaje || 0),
+      unidad:        this.normalizarUnidad(p.unidad ?? 'unidad'),
       controlar_stock: p.controlar_stock ?? true,
-      equivalencia_litros: Number(p.equivalencia_litros || 1),
+      equivalencia_litros: p.equivalencia_litros != null ? Number(p.equivalencia_litros) : null,
       usa_conversion: p.usa_conversion ?? false,
-      unidad_venta:  p.unidad_venta || 'unidad',
+      unidad_venta:  this.normalizarUnidad(p.unidad_venta || 'unidad'),
       factor_conversion: Number(p.factor_conversion || 1),
       codigo_barras: p.codigo_barras || '',
+      componentes_venta: (p.componentes_venta || []).map(c => ({ ...c, cantidad_por_unidad: Number(c.cantidad_por_unidad || 1) })),
       esta_activo:   p.esta_activo,
       imagen_url:    p.imagen_url || '',
     };
     this.showModal.set(true);
   }
 
-  guardar() {
+  guardar(skipEquivalenciaConfirm = false) {
     if (this.subiendoImagen()) return;
     if (this.modoEdicion() && !this.canProductosEditar()) {
       this.toast('No tienes permiso para editar productos', 'error');
@@ -718,21 +1141,42 @@ export class InventarioComponent implements OnInit {
       this.toast('Nombre y código son requeridos', 'error');
       return;
     }
-    const equivalenciaLitros = this.productoForm.unidad === 'L'
-      ? Number(this.productoForm.equivalencia_litros || 0)
-      : 1;
-    if (this.productoForm.unidad === 'L') {
-      if (!Number.isFinite(equivalenciaLitros) || equivalenciaLitros <= 0) {
-        this.toast('Litros por unidad/envase debe ser mayor a 0', 'error');
+    this.aplicarPresetCategoria(this.categoriaProductoSeleccionada());
+    this.productoForm.unidad = this.normalizarUnidad(this.productoForm.unidad || 'unidad');
+    const equivalenciaLitros = this.litrosActivoForm() ? Number(this.productoForm.equivalencia_litros || 0) : null;
+    if (equivalenciaLitros !== null && (!Number.isFinite(equivalenciaLitros) || equivalenciaLitros <= 0)) {
+      this.toast('Litros por unidad/envase debe ser mayor a 0', 'error');
+      return;
+    }
+    if (!skipEquivalenciaConfirm && this.modoEdicion() && this.productoEditando) {
+      const anterior = this.productoEditando.equivalencia_litros != null ? Number(this.productoEditando.equivalencia_litros) : null;
+      if (anterior !== equivalenciaLitros && Math.abs((anterior || 0) - (equivalenciaLitros || 0)) > 0.0001) {
+        this.dialog.open(ConfirmDialog, {
+          width: '560px',
+          data: {
+            title: 'Cambiar litros por unidad',
+            message: 'Este producto puede tener ventas o movimientos anteriores. Cambiar litros por unidad/envase puede afectar reportes históricos. ¿Deseas continuar?',
+            confirmText: 'Continuar',
+            icon: 'warning',
+            tone: 'danger',
+          }
+        }).afterClosed().subscribe(ok => {
+          if (ok) this.guardar(true);
+        });
         return;
       }
-      if (this.modoEdicion() && this.productoEditando) {
-        const anterior = Number(this.productoEditando.equivalencia_litros || 1);
-        if (Math.abs(anterior - equivalenciaLitros) > 0.0001) {
-          const ok = window.confirm('Este producto puede tener ventas o movimientos anteriores. Cambiar litros por unidad/envase puede afectar reportes históricos. ¿Deseas continuar?');
-          if (!ok) return;
-        }
-      }
+    }
+    const precioMinRaw = this.productoForm.precio_venta_minimo;
+    const precioVentaMinimo = (precioMinRaw === undefined || precioMinRaw === null || String(precioMinRaw) === '')
+      ? null : Number(precioMinRaw);
+    if (precioVentaMinimo !== null && (!Number.isFinite(precioVentaMinimo) || precioVentaMinimo < 0)) {
+      this.toast('Precio mínimo de venta debe ser 0 o mayor', 'error');
+      return;
+    }
+    const margenMinimo = Number(this.productoForm.margen_minimo_porcentaje || 0);
+    if (!Number.isFinite(margenMinimo) || margenMinimo < 0) {
+      this.toast('Margen mínimo debe ser 0 o mayor', 'error');
+      return;
     }
     if (this.productoForm.usa_conversion) {
       const factor = Number(this.productoForm.factor_conversion || 0);
@@ -748,14 +1192,21 @@ export class InventarioComponent implements OnInit {
       proveedor_id: this.productoForm.proveedor_id || null,
       precio_compra: this.productoForm.precio_compra || 0,
       precio_venta:  this.productoForm.precio_venta  || 0,
-      unidad:        this.productoForm.unidad || 'L',
+      precio_venta_minimo: precioVentaMinimo,
+      margen_minimo_porcentaje: margenMinimo,
+      unidad:        this.productoForm.unidad || 'unidad',
       stock_minimo:  this.productoForm.stock_minimo || 0,
       equivalencia_litros: equivalenciaLitros,
       usa_conversion: this.productoForm.usa_conversion ?? false,
-      unidad_venta:  this.productoForm.usa_conversion ? (this.productoForm.unidad_venta || 'unidad') : 'unidad',
+      unidad_venta:  this.productoForm.usa_conversion ? this.normalizarUnidad(this.productoForm.unidad_venta || 'unidad') : 'unidad',
       factor_conversion: this.productoForm.usa_conversion ? (Number(this.productoForm.factor_conversion) || 1) : 1,
       codigo_barras: this.productoForm.codigo_barras || null,
       esta_activo:   this.productoForm.esta_activo ?? true,
+      componentes_venta: (this.productoForm.componentes_venta || []).map(c => ({
+        producto_componente_id: c.producto_componente_id,
+        cantidad_por_unidad: Number(c.cantidad_por_unidad || 1),
+        esta_activo: c.esta_activo ?? true,
+      })),
     };
 
     const subirImagenSiExiste = (producto: any, mensajeOk: string, mensajeError: string, cerrarAlFinal = true) => {
@@ -804,16 +1255,210 @@ export class InventarioComponent implements OnInit {
     }
   }
 
-  onProductoCategoriaChange(categoriaId: string) {
-    this.productoForm.categoria_id = categoriaId || undefined;
-    const categoria = this.categorias().find(c => c.id === categoriaId);
-    if (categoria && categoria.controlar_stock_default !== undefined) {
+  normalizarUnidad(unidad?: string): string {
+    const value = (unidad || '').trim().toLowerCase();
+    if (value === 'u' || value === 'unidades' || value === 'envase' || value === 'envases' || value === 'galon' || value === 'galón' || value === 'galones' || value === 'caja' || value === 'cajas' || value === 'rollo' || value === 'rollos') return 'unidad';
+    if (value === 'l' || value === 'litros') return 'litro';
+    if (value === 'kg' || value === 'kilogramos') return 'kilogramo';
+    if (value === 'm' || value === 'mt' || value === 'mts' || value === 'mtr' || value === 'mtrs' || value === 'metros') return 'metro';
+    return value || 'unidad';
+  }
+
+  esUnidadLitro(unidad?: string): boolean {
+    return this.normalizarUnidad(unidad) === 'litro';
+  }
+
+  unidadLabel(unidad?: string): string {
+    const value = this.normalizarUnidad(unidad || 'unidad');
+    if (value === 'unidad') return 'unidad/envase';
+    if (value === 'kilogramo') return 'kilogramo';
+    return value;
+  }
+
+  esProductoPreparadoForm(): boolean {
+    return this.categoriaProductoSeleccionada()?.tipo_uso === 'preparado';
+  }
+
+  esProductoBaseForm(): boolean {
+    return this.categoriaProductoSeleccionada()?.tipo_uso === 'base';
+  }
+
+  esProductoCatalizadorForm(): boolean {
+    return this.categoriaProductoSeleccionada()?.tipo_uso === 'catalizador';
+  }
+
+  puedeCambiarUnidadStock(): boolean {
+    return !this.esProductoPreparadoForm() && !this.esProductoBaseForm();
+  }
+
+  puedeUsarConversionVenta(): boolean {
+    return !this.esProductoPreparadoForm() && !this.esProductoBaseForm();
+  }
+
+  mostrarContenidoLitros(): boolean {
+    if (this.esProductoPreparadoForm()) return false;
+    if (this.productoForm.usa_conversion) return false;
+    if (this.normalizarUnidad(this.productoForm.unidad || 'unidad') !== 'unidad') return false;
+    return this.litrosActivoForm();
+  }
+
+  litrosActivoForm(): boolean {
+    if (this.esProductoBaseForm()) return true;
+    return this.productoForm.equivalencia_litros != null;
+  }
+
+  puedeActivarLitros(): boolean {
+    if (this.esProductoBaseForm()) return false;
+    if (this.esProductoPreparadoForm()) return false;
+    if (this.productoForm.usa_conversion) return false;
+    return this.normalizarUnidad(this.productoForm.unidad || 'unidad') === 'unidad';
+  }
+
+  toggleLitros(active: boolean) {
+    if (!active) {
+      this.productoForm.equivalencia_litros = null;
+      return;
+    }
+    const v = Number(this.productoForm.equivalencia_litros || 0);
+    this.productoForm.equivalencia_litros = v > 0 ? v : 1;
+  }
+
+  onToggleLitros(event: Event) {
+    this.toggleLitros((event.target as HTMLInputElement).checked);
+  }
+
+  mostrarConversionVenta(): boolean {
+    return this.puedeUsarConversionVenta() && this.normalizarUnidad(this.productoForm.unidad || 'unidad') === 'unidad';
+  }
+
+  resumenMedidaProducto(): string {
+    if (this.esProductoPreparadoForm()) {
+      return 'Preparado libre de stock. Se vende en litros y no descuenta inventario físico.';
+    }
+    if (this.esProductoBaseForm()) {
+      const equivalencia = Number(this.productoForm.equivalencia_litros || 1);
+      return `Base tintométrica. Stock en envases. 1 envase = ${equivalencia || 1} L para cálculo de consumo.`;
+    }
+    const unidadStock = this.unidadLabel(this.productoForm.unidad);
+    if (this.productoForm.usa_conversion) {
+      const factor = Number(this.productoForm.factor_conversion || 1);
+      const unidadVenta = this.unidadLabel(this.productoForm.unidad_venta || 'unidad');
+      return `Stock en ${unidadStock}. Venta en ${unidadVenta}. 1 ${unidadStock} = ${factor || 1} ${unidadVenta}.`;
+    }
+    if (this.litrosActivoForm() && this.normalizarUnidad(this.productoForm.unidad) === 'unidad') {
+      const equivalencia = Number(this.productoForm.equivalencia_litros || 1);
+      return `Stock en ${unidadStock}. Cada envase contiene ${equivalencia} L.`;
+    }
+    return `Stock y venta en ${unidadStock}.`;
+  }
+
+  precioVentaUnitarioEstimado(): number {
+    const precio = Number(this.productoForm.precio_venta || 0);
+    const factor = Number(this.productoForm.factor_conversion || 1);
+    return this.productoForm.usa_conversion && factor > 0 ? precio / factor : precio;
+  }
+
+  precioMinimoEfectivo(): number {
+    const compra = Number(this.productoForm.precio_compra || 0);
+    const margen = Number(this.productoForm.margen_minimo_porcentaje || 0);
+    let minimo = 0;
+    if (margen > 0 && compra > 0) minimo = compra * (1 + margen / 100);
+    const explicito = Number(this.productoForm.precio_venta_minimo || 0);
+    if (explicito > minimo) minimo = explicito;
+    return minimo;
+  }
+
+  modoProductoTitulo(): string {
+    if (this.esProductoPreparadoForm()) return 'Preparado libre de stock';
+    if (this.esProductoBaseForm()) return 'Base tintométrica';
+    if (this.esProductoCatalizadorForm()) return 'Catalizador';
+    return 'Producto normal';
+  }
+
+  modoProductoHint(): string {
+    if (this.esProductoPreparadoForm()) return 'Se vende en litros y no descuenta stock físico.';
+    if (this.esProductoBaseForm()) return 'Se guarda como envase y el sistema calcula consumo en litros.';
+    if (this.esProductoCatalizadorForm()) return 'Controla stock y puede emparejarse con otros productos.';
+    return 'Configura su unidad y forma de venta según corresponda.';
+  }
+
+  aplicarPresetCategoria(categoria?: Categoria) {
+    if (!categoria) return;
+    if (categoria.tipo_uso === 'preparado') {
+      this.productoForm.controlar_stock = false;
+      this.productoForm.unidad = 'litro';
+      this.productoForm.equivalencia_litros = 1;
+      this.productoForm.usa_conversion = false;
+      this.productoForm.unidad_venta = 'unidad';
+      this.productoForm.factor_conversion = 1;
+      return;
+    }
+    if (categoria.tipo_uso === 'base') {
+      this.productoForm.controlar_stock = true;
+      this.productoForm.unidad = 'unidad';
+      this.productoForm.usa_conversion = false;
+      this.productoForm.unidad_venta = 'unidad';
+      this.productoForm.factor_conversion = 1;
+      const equivalencia = Number(this.productoForm.equivalencia_litros || 0);
+      this.productoForm.equivalencia_litros = equivalencia > 0 ? equivalencia : 1;
+      return;
+    }
+    if (categoria.tipo_uso === 'catalizador') {
+      this.productoForm.controlar_stock = true;
+      return;
+    }
+    if (categoria.controlar_stock_default !== undefined) {
       this.productoForm.controlar_stock = categoria.controlar_stock_default;
     }
   }
 
+  onProductoCategoriaChange(categoriaId: string) {
+    this.productoForm.categoria_id = categoriaId || undefined;
+    const categoria = this.categorias().find(c => c.id === categoriaId);
+    this.aplicarPresetCategoria(categoria);
+  }
+
   productoSalidaSeleccionado(): Producto | undefined {
     return this.productos().find(p => p.id === this.salida.producto_id);
+  }
+
+  productosDisponiblesComoComponente(): Producto[] {
+    const principalId = this.productoForm.id;
+    const usados = new Set((this.productoForm.componentes_venta || []).map(c => c.producto_componente_id));
+    const categoriasCatalizador = new Set(this.categorias().filter(c => c.tipo_uso === 'catalizador').map(c => c.id));
+    return this.productos().filter(p =>
+      p.id !== principalId &&
+      !usados.has(p.id) &&
+      p.esta_activo !== false &&
+      !!p.categoria_id &&
+      categoriasCatalizador.has(p.categoria_id)
+    );
+  }
+
+  agregarComponenteVenta(productoId: string) {
+    if (!productoId) return;
+    const lista = this.productoForm.componentes_venta || [];
+    if (lista.some(c => c.producto_componente_id === productoId)) return;
+    const producto = this.productos().find(p => p.id === productoId);
+    this.productoForm.componentes_venta = [
+      ...lista,
+      {
+        producto_componente_id: productoId,
+        producto_componente_nombre: producto?.nombre,
+        producto_componente_codigo: producto?.codigo,
+        cantidad_por_unidad: 1,
+        esta_activo: true,
+      },
+    ];
+  }
+
+  quitarComponenteVenta(productoId: string) {
+    this.productoForm.componentes_venta = (this.productoForm.componentes_venta || []).filter(c => c.producto_componente_id !== productoId);
+  }
+
+  nombreComponenteVenta(productoId: string): string {
+    const producto = this.productos().find(p => p.id === productoId);
+    return producto ? `${producto.codigo} - ${producto.nombre}` : productoId;
   }
 
   litrosSalidaActual(): number {
@@ -1001,17 +1646,55 @@ export class InventarioComponent implements OnInit {
 
   abrirNuevaCategoria() {
     this.newCatNombre = '';
-    this.newCatPadreId = '';
+    this.newCatControlarStock = true;
+    this.newCatTipoUso = '';
+    this.newCatColorPastel = '';
     this.editandoCategoria.set(null);
     this.showModalCat.set(true);
   }
 
   editarCategoria(cat: Categoria) {
     this.newCatNombre = cat.nombre;
-    this.newCatPadreId = cat.padre_id || '';
+    this.newCatControlarStock = cat.controlar_stock_default ?? true;
+    this.newCatTipoUso = cat.tipo_uso || '';
     this.newCatColorPastel = cat.color_pastel || '';
     this.editandoCategoria.set(cat);
     this.showModalCat.set(true);
+  }
+
+  onCategoriaTipoUsoChange(tipo: 'preparado' | 'base' | 'catalizador' | '') {
+    this.newCatTipoUso = tipo;
+    this.newCatControlarStock = this.getCategoriaControlarStockDefault(tipo);
+  }
+
+  getCategoriaControlarStockDefault(tipo?: 'preparado' | 'base' | 'catalizador' | '' | null): boolean {
+    if (tipo === 'preparado') return false;
+    return true;
+  }
+
+  categoriaTipoUsoLabel(tipo?: string | null): string {
+    if (tipo === 'preparado') return 'Preparado';
+    if (tipo === 'base') return 'Base';
+    if (tipo === 'catalizador') return 'Catalizador';
+    return 'Normal';
+  }
+
+  categoriaStockRuleLabel(cat: Pick<Categoria, 'tipo_uso' | 'controlar_stock_default'>): string {
+    if (cat.tipo_uso === 'preparado') return 'Libre de stock';
+    if (cat.tipo_uso === 'base') return 'Controla stock de envases';
+    if (cat.tipo_uso === 'catalizador') return 'Controla stock';
+    return (cat.controlar_stock_default ?? true) ? 'Controla stock por defecto' : 'Libre de stock';
+  }
+
+  categoriaStockRuleFormLabel(): string {
+    return this.categoriaStockRuleLabel({ tipo_uso: this.newCatTipoUso || null, controlar_stock_default: this.newCatControlarStock });
+  }
+
+  categoriaStockRuleHint(): string {
+    if (this.newCatTipoUso === 'preparado') return 'Los productos se venden en litros y no descuentan inventario físico.';
+    if (this.newCatTipoUso === 'base') return 'Los productos se guardan como envases y el sistema calcula litros.';
+    if (this.newCatTipoUso === 'catalizador') return 'Los productos pueden venderse sueltos o emparejarse.';
+    return 'Los productos normales controlan stock salvo reglas específicas posteriores.';
   }
 
   guardarCategoria() {
@@ -1019,13 +1702,11 @@ export class InventarioComponent implements OnInit {
     
     const data: any = { 
       nombre: this.newCatNombre.trim(),
-      controlar_stock_default: this.newCatControlarStock,
+      controlar_stock_default: this.getCategoriaControlarStockDefault(this.newCatTipoUso),
+      tipo_uso: this.newCatTipoUso || null,
       color_pastel: this.newCatColorPastel || null,
     };
-    if (this.newCatPadreId) {
-      data.padre_id = this.newCatPadreId;
-    }
-    
+
     if (this.editandoCategoria()) {
       // Update
       this.inventarioService.actualizarCategoria(this.editandoCategoria()!.id, data).subscribe({
@@ -1041,7 +1722,6 @@ export class InventarioComponent implements OnInit {
       this.inventarioService.createCategoria(data).subscribe({
         next: (nueva) => {
           this.categorias.update(c => [...c, nueva]);
-          this.buildTree(this.categorias());
           this.productoForm.categoria_id = nueva.id;
           this.showModalCat.set(false);
           this.toast('Categoría creada');
@@ -1049,14 +1729,6 @@ export class InventarioComponent implements OnInit {
         error: (err) => this.toast(getErrorMessage(err, 'Error al crear categoría'), 'error'),
       });
     }
-  }
-
-  buildTree(cats: Categoria[]) {
-    const padres = cats.filter(c => !c.padre_id);
-    this.categoriasTree.set(padres.map(p => ({
-      ...p,
-      hijos: cats.filter(h => h.padre_id === p.id)
-    })));
   }
 
   eliminarCategoria(cat: Categoria) {
@@ -1373,118 +2045,86 @@ export class InventarioComponent implements OnInit {
     this.reportingService.generarExcel(header, columns, data, `movimientos_${this.formatDate(new Date())}.xlsx`)
   }
 
-  exportarStockExcel() {
-    const alm = this.filtroAlmacen();
-    this.inventarioService.exportarStock(alm).subscribe({
-      next: (blob) => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `stock_${this.formatDate(new Date())}.xlsx`;
-        a.click();
-        URL.revokeObjectURL(url);
-        this.toast('Stock exportado');
-      },
-      error: (err) => this.toast(getErrorMessage(err, 'Error al exportar stock'), 'error'),
+  private stockReporte() {
+    const rows = [...this.stockFiltrado()].sort((a: any, b: any) => {
+      const ca = (a.categoria || '').toString();
+      const cb = (b.categoria || '').toString();
+      if (ca !== cb) return ca.localeCompare(cb);
+      const pa = (a.producto || '').toString();
+      const pb = (b.producto || '').toString();
+      if (pa !== pb) return pa.localeCompare(pb);
+      return (a.almacen || '').toString().localeCompare((b.almacen || '').toString());
     });
+
+    const alm = this.filtroAlmacen();
+    const cat = this.filtroCategoriaStock();
+    const estado = this.filtroEstadoStock();
+    const totalValor = rows.reduce((sum, s) => sum + (s.cantidad || 0) * Number(s.precio_compra || 0), 0);
+
+    const estadoLabel = estado === 'todos' ? 'Todos' : estado === 'agotado' ? 'Agotados' : estado === 'bajo' ? 'Bajo mín.' : 'Con stock';
+
+    const header: DocHeader = {
+      title: 'Inventario (Stock)',
+      subtitle: 'Saavedra Colors',
+      sectionKey: 'categoria',
+      filters: [
+        { label: 'Almacén', value: alm === 'todos' ? 'Todos' : this.getAlmacenNombre(alm) },
+        { label: 'Categoría', value: cat === 'todas' ? 'Todas' : this.getCategoriaNombre(cat) },
+        { label: 'Estado', value: estadoLabel },
+        { label: 'Valor al costo', value: `Bs ${totalValor.toFixed(2)}` },
+        { label: 'Fecha', value: new Date().toLocaleDateString('es-BO') },
+      ],
+    };
+
+    const countByProd = new Map<string, number>();
+    rows.forEach(s => countByProd.set(s.producto_id, (countByProd.get(s.producto_id) || 0) + 1));
+    const multiAlmacen = new Set(rows.filter(s => (countByProd.get(s.producto_id) || 0) > 1).map(s => s.producto_id));
+
+    const columns = [
+      { header: 'Producto', width: 90 },
+      { header: 'Cantidad', width: 20 },
+      { header: 'Mínimo', width: 18 },
+      { header: 'P. Venta', width: 22 },
+      { header: 'Valor Costo', width: 26 },
+    ];
+
+    const excelColumns = columns.map(c => ({ key: c.header, header: c.header }));
+
+    const data = rows.map((s: any) => ({
+      Producto: `${s.codigo ? s.codigo + ' - ' : ''}${s.producto}${multiAlmacen.has(s.producto_id) ? ' (' + s.almacen + ')' : ''}`,
+      categoria: s.categoria || '(Sin categoría)',
+      Cantidad: `${s.cantidad} ${s.unidad}`,
+      'Mínimo': `${s.stock_minimo} ${s.unidad}`,
+      'P. Venta': `Bs ${Number(s.precio_venta || 0).toFixed(2)}`,
+      'Valor Costo': `Bs ${((s.cantidad || 0) * Number(s.precio_compra || 0)).toFixed(2)}`,
+    }));
+
+    return { rows, header, columns, excelColumns, data };
+  }
+
+  exportarStockExcel() {
+    const r = this.stockReporte();
+    if (r.rows.length === 0) { this.toast('No hay stock para exportar', 'error'); return; }
+    this.reportingService.generarExcel(r.header, r.excelColumns, r.data, `stock_${this.formatDate(new Date())}.xlsx`);
+    this.toast('Stock exportado');
   }
 
   imprimirStockPdf() {
-    const rows = [...this.stockFiltrado()].sort((a: any, b: any) => {
-      const ca = (a.categoria || '').toString();
-      const cb = (b.categoria || '').toString();
-      if (ca !== cb) return ca.localeCompare(cb);
-      const pa = (a.producto || '').toString();
-      const pb = (b.producto || '').toString();
-      if (pa !== pb) return pa.localeCompare(pb);
-      return (a.almacen || '').toString().localeCompare((b.almacen || '').toString());
-    });
-    if (rows.length === 0) {
+    const r = this.stockReporte();
+    if (r.rows.length === 0) {
       this.toast('No hay stock para imprimir', 'error');
       return;
     }
-
-    const alm = this.filtroAlmacen();
-    const header: DocHeader = {
-      title: 'Inventario (Stock)',
-      subtitle: 'Saavedra Colors',
-      filters: [
-        { label: 'Almacén', value: alm === 'todos' ? 'Todos' : this.getAlmacenNombre(alm) },
-        { label: 'Fecha', value: new Date().toLocaleDateString('es-BO') },
-      ]
-    }
-
-    const columns = [
-      { header: 'Producto', width: 58 },
-      { header: 'Sucursal', width: 22 },
-      { header: 'Almacén', width: 28 },
-      { header: 'Cantidad', width: 20 },
-      { header: 'Mínimo', width: 18 },
-    ]
-
-    const data = rows.map((s: any) => ({
-      Producto: `${s.codigo ? s.codigo + ' - ' : ''}${s.producto}`,
-      Sucursal: s.sucursal,
-      'Almacén': s.almacen,
-      Cantidad: `${s.cantidad} ${s.unidad}`,
-      'Mínimo': `${s.stock_minimo} ${s.unidad}`,
-    }))
-
-    this.reportingService.imprimirPdf(
-      header,
-      columns,
-      data,
-      `stock_${this.formatDate(new Date())}.pdf`
-    )
+    this.reportingService.imprimirPdf(r.header, r.columns, r.data, `stock_${this.formatDate(new Date())}.pdf`, 'portrait');
   }
 
   exportarStockPdf() {
-    const rows = [...this.stockFiltrado()].sort((a: any, b: any) => {
-      const ca = (a.categoria || '').toString();
-      const cb = (b.categoria || '').toString();
-      if (ca !== cb) return ca.localeCompare(cb);
-      const pa = (a.producto || '').toString();
-      const pb = (b.producto || '').toString();
-      if (pa !== pb) return pa.localeCompare(pb);
-      return (a.almacen || '').toString().localeCompare((b.almacen || '').toString());
-    });
-    if (rows.length === 0) {
+    const r = this.stockReporte();
+    if (r.rows.length === 0) {
       this.toast('No hay stock para exportar', 'error');
       return;
     }
-
-    const alm = this.filtroAlmacen();
-    const header: DocHeader = {
-      title: 'Inventario (Stock)',
-      subtitle: 'Saavedra Colors',
-      filters: [
-        { label: 'Almacén', value: alm === 'todos' ? 'Todos' : this.getAlmacenNombre(alm) },
-        { label: 'Fecha', value: new Date().toLocaleDateString('es-BO') },
-      ]
-    }
-
-    const columns = [
-      { header: 'Producto', width: 58 },
-      { header: 'Sucursal', width: 22 },
-      { header: 'Almacén', width: 28 },
-      { header: 'Cantidad', width: 20 },
-      { header: 'Mínimo', width: 18 },
-    ]
-
-    const data = rows.map((s: any) => ({
-      Producto: `${s.codigo ? s.codigo + ' - ' : ''}${s.producto}`,
-      Sucursal: s.sucursal,
-      'Almacén': s.almacen,
-      Cantidad: `${s.cantidad} ${s.unidad}`,
-      'Mínimo': `${s.stock_minimo} ${s.unidad}`,
-    }))
-
-    this.reportingService.generarPdf(
-      header,
-      columns,
-      data,
-      `stock_${this.formatDate(new Date())}.pdf`
-    )
+    this.reportingService.generarPdf(r.header, r.columns, r.data, `stock_${this.formatDate(new Date())}.pdf`, 'portrait');
   }
 
   imprimirMovimientos() {

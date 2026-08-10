@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 import os
+import asyncio
 from app.core.websocket_manager import manager
 
 
@@ -24,11 +25,12 @@ from app.modules.inventory.router import router as inventory_router
 from app.modules.sales.router import router as sales_router
 from app.modules.reports.router import router as reports_router
 from app.modules.reports.dashboard_router import router as dashboard_router
-from app.modules.config.router import router as config_router
+from app.modules.config.router import router as config_router, backup_scheduler_loop
 from app.modules.notifications.router import router as notifications_router
 from app.modules.calculator.router import router as calculator_router
 from app.modules.prepared_orders.router import router as prepared_orders_router
 from app.modules.requests.router import router as requests_router
+from app.modules.delivery.router import router as delivery_router
 from app.core.audit import setup_audit, reset_current_user
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
@@ -39,6 +41,18 @@ app = FastAPI(
     description="Sistema de Gestion de Inventarios y Ventas para Distribucion de Pinturas Automotrices",
     version="1.0.0",
 )
+
+
+@app.on_event("startup")
+async def start_backup_scheduler():
+    app.state.backup_scheduler_task = asyncio.create_task(backup_scheduler_loop())
+
+
+@app.on_event("shutdown")
+async def stop_backup_scheduler():
+    task = getattr(app.state, "backup_scheduler_task", None)
+    if task:
+        task.cancel()
 
 # ── MIDDLEWARE PARA LIMPIAR CONTEXTO DE AUDITORÍA ────
 @app.middleware("http")
@@ -51,7 +65,12 @@ async def cleanup_audit_context(request: Request, call_next):
 # ── MIDDLEWARE CORS OFICIAL ────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:4200", "http://127.0.0.1:4200"],
+    allow_origins=[
+        "http://localhost:4200",
+        "http://127.0.0.1:4200",
+        "https://localhost:4200",
+        "https://127.0.0.1:4200",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -81,17 +100,21 @@ async def websocket_endpoint(websocket: WebSocket):
     db = SessionLocal()
     try:
         user = get_current_user_from_token(token, db)
+        rol_nombre = (user.rol.nombre or '') if user.rol else ''
+        user_info = {
+            'user_id': str(user.id),
+            'username': user.nombre_usuario,
+            'nombre': user.nombre_completo or user.nombre_usuario,
+            'sucursal_id': str(user.sucursal_id) if user.sucursal_id else None,
+            'permisos': [p.codigo for p in (user.rol.permisos if user.rol else [])],
+            'is_admin': rol_nombre.lower() == 'admin',
+        }
     except Exception:
         await websocket.close(code=1008)
         return
     finally:
         db.close()
 
-    user_info = {
-        'user_id': str(user.id),
-        'username': user.nombre_usuario,
-        'nombre': user.nombre_completo or user.nombre_usuario,
-    }
     await manager.connect(websocket, **user_info)
     try:
         while True:
@@ -112,6 +135,7 @@ app.include_router(notifications_router)
 app.include_router(calculator_router)
 app.include_router(prepared_orders_router)
 app.include_router(requests_router)
+app.include_router(delivery_router)
 
 # ── ENDPOINTS BASE ─────────────────────────────────
 @app.get("/", tags=["Health Check"])

@@ -42,7 +42,7 @@ export class SolicitudesService {
 
   constructor(private http: HttpClient) {}
 
-  listar(params: { estado?: string; tipo?: string; q?: string; skip?: number; limit?: number } = {}): Observable<{ solicitudes: Solicitud[]; total: number }> {
+  listar(params: { estado?: string; tipo?: string; modulo?: string; referencia_id?: string; q?: string; skip?: number; limit?: number } = {}): Observable<{ solicitudes: Solicitud[]; total: number }> {
     let httpParams = new HttpParams();
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null && value !== '') httpParams = httpParams.set(key, String(value));

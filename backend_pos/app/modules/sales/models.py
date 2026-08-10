@@ -108,9 +108,12 @@ class DetalleVenta(Base):
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
     nota_adicional = Column(String(200), nullable=True)
+    es_componente_auto = Column(Boolean, default=False)
+    producto_principal_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=True)
     
     venta = relationship("Venta", back_populates="detalles")
-    producto = relationship("Producto")
+    producto = relationship("Producto", foreign_keys=[producto_id])
+    producto_principal = relationship("Producto", foreign_keys=[producto_principal_id])
     lotes_consumidos = relationship("DetalleVentaLote", back_populates="detalle_venta")
 
 
@@ -173,7 +176,7 @@ class DetalleDevolucion(Base):
     subtotal = Column(Numeric(12, 2), nullable=False)
 
     devolucion = relationship("Devolucion", back_populates="detalles")
-    producto = relationship("Producto")
+    producto = relationship("Producto", foreign_keys=[producto_id])
     detalle_venta = relationship("DetalleVenta", foreign_keys=[detalle_venta_id])
 
 
@@ -235,9 +238,13 @@ class PosSessionItem(Base):
     nota_adicional = Column(String(200), nullable=True)
     codigo_manual = Column(String(100), nullable=True)
     cantidad_libre_litros = Column(Boolean, default=False)
+    es_componente_auto = Column(Boolean, default=False)
+    producto_principal_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=True)
+    componente_desemparejado = Column(Boolean, default=False)
     line_id = Column(String(80), nullable=True)
     creado_en = Column(DateTime, nullable=False, server_default=func.now())
     actualizado_en = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
     session = relationship("PosSession", back_populates="items")
-    producto = relationship("Producto")
+    producto = relationship("Producto", foreign_keys=[producto_id])
+    producto_principal = relationship("Producto", foreign_keys=[producto_principal_id])

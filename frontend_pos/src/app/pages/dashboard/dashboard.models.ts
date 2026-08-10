@@ -96,3 +96,19 @@ export interface BranchPerformance {
   ventas: number;
   ganancia: number;
 }
+
+export interface VendedorRendimiento {
+  vendedor_id: string;
+  vendedor_nombre: string;
+  tickets: number;
+  ventas_bs: number;
+  ganancia_bs: number;
+  ticket_promedio_bs: number;
+  margen_pct: number;
+}
+
+export interface VendedoresReportResponse {
+  desde: string;
+  hasta: string;
+  rows: VendedorRendimiento[];
+}

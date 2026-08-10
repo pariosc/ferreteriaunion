@@ -75,6 +75,36 @@
 .date-capsule-icon { font-size: 16px; width: 16px; height: 16px; color: #9CA3AF; flex-shrink: 0; }
 .date-capsule-input { background: transparent; border: none; outline: none; font-size: 0.82rem; color: var(--text2); cursor: pointer; padding: 0; width: 105px; color-scheme: light; }
 .date-capsule-sep { color: #d1d5db; font-size: 1rem; }
+.filter-input,
+.filter-select {
+  height: 40px;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--text2);
+  font: inherit;
+  font-size: 0.84rem;
+  padding: 0 12px;
+  outline: none;
+  min-width: 180px;
+  &:focus { border-color: var(--red); box-shadow: 0 0 0 3px var(--red-dim); }
+}
+.filter-input { min-width: 240px; }
+.check-filter {
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text2);
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+  input { accent-color: var(--red); }
+}
 
 /* TABLAS */
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -126,6 +156,10 @@
 .th-sort { cursor: pointer; user-select: none; &:hover { color: var(--red); } }
 .sort-icon { margin-left: 6px; color: var(--red); font-weight: 800; }
 .status-badge { padding: 4px 8px; border-radius: 12px; font-size: 0.75rem; font-weight: 700; background: #D1FAE5; color: #065F46; &.cerrada { background: #FEE2E2; color: #991B1B; } }
+.preparados-table td small { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
+.preparados-table tr.row-warning td { background: #FFFBEB; }
+.preparados-table tr.row-pending td { border-bottom-color: #FEF3C7; }
+.warn-tag { display: inline-flex !important; width: max-content; padding: 2px 7px; border-radius: 999px; background: #FEF3C7; color: #92400E !important; font-weight: 800; }
 .text-green { color: var(--success); font-weight: bold; }
 .text-red { color: var(--danger); font-weight: bold; }
 .mono { font-family: 'JetBrains Mono', 'Roboto Mono', monospace; }
@@ -215,6 +249,9 @@
   .actions-section { flex-wrap: wrap; justify-content: stretch; }
   .actions-section > * { flex: 1 1 100%; }
   .toolbar-right > * { flex: 1 1 100%; }
+  .filter-input,
+  .filter-select,
+  .check-filter { width: 100%; min-width: 0; box-sizing: border-box; }
   .btn-toggle-group { width: 100%; overflow-x: auto; }
   .toggle-btn { flex: 1 0 auto; }
   .date-capsule {

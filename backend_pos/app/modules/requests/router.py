@@ -2,13 +2,14 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import is_admin
 from app.core.timezone import utc_to_local_iso
+from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
 from app.modules.requests import models, schemas
@@ -69,6 +70,8 @@ def _to_response(db: Session, solicitud: models.Solicitud) -> schemas.SolicitudR
 def listar_solicitudes(
     estado: Optional[str] = None,
     tipo: Optional[str] = None,
+    modulo: Optional[str] = None,
+    referencia_id: Optional[str] = None,
     q: Optional[str] = None,
     skip: int = 0,
     limit: int = 100,
@@ -82,6 +85,10 @@ def listar_solicitudes(
         query = query.filter(models.Solicitud.estado == estado)
     if tipo and tipo != "todos":
         query = query.filter(models.Solicitud.tipo == tipo)
+    if modulo and modulo != "todos":
+        query = query.filter(models.Solicitud.modulo == modulo)
+    if referencia_id:
+        query = query.filter(models.Solicitud.referencia_id == referencia_id)
     if q and q.strip():
         term = f"%{q.strip()}%"
         query = query.filter(
@@ -95,7 +102,7 @@ def listar_solicitudes(
 
 
 @router.post("", response_model=schemas.SolicitudResponse, status_code=status.HTTP_201_CREATED)
-def crear_solicitud(data: schemas.SolicitudCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def crear_solicitud(data: schemas.SolicitudCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     if data.prioridad not in PRIORIDADES:
         raise HTTPException(status_code=400, detail="Prioridad inválida")
     solicitud = models.Solicitud(
@@ -112,11 +119,12 @@ def crear_solicitud(data: schemas.SolicitudCreate, db: Session = Depends(get_db)
     db.add(solicitud)
     db.commit()
     db.refresh(solicitud)
+    background_tasks.add_task(manager.broadcast, "solicitud_creada", {"solicitud_id": str(solicitud.id), "solicitante_id": str(current_user.id), "sucursal_id": str(solicitud.sucursal_id) if solicitud.sucursal_id else None, "estado": solicitud.estado})
     return _to_response(db, solicitud)
 
 
 @router.patch("/{solicitud_id}/estado", response_model=schemas.SolicitudResponse)
-def actualizar_estado(solicitud_id: UUID, data: schemas.SolicitudStatusUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def actualizar_estado(solicitud_id: UUID, data: schemas.SolicitudStatusUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     solicitud = db.query(models.Solicitud).filter(models.Solicitud.id == solicitud_id).first()
     if not solicitud:
         raise HTTPException(status_code=404, detail="Solicitud no encontrada")
@@ -133,4 +141,5 @@ def actualizar_estado(solicitud_id: UUID, data: schemas.SolicitudStatusUpdate, d
         solicitud.resuelto_en = datetime.utcnow()
     db.commit()
     db.refresh(solicitud)
+    background_tasks.add_task(manager.broadcast, "solicitud_actualizada", {"solicitud_id": str(solicitud.id), "solicitante_id": str(solicitud.solicitante_id), "sucursal_id": str(solicitud.sucursal_id) if solicitud.sucursal_id else None, "estado": solicitud.estado})
     return _to_response(db, solicitud)

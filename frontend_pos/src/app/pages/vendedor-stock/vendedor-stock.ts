@@ -1,10 +1,12 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, OnDestroy, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { InventarioService, Almacen, Categoria } from '../../services/inventario.service';
+import { WebSocketService } from '../../services/websocket.service';
+import { Subscription } from 'rxjs';
 
 interface StockVista {
   producto_id: string;
@@ -27,17 +29,21 @@ interface StockVista {
   standalone: true,
   imports: [CommonModule, FormsModule, MatIconModule, MatButtonModule, MatTooltipModule],
   template: `
-    <section class="stock-page">
-      <header class="hero">
-        <div>
-          <span class="eyebrow">Consulta vendedor</span>
-          <h1>Stock disponible</h1>
-          <p>Consulta existencias por almacén antes de vender o solicitar reposición.</p>
+    <section class="inv-page">
+      <header class="page-header">
+        <div class="header-left">
+          <div class="header-icon"><mat-icon>inventory_2</mat-icon></div>
+          <div>
+            <h1 class="page-title">Stock disponible</h1>
+            <p class="page-sub">Consulta existencias por almacén antes de vender o solicitar reposición.</p>
+          </div>
         </div>
-        <button class="refresh" type="button" matTooltip="Actualizar" (click)="cargar()">
-          <mat-icon>refresh</mat-icon>
-          Actualizar
-        </button>
+        <div class="header-actions">
+          <button class="btn-primary" type="button" matTooltip="Actualizar" (click)="cargar()">
+            <mat-icon>refresh</mat-icon>
+            Actualizar
+          </button>
+        </div>
       </header>
 
       <div class="kpi-grid">
@@ -58,29 +64,29 @@ interface StockVista {
         </article>
       </div>
 
-      <div class="filters-card">
-        <label>
-          Buscar producto
-          <div class="input-icon">
+      <div class="main-card filters-card">
+        <label class="search-field">
+          <span>Buscar producto</span>
+          <div class="search-box">
             <mat-icon>search</mat-icon>
-            <input [ngModel]="busqueda()" (ngModelChange)="busqueda.set($event)" placeholder="Código, barras, nombre o almacén">
+            <input class="search-input" [ngModel]="busqueda()" (ngModelChange)="busqueda.set($event)" placeholder="Código, barras, nombre o almacén">
           </div>
         </label>
         <label>
-          Almacén
-          <select [ngModel]="almacenFiltro()" (ngModelChange)="almacenFiltro.set($event)">
+          <span>Almacén</span>
+          <select class="form-input" [ngModel]="almacenFiltro()" (ngModelChange)="almacenFiltro.set($event)">
             <option value="todos">Todos</option>
             <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
           </select>
         </label>
         <label>
-          Categoría
-          <select [ngModel]="categoriaFiltro()" (ngModelChange)="categoriaFiltro.set($event)">
+          <span>Categoría</span>
+          <select class="form-input" [ngModel]="categoriaFiltro()" (ngModelChange)="categoriaFiltro.set($event)">
             <option value="todas">Todas</option>
             <option *ngFor="let c of categorias()" [value]="c.id">{{ c.nombre }}</option>
           </select>
         </label>
-        <button class="clear" type="button" (click)="limpiarFiltros()">
+        <button class="btn-secondary" type="button" (click)="limpiarFiltros()">
           <mat-icon>filter_alt_off</mat-icon>
           Limpiar
         </button>
@@ -91,14 +97,18 @@ interface StockVista {
         Esta vista es solo de consulta. Para ajustes, entradas o transferencias usa Órdenes Inventario.
       </div>
 
-      <div class="table-card">
-        <div class="table-head">
-          <h2>Existencias</h2>
-          <span>{{ stockFiltrado().length }} resultados</span>
+      <div class="main-card">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <strong>Existencias</strong>
+          </div>
+          <div class="toolbar-right">
+            <span class="result-count">{{ stockFiltrado().length }} resultados</span>
+          </div>
         </div>
 
         <div class="table-wrap">
-          <table>
+          <table class="data-table mobile-cards">
             <thead>
               <tr>
                 <th>Producto</th>
@@ -152,37 +162,12 @@ interface StockVista {
     </section>
   `,
   styles: [`
-    .stock-page { max-width: 1500px; margin: 0 auto; color: #111827; }
-    .hero { display: flex; justify-content: space-between; gap: 16px; align-items: center; margin-bottom: 18px; padding: 22px; border-radius: 22px; color: #fff; background: linear-gradient(135deg, #374151, #6B7280); box-shadow: 0 18px 38px rgba(31, 41, 55, .18); }
-    .eyebrow { text-transform: uppercase; font-size: .72rem; letter-spacing: .12em; opacity: .8; }
-    h1 { margin: 4px 0; font-size: clamp(1.8rem, 4vw, 3rem); }
-    p { margin: 0; opacity: .88; }
-    .refresh, .clear { border: 0; border-radius: 14px; padding: 11px 14px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 700; }
-    .refresh { background: #fff; color: #374151; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
-    .kpi { background: #fff; border: 1px solid #E5E7EB; border-radius: 18px; padding: 18px; display: grid; gap: 6px; box-shadow: 0 8px 24px rgba(15, 23, 42, .06); }
-    .kpi mat-icon { color: #4B5563; } .kpi span { color: #6B7280; font-size: .85rem; } .kpi strong { font-size: 1.9rem; }
-    .kpi.warn mat-icon { color: #D97706; } .kpi.danger mat-icon { color: #DC2626; }
-    .filters-card { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 12px; align-items: end; background: #fff; border: 1px solid #E5E7EB; border-radius: 18px; padding: 16px; margin-bottom: 12px; }
-    label { display: grid; gap: 6px; color: #4B5563; font-weight: 700; font-size: .82rem; }
-    input, select { width: 100%; border: 1px solid #D1D5DB; border-radius: 12px; padding: 11px 12px; background: #F9FAFB; color: #111827; }
-    .input-icon { position: relative; } .input-icon mat-icon { position: absolute; left: 10px; top: 10px; color: #6B7280; } .input-icon input { padding-left: 40px; }
-    .clear { background: #F3F4F6; color: #374151; }
-    .notice { display: flex; align-items: center; gap: 8px; background: #F3F4F6; border: 1px dashed #9CA3AF; border-radius: 14px; padding: 12px 14px; color: #374151; margin-bottom: 14px; }
-    .table-card { background: #fff; border: 1px solid #E5E7EB; border-radius: 20px; overflow: hidden; box-shadow: 0 12px 30px rgba(15, 23, 42, .06); }
-    .table-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 18px; border-bottom: 1px solid #E5E7EB; }
-    .table-head h2 { margin: 0; font-size: 1.1rem; } .table-head span { color: #6B7280; }
-    .table-wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 13px 16px; border-bottom: 1px solid #F3F4F6; }
-    th { background: #F9FAFB; color: #6B7280; text-transform: uppercase; font-size: .72rem; letter-spacing: .06em; }
-    small { display: block; color: #6B7280; margin-top: 3px; } .num { font-variant-numeric: tabular-nums; font-weight: 700; } .muted { color: #6B7280; }
-    .product-cell { display: flex; align-items: center; gap: 10px; } .thumb { width: 42px; height: 42px; border-radius: 12px; overflow: hidden; background: #F3F4F6; display: grid; place-items: center; flex: none; } .thumb img { width: 100%; height: 100%; object-fit: cover; }
-    .status { display: inline-flex; padding: 6px 10px; border-radius: 999px; font-weight: 800; font-size: .78rem; } .status.ok { color: #065F46; background: #D1FAE5; } .status.warn { color: #92400E; background: #FEF3C7; } .status.danger { color: #991B1B; background: #FEE2E2; }
-    .empty { display: grid; place-items: center; gap: 8px; padding: 36px; color: #6B7280; }
-    @media (max-width: 900px) { .hero { align-items: flex-start; flex-direction: column; } .kpi-grid, .filters-card { grid-template-columns: 1fr; } table, thead, tbody, tr, td { display: block; } thead { display: none; } tr { padding: 12px; border-bottom: 1px solid #E5E7EB; } td { border: 0; padding: 8px 0; display: flex; justify-content: space-between; gap: 14px; } td::before { content: attr(data-label); color: #6B7280; font-weight: 700; } td[data-label="Producto"] { display: block; } td[data-label="Producto"]::before { display: none; } }
+    :host{--red:var(--ds-red,#E8000E);--red-dim:var(--ds-red-dim,rgba(232,0,14,.08));--border:var(--ds-border,#E5E7EB);--bg:var(--ds-bg,#F3F4F6);--white:var(--ds-white,#fff);--text:var(--ds-text,#111827);--text2:var(--ds-text2,#374151);--muted:var(--ds-muted,#6B7280);--surface:var(--ds-surface,#F9FAFB);--radius:var(--ds-radius,10px);display:block}.inv-page{width:100%;min-height:100%;padding:0 0 32px;background:var(--bg);color:var(--text);font-family:var(--font-sans,'Barlow','Inter',sans-serif)}.page-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:22px 24px 18px}.header-left{display:flex;align-items:center;gap:12px;min-width:0}.header-icon{width:40px;height:40px;border-radius:10px;background:var(--red-dim);display:flex;align-items:center;justify-content:center;flex-shrink:0}.header-icon mat-icon{color:var(--red);font-size:22px;width:22px;height:22px}.page-title{margin:0;color:var(--text);font-size:1.4rem;font-weight:700;letter-spacing:-.02em;line-height:1.15}.page-sub{margin:2px 0 0;color:var(--muted);font-size:.8rem}.header-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.btn-primary{height:40px;border:0;border-radius:8px;padding:0 18px;display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--red);color:#fff;font-size:.875rem;font-weight:600;cursor:pointer;white-space:nowrap}.btn-secondary{height:40px;border:1.5px solid var(--border);border-radius:8px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--white);color:var(--text2);font-size:.875rem;font-weight:600;cursor:pointer;white-space:nowrap}.main-card{background:var(--white);border:1px solid var(--border);border-radius:var(--radius);margin:0 24px 14px;overflow:hidden;box-shadow:none}.kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 24px 14px}.kpi{background:var(--white);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;display:flex;align-items:center;gap:12px;box-shadow:none}.kpi mat-icon{color:#4B5563}.kpi span{color:var(--muted);font-size:.8rem}.kpi strong{display:block;color:var(--text);font-size:1.3rem;line-height:1.1}.kpi.warn mat-icon{color:#D97706}.kpi.danger mat-icon{color:#DC2626}.filters-card{display:grid;grid-template-columns:minmax(260px,2fr) minmax(160px,1fr) minmax(160px,1fr) auto;gap:12px;align-items:end;padding:12px 16px}label{display:grid;gap:6px;color:#4B5563;font-weight:700;font-size:.82rem}.search-box{display:flex;align-items:center;gap:6px;background:var(--surface);border:1.5px solid var(--border);border-radius:8px;padding:0 10px;height:40px}.search-input{border:0;background:transparent;outline:0;font-size:.875rem;color:var(--text2);min-width:0;flex:1}.form-input{width:100%;height:40px;border:1.5px solid var(--border);border-radius:8px;padding:0 10px;background:var(--surface);color:var(--text2)}.notice{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px dashed #9CA3AF;border-radius:var(--radius);padding:12px 14px;color:var(--text2);margin:0 24px 14px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--white);flex-wrap:wrap}.toolbar-left,.toolbar-right{display:flex;align-items:center;gap:8px}.toolbar strong{font-size:.95rem;color:var(--text)}.result-count{font-size:.8rem;font-weight:600;color:var(--muted);white-space:nowrap}.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}.data-table{width:100%;border-collapse:collapse}.data-table th{text-align:left;padding:10px 14px;font-size:.7rem;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:.08em;background:#F9FAFB;border-bottom:1px solid #E5E7EB;white-space:nowrap}.data-table td{padding:10px 14px;font-size:.875rem;color:var(--text2);border-bottom:1px solid #F3F4F6;vertical-align:middle}.data-table tr:hover td{background:#FAFAFA}small{display:block;color:var(--muted);margin-top:3px}.num{font-variant-numeric:tabular-nums;font-weight:700}.muted{color:var(--muted)}.product-cell{display:flex;align-items:center;gap:10px}.thumb{width:42px;height:42px;border-radius:10px;overflow:hidden;background:#F3F4F6;display:grid;place-items:center;flex:none}.thumb img{width:100%;height:100%;object-fit:cover}.status{display:inline-flex;padding:3px 10px;border-radius:20px;font-weight:600;font-size:.72rem}.status.ok{color:var(--red);background:var(--red-dim)}.status.warn{color:#92400E;background:#FEF3C7}.status.danger{color:#991B1B;background:#FEE2E2}.empty{display:grid;place-items:center;gap:8px;padding:36px;color:var(--muted);text-align:center}@media(max-width:900px){.page-header{padding:18px 12px 14px}.header-actions{width:100%}.header-actions>*{flex:1 1 100%}.kpi-grid{grid-template-columns:1fr;margin-left:12px;margin-right:12px}.main-card,.notice{margin-left:12px;margin-right:12px}.filters-card{grid-template-columns:1fr}.btn-secondary{width:100%}.table-wrap{overflow:visible}.mobile-cards thead{display:none}.mobile-cards tbody,.mobile-cards tr,.mobile-cards td{display:block;width:100%;box-sizing:border-box}.mobile-cards tbody{display:grid;gap:12px;padding:12px}.mobile-cards tr{background:#fff;border:1px solid var(--border);border-left:5px solid var(--red);border-radius:12px;padding:12px}.mobile-cards td{display:grid;grid-template-columns:110px 1fr;gap:10px;align-items:start;padding:8px 0!important;border:0!important;text-align:left}.mobile-cards td::before{content:attr(data-label);font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}.mobile-cards td[data-label="Producto"]{display:block}.mobile-cards td[data-label="Producto"]::before{display:none}}@media(max-width:640px){.page-header{align-items:flex-start;padding:14px 12px 12px}.header-left{align-items:flex-start}.header-icon{width:38px;height:38px}.page-title{font-size:1.28rem}.search-input,.form-input{font-size:16px}.notice{align-items:flex-start}.mobile-cards td{grid-template-columns:1fr;gap:4px}.main-card,.notice,.kpi-grid{margin-left:8px;margin-right:8px}.mobile-cards tbody{padding:8px}}
   `]
 })
-export class VendedorStock {
+export class VendedorStock implements OnDestroy {
   private inventarioService = inject(InventarioService);
+  private ws = inject(WebSocketService);
 
   stock = signal<StockVista[]>([]);
   almacenes = signal<Almacen[]>([]);
@@ -191,6 +176,8 @@ export class VendedorStock {
   busqueda = signal('');
   almacenFiltro = signal('todos');
   categoriaFiltro = signal('todas');
+  private wsSubs: Subscription[] = [];
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   stockFiltrado = computed(() => {
     const q = this.busqueda().toLowerCase().trim();
@@ -211,6 +198,47 @@ export class VendedorStock {
 
   constructor() {
     this.cargar();
+    this.cargarFiltros();
+    this.wsSubs = [
+      this.ws.on('stock_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('delivery_proforma_convertida').subscribe(() => this.refreshLive()),
+      this.ws.on('producto_creado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('producto_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('producto_eliminado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('productos_importados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('categoria_creada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('categoria_actualizada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('categoria_eliminada').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('almacen_creado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('almacen_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('almacen_eliminado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('precios_actualizados').subscribe(() => this.refreshCatalogoLive()),
+    ];
+  }
+
+  ngOnDestroy() {
+    this.wsSubs.forEach(s => s.unsubscribe());
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+  }
+
+  private refreshLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => this.cargar(), 500);
+  }
+
+  private refreshCatalogoLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.cargar();
+      this.cargarFiltros();
+    }, 500);
+  }
+
+  private cargarFiltros() {
     this.inventarioService.getAlmacenes().subscribe(d => this.almacenes.set(d || []));
     this.inventarioService.getCategorias().subscribe(d => this.categorias.set(d || []));
   }

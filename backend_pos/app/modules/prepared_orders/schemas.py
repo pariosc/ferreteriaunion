@@ -14,7 +14,7 @@ class OrdenPreparadoBase(BaseModel):
     encargado_id: Optional[UUID] = None
     cliente_nombre: str = Field(min_length=1, max_length=150)
     cliente_telefono: Optional[str] = None
-    descripcion_preparado: str = Field(min_length=1)
+    descripcion_preparado: Optional[str] = None
     codigo_color: Optional[str] = None
     cantidad: Decimal = Decimal("1")
     unidad: str = "unidad"

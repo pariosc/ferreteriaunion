@@ -15,6 +15,7 @@ export interface DocHeader {
   title: string;
   subtitle?: string;
   filters?: { label: string; value: string }[];
+  sectionKey?: string;
 }
 
 const CONFIG_KEY = 'config_pos';
@@ -190,10 +191,20 @@ y = 20;
     doc.setTextColor(60, 60, 60);
     let x = margin + 3;
     cols.forEach(col => {
-      doc.text(col.header, x, startY + 4.8);
+      this.drawCellRecortado(doc, col.header, x, startY + 4.8, col.width - 2);
       x += col.width;
     });
     return startY + 7;
+  }
+
+  private drawCellRecortado(doc: jsPDF, text: any, x: number, y: number, maxWidth: number) {
+    let t = String(text ?? '');
+    if (doc.getTextWidth(t) <= maxWidth) { doc.text(t, x, y); return; }
+    let cand = t;
+    while (cand.length > 1 && doc.getTextWidth(cand + '…') > maxWidth) {
+      cand = cand.slice(0, -1);
+    }
+    doc.text(cand + '…', x, y);
   }
 
   private buildFooter(doc: jsPDF, startX?: number) {
@@ -277,21 +288,45 @@ y = 20;
       doc.setTextColor(60, 60, 60); // Texto gris oscuro para que contraste bien
       let x = margin + 3;
       columns.forEach(col => {
-        doc.text(col.header, x, y + 5.5);
+        this.drawCellRecortado(doc, col.header, x, y + 5.5, col.width - 2);
         x += col.width;
       });
       y += 8;
     };
 
-    drawTableHeader();
+    const seccionKey = header.sectionKey;
+    if (!seccionKey) drawTableHeader();
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
 
+    let seccionActual: string = seccionKey ? '\u0000' : '';
+    const drawSection = (label: string) => {
+      if (y > pageH - 25) {
+        doc.addPage();
+        y = margin;
+        y = this.buildReportHeader(doc, header.title, header.subtitle);
+        if (header.filters?.length) {
+          doc.setFontSize(7.5);
+          doc.setTextColor(80, 80, 80);
+          const filtroText = header.filters.map(f => `${f.label}: ${f.value}`).join('   |   ');
+          doc.text(filtroText, margin, y);
+          y += 6;
+        }
+      }
+      doc.setFillColor(232, 0, 14);
+      doc.roundedRect(margin, y, pageW - margin * 2, 7, 1.2, 1.2, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(255, 255, 255);
+      doc.text(label, margin + 3, y + 4.8);
+      y += 7;
+      drawTableHeader();
+    };
+
     // Iteramos sobre los datos
     data.forEach((row, idx) => {
       if (y > pageH - 25) {
-        this.buildFooter(doc);
         doc.addPage();
         y = margin;
         y = this.buildReportHeader(doc, header.title, header.subtitle);
@@ -307,6 +342,14 @@ y = 20;
         doc.setFontSize(8);
       }
 
+      if (seccionKey) {
+        const sec = String(row[seccionKey] ?? '').trim();
+        if (sec !== seccionActual) {
+          seccionActual = sec;
+          drawSection(sec || '(Sin categoría)');
+        }
+      }
+
       // 1. PRIMERO dibujamos el fondo gris de la fila (para que quede debajo del texto)
       if (idx % 2 === 0) {
         doc.setFillColor(248, 250, 252);
@@ -316,11 +359,14 @@ y = 20;
       // 2. DESPUÉS escribimos el texto encima
       doc.setTextColor(55, 65, 81); // Gris oscuro para el texto
       let x = margin + 3;
-      const values = Object.values(row);
+      const values = columns.map((col, i) => {
+        if (Array.isArray(row)) return row[i];
+        if (row[col.header] !== undefined) return row[col.header];
+        return (Object.values(row))[i];
+      });
       
       values.forEach((val, i) => {
-        const cellText = String(val ?? '');
-        doc.text(cellText.substring(0, 45), x, y + 4.5); // y + 4.5 centra el texto en el renglón
+        this.drawCellRecortado(doc, val, x, y + 4.5, (columns[i]?.width ?? 20) - 2);
         x += columns[i]?.width ?? 20;
       });
       

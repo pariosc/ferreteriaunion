@@ -128,7 +128,7 @@
   <nav class="mobile-bottom-nav" *ngIf="isMobileView">
     <ng-container *ngFor="let item of mobileNavItems">
       <a *ngIf="authService.canAccess(item.perms)"
-         [routerLink]="item.link"
+         [routerLink]="item.label === 'Más' ? null : item.link"
          routerLinkActive="active"
          class="mobile-bottom-item"
          (click)="item.label === 'Más' ? toggleSidenav() : closeMobileMenu()">

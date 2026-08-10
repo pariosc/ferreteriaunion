@@ -35,8 +35,12 @@
         </select>
       </label>
       <label>
-        Fecha
-        <input type="date" [(ngModel)]="fechaFiltro" (change)="cargar()">
+        Desde
+        <input type="date" [(ngModel)]="fechaDesdeFiltro" (change)="cargar()">
+      </label>
+      <label>
+        Hasta
+        <input type="date" [(ngModel)]="fechaHastaFiltro" (change)="cargar()">
       </label>
       <label>
         Urgencia
@@ -65,7 +69,17 @@
       <div class="quick-section client-section">
         <div class="section-title"><mat-icon>person</mat-icon><span>Cliente</span></div>
         <div class="client-picker">
-          <label class="client-select">Cliente registrado<select [ngModel]="clienteSeleccionadoId" (ngModelChange)="onClienteSeleccionado($event)"><option value="">Buscar/seleccionar cliente</option><option *ngFor="let c of clientes()" [value]="c.id">{{ c.nombre_completo }}{{ c.nit ? ' · ' + c.nit : '' }}</option></select></label>
+          <mat-form-field appearance="outline" class="client-autocomplete">
+            <mat-label>Cliente registrado</mat-label>
+            <input matInput [formControl]="clienteSearch" [matAutocomplete]="autoCliente" placeholder="Buscar/seleccionar cliente">
+            <button *ngIf="clienteSeleccionadoId" matSuffix mat-icon-button type="button" (click)="clearClienteSelection()" aria-label="Limpiar cliente"><mat-icon>close</mat-icon></button>
+            <mat-autocomplete #autoCliente="matAutocomplete" (opened)="onClienteAutocompleteOpened()" (optionSelected)="onClienteAutocompleteSelected($event)">
+              <mat-option *ngFor="let c of clientesFiltrados()" [value]="c">
+                <span>{{ c.nombre_completo }}</span>
+                <small class="client-nit" *ngIf="c.nit"> · {{ c.nit }}</small>
+              </mat-option>
+            </mat-autocomplete>
+          </mat-form-field>
           <button type="button" class="btn-filter" (click)="showClienteModal = true"><mat-icon>person_add</mat-icon> Nuevo</button>
         </div>
         <div class="two-cols">
@@ -78,9 +92,9 @@
         <div class="section-title"><mat-icon>format_color_fill</mat-icon><span>Preparado</span></div>
         <label>Tipo de pintura<select [ngModel]="form.categoria_id" (ngModelChange)="onCategoriaTipoSeleccionada($event)"><option [ngValue]="undefined">Seleccionar tipo</option><option *ngFor="let c of categoriasTipoPreparado()" [value]="c.id">{{ c.nombre }}</option></select></label>
         <label>Color / producto general<select [ngModel]="form.producto_id" (ngModelChange)="onProductoPreparadoSeleccionado($event)" [disabled]="!form.categoria_id"><option [ngValue]="undefined">Seleccionar color general</option><option *ngFor="let p of productosPreparado()" [value]="p.id">{{ p.nombre }}{{ p.codigo ? ' · ' + p.codigo : '' }}</option></select></label>
-        <div class="empty-inline" *ngIf="categoriasTipoPreparado().length === 0">No hay subcategorías libres de stock bajo Preparados. Crea subcategorías tipo de pintura en Inventario.</div>
-        <div class="empty-inline" *ngIf="form.categoria_id && productosPreparado().length === 0">No hay productos libres de stock activos en este tipo de pintura. Crea colores/productos generales en esa subcategoría.</div>
-        <label class="prep-main">Color / preparado<input [(ngModel)]="form.descripcion_preparado" placeholder="Ej: Rojo perla para paragolpes"></label>
+        <div class="empty-inline" *ngIf="categoriasTipoPreparado().length === 0">No hay categorías marcadas como Preparado. Configura una categoría con uso Preparado en Inventario.</div>
+        <div class="empty-inline" *ngIf="form.categoria_id && productosPreparado().length === 0">No hay productos activos en esta categoría de preparados.</div>
+        <label class="prep-main">Detalle opcional<input [(ngModel)]="form.descripcion_preparado" placeholder="Ej: paragolpes, perla, ajuste especial"></label>
         <label>Código / referencia<input [(ngModel)]="form.codigo_color" placeholder="Código color"></label>
       </div>
 
@@ -219,6 +233,7 @@
         <button *ngIf="o.estado === 'listo'" type="button" (click)="cambiarEstado(o, 'recogido')"><mat-icon>shopping_bag</mat-icon> Recogido</button>
         <button *ngIf="o.estado === 'listo'" type="button" (click)="reenviarWhatsApp(o)"><mat-icon>open_in_new</mat-icon> WhatsApp</button>
         <button *ngIf="o.saldo > 0 && o.estado !== 'anulado'" type="button" (click)="registrarPago(o)"><mat-icon>payments</mat-icon> Pago</button>
+        <button type="button" (click)="imprimirComprobantePreparado(o)"><mat-icon>receipt_long</mat-icon> Comprobante</button>
         <button *ngIf="!o.cobrado && o.estado !== 'anulado'" type="button" class="pos" (click)="cargarAlPos(o)"><mat-icon>point_of_sale</mat-icon> POS</button>
         <button *ngIf="o.cliente_id && !o.cobrado && o.estado !== 'anulado'" type="button" class="pos" (click)="cargarClienteAlPos(o)" matTooltip="Carga todos los preparados pendientes de este cliente"><mat-icon>groups</mat-icon> Cliente</button>
         <button *ngIf="o.estado !== 'anulado'" type="button" (click)="editarOrden(o)"><mat-icon>edit</mat-icon></button>

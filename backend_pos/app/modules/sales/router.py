@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, aliased
 from typing import List, Optional
 from uuid import UUID
 from decimal import Decimal
@@ -15,14 +15,16 @@ from app.modules.sales import models, schemas
 from app.modules.sales.crud import (
     get_sesion_caja, get_ventas_por_sesion, get_movimientos_por_sesion
 )
-from app.modules.auth.models import Usuario
+from app.modules.auth.models import Rol, Usuario
 from app.modules.sales import models, schemas, crud
+from app.modules.delivery import models as delivery_models
 from app.modules.inventory import models as inv_models
 from app.modules.inventory.models import Lote, LoteItem
 from app.modules.inventory import crud as inventory_crud
 from app.modules.notifications.helpers import notificar_admins, enviar_notificacion_ws
 from app.modules.prepared_orders.models import OrdenPreparado, AnticipoPreparado, AplicacionAnticipoPreparado
 from app.modules.requests.models import Solicitud
+from app.modules.config.models import ConfiguracionSistema
 
 router = APIRouter(prefix="/sales", tags=["Sales"])
 
@@ -48,20 +50,21 @@ def _require_module_action(user: Usuario, modules: list[str], action: str, detai
 
 
 def _get_approved_sale_request(db: Session, current_user: Usuario, solicitud_id: Optional[UUID], venta_id: UUID, tipos: list[str]) -> Optional[Solicitud]:
-    if is_admin(current_user):
+    if is_admin(current_user) and not solicitud_id:
         return None
     query = db.query(Solicitud).filter(
-        Solicitud.solicitante_id == current_user.id,
         Solicitud.estado == "aprobada",
         Solicitud.tipo.in_(tipos),
         Solicitud.referencia_id == str(venta_id),
     )
+    if not is_admin(current_user):
+        query = query.filter(Solicitud.solicitante_id == current_user.id)
     if solicitud_id:
         query = query.filter(Solicitud.id == solicitud_id)
     solicitud = query.order_by(Solicitud.creado_en.desc()).with_for_update().first()
     if not solicitud:
         raise HTTPException(status_code=403, detail="No autorizado: solicitud aprobada requerida")
-    if solicitud.solicitante_id != current_user.id:
+    if not is_admin(current_user) and solicitud.solicitante_id != current_user.id:
         raise HTTPException(status_code=403, detail="La solicitud no pertenece al usuario")
     if solicitud.estado != "aprobada":
         raise HTTPException(status_code=403, detail="La solicitud no está aprobada o ya fue ejecutada")
@@ -76,12 +79,24 @@ def _get_approved_sale_request(db: Session, current_user: Usuario, solicitud_id:
     return solicitud
 
 
-def _mark_request_executed(solicitud: Optional[Solicitud], current_user: Usuario):
+def _mark_request_executed(solicitud: Optional[Solicitud], current_user: Usuario, background_tasks: Optional[BackgroundTasks] = None):
     if not solicitud:
-        return
+        return None
     solicitud.estado = "ejecutada"
     solicitud.resuelto_por = current_user.id
     solicitud.resuelto_en = datetime.utcnow()
+    if background_tasks:
+        background_tasks.add_task(
+            manager.broadcast,
+            "solicitud_actualizada",
+            {
+                "solicitud_id": str(solicitud.id),
+                "solicitante_id": str(solicitud.solicitante_id),
+                "sucursal_id": str(solicitud.sucursal_id) if solicitud.sucursal_id else None,
+                "estado": solicitud.estado,
+            },
+        )
+    return solicitud
 
 
 def _emit_pos_cart(background_tasks: BackgroundTasks, user_id: UUID, session: models.PosSession, event_type: str = "pos_cart_updated"):
@@ -113,6 +128,59 @@ def _check_pos_version(session: models.PosSession, version: Optional[int]):
 def _touch_pos_session(session: models.PosSession):
     session.version = (session.version or 0) + 1
     session.actualizado_en = datetime.utcnow()
+
+
+def _get_precio_minimo_efectivo(producto: inv_models.Producto, db: Session) -> Decimal:
+    minimo_via_margen = Decimal("0")
+    if producto.margen_minimo_porcentaje and producto.margen_minimo_porcentaje > 0:
+        minimo_via_margen = (Decimal(str(producto.precio_compra)) * (Decimal("1") + Decimal(str(producto.margen_minimo_porcentaje)) / Decimal("100"))).quantize(Decimal("0.01"))
+    else:
+        global_margen = db.query(ConfiguracionSistema).filter(
+            ConfiguracionSistema.clave == "MARGEN_MINIMO_GLOBAL_PORCENTAJE"
+        ).first()
+        if global_margen and global_margen.valor:
+            pct = Decimal(str(global_margen.valor))
+            if pct > 0:
+                minimo_via_margen = (Decimal(str(producto.precio_compra)) * (Decimal("1") + pct / Decimal("100"))).quantize(Decimal("0.01"))
+
+    minimo_manual = producto.precio_venta_minimo or Decimal("0")
+    if minimo_via_margen > minimo_manual:
+        return minimo_via_margen
+    return minimo_manual
+
+
+def _get_descuento_maximo(db: Session) -> Decimal:
+    row = db.query(ConfiguracionSistema).filter(
+        ConfiguracionSistema.clave == "DESCUENTO_MAXIMO_PORCENTAJE"
+    ).first()
+    if row and row.valor:
+        return Decimal(str(row.valor))
+    return Decimal("0")
+
+
+def _validar_descuento_maximo(descuento: Decimal, descuento_tipo: str, total_bruto: Decimal, db: Session):
+    max_pct = _get_descuento_maximo(db)
+    if max_pct <= 0:
+        return
+    if descuento <= 0:
+        return
+    if descuento_tipo == "%":
+        if descuento > max_pct:
+            raise HTTPException(status_code=400, detail=f"El descuento máximo permitido es {max_pct}%")
+    else:
+        if total_bruto > 0 and (descuento / total_bruto * Decimal("100")) > max_pct:
+            raise HTTPException(status_code=400, detail=f"El descuento máximo permitido es {max_pct}% (Bs {total_bruto * max_pct / Decimal('100'):,.2f})")
+
+
+def _validar_precio_minimo_item(producto: inv_models.Producto, precio_unitario: Decimal, db: Session):
+    minimo = _get_precio_minimo_efectivo(producto, db)
+    if minimo <= 0:
+        return
+    if precio_unitario < minimo:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El precio de '{producto.nombre}' no puede ser menor a Bs {float(minimo):,.2f} (precio mínimo permitido)"
+        )
 
 
 @router.get("/pos-session/active", response_model=schemas.PosSessionResponse)
@@ -164,6 +232,11 @@ def actualizar_pos_session(
     values = data.model_dump(exclude_unset=True, exclude={"version"})
     for key, value in values.items():
         setattr(session, key, value)
+    if not is_admin(current_user) and session.items:
+        total_bruto = sum((item.subtotal or Decimal("0")) for item in session.items)
+        descuento = session.descuento or Decimal("0")
+        descuento_tipo = session.descuento_tipo or "bs"
+        _validar_descuento_maximo(descuento, descuento_tipo, total_bruto, db)
     _touch_pos_session(session)
     db.commit()
     db.refresh(session)
@@ -184,6 +257,8 @@ def agregar_pos_session_item(
     producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == data.producto_id).first()
     if not producto:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
+    if not is_admin(current_user):
+        _validar_precio_minimo_item(producto, data.precio_unitario, db)
     item = models.PosSessionItem(
         session_id=session.id,
         producto_id=data.producto_id,
@@ -194,6 +269,9 @@ def agregar_pos_session_item(
         nota_adicional=data.nota_adicional,
         codigo_manual=data.codigo_manual,
         cantidad_libre_litros=data.cantidad_libre_litros or False,
+        es_componente_auto=data.es_componente_auto or False,
+        producto_principal_id=data.producto_principal_id,
+        componente_desemparejado=data.componente_desemparejado or False,
         line_id=data.line_id,
     )
     db.add(item)
@@ -223,6 +301,10 @@ def actualizar_pos_session_item(
     if not item:
         raise HTTPException(status_code=404, detail="Item no encontrado")
     values = data.model_dump(exclude_unset=True, exclude={"version"})
+    if "precio_unitario" in values and not is_admin(current_user):
+        producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == item.producto_id).first()
+        if producto:
+            _validar_precio_minimo_item(producto, values["precio_unitario"], db)
     for key, value in values.items():
         setattr(item, key, value)
     item.actualizado_en = datetime.utcnow()
@@ -301,6 +383,16 @@ def reemplazar_pos_session(
         if faltantes:
             raise HTTPException(status_code=404, detail="Uno o más productos no existen")
 
+    if not is_admin(current_user):
+        total_bruto = sum((item.subtotal or Decimal("0")) for item in data.items)
+        descuento = data.descuento or Decimal("0")
+        _validar_descuento_maximo(descuento, data.descuento_tipo or "bs", total_bruto, db)
+        productos_map = {p.id: p for p in db.query(inv_models.Producto).filter(inv_models.Producto.id.in_(producto_ids)).all()}
+        for item in data.items:
+            producto = productos_map.get(item.producto_id)
+            if producto:
+                _validar_precio_minimo_item(producto, item.precio_unitario, db)
+
     db.query(models.PosSessionItem).filter(models.PosSessionItem.session_id == session.id).delete()
     session.cliente_id = data.cliente_id
     session.metodo_pago = data.metodo_pago or "efectivo"
@@ -318,6 +410,9 @@ def reemplazar_pos_session(
             nota_adicional=item.nota_adicional,
             codigo_manual=item.codigo_manual,
             cantidad_libre_litros=item.cantidad_libre_litros or False,
+            es_componente_auto=item.es_componente_auto or False,
+            producto_principal_id=item.producto_principal_id,
+            componente_desemparejado=item.componente_desemparejado or False,
             line_id=item.line_id,
         ))
 
@@ -361,6 +456,14 @@ def cobrar_pos_session(
 
     total_bruto = sum((item.subtotal or Decimal("0")) for item in session.items)
     descuento = session.descuento or Decimal("0")
+
+    if not is_admin(current_user):
+        _validar_descuento_maximo(descuento, session.descuento_tipo or "bs", total_bruto, db)
+        for item in session.items:
+            producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == item.producto_id).first()
+            if producto:
+                _validar_precio_minimo_item(producto, item.precio_unitario, db)
+
     total = total_bruto
     if descuento > 0:
         if session.descuento_tipo == "%":
@@ -387,6 +490,9 @@ def cobrar_pos_session(
                 precio_unitario=item.precio_unitario,
                 subtotal=item.subtotal,
                 nota_adicional=item.nota_adicional or item.codigo_manual,
+                es_componente_auto=item.es_componente_auto or False,
+                producto_principal_id=item.producto_principal_id,
+                componente_desemparejado=item.componente_desemparejado or False,
             )
             for item in session.items
         ],
@@ -435,13 +541,15 @@ def obtener_cliente(cliente_id: UUID, db: Session = Depends(get_db), current_use
     return cliente
 
 @router.post("/clientes", response_model=schemas.Cliente, status_code=status.HTTP_201_CREATED)
-def crear_cliente(data: schemas.ClienteCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def crear_cliente(data: schemas.ClienteCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     if not _has_any_perm(current_user, ["ventas"]):
         _require_module_action(current_user, ["clientes", "personas"], "editar", "No autorizado: clientes_crear")
-    return crud.crear_cliente(db, data)
+    cliente = crud.crear_cliente(db, data)
+    background_tasks.add_task(manager.broadcast, "cliente_creado", {"cliente_id": str(cliente.id), "usuario_id": str(current_user.id)})
+    return cliente
 
 @router.put("/clientes/{cliente_id}", response_model=schemas.Cliente)
-def actualizar_cliente(cliente_id: UUID, data: schemas.ClienteUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def actualizar_cliente(cliente_id: UUID, data: schemas.ClienteUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["clientes", "personas"], "editar", "No autorizado: clientes_editar")
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
@@ -450,10 +558,11 @@ def actualizar_cliente(cliente_id: UUID, data: schemas.ClienteUpdate, db: Sessio
         setattr(cliente, key, value)
     db.commit()
     db.refresh(cliente)
+    background_tasks.add_task(manager.broadcast, "cliente_actualizado", {"cliente_id": str(cliente.id), "usuario_id": str(current_user.id)})
     return cliente
 
 @router.patch("/clientes/{cliente_id}/toggle-activo", response_model=schemas.Cliente)
-def toggle_cliente_activo(cliente_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def toggle_cliente_activo(cliente_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["clientes", "personas"], "eliminar", "No autorizado: clientes_eliminar")
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
@@ -461,16 +570,18 @@ def toggle_cliente_activo(cliente_id: UUID, db: Session = Depends(get_db), curre
     cliente.esta_activo = not cliente.esta_activo
     db.commit()
     db.refresh(cliente)
+    background_tasks.add_task(manager.broadcast, "cliente_estado_actualizado", {"cliente_id": str(cliente.id), "esta_activo": cliente.esta_activo, "usuario_id": str(current_user.id)})
     return cliente
 
 @router.delete("/clientes/{cliente_id}", status_code=status.HTTP_204_NO_CONTENT)
-def eliminar_cliente(cliente_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def eliminar_cliente(cliente_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["clientes", "personas"], "eliminar", "No autorizado: clientes_eliminar")
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
     cliente.esta_activo = False
     db.commit()
+    background_tasks.add_task(manager.broadcast, "cliente_eliminado", {"cliente_id": str(cliente_id), "usuario_id": str(current_user.id)})
     return None
 
 @router.post("/ventas", status_code=status.HTTP_201_CREATED)
@@ -589,7 +700,7 @@ def listar_ordenes_espera(db: Session = Depends(get_db), current_user: Usuario =
 
 
 @router.post("/ordenes-espera", response_model=schemas.OrdenEnEsperaResponse, status_code=status.HTTP_201_CREATED)
-def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
 
     orden = models.OrdenEnEspera(
@@ -605,6 +716,7 @@ def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, db: Session = Depends(
     db.add(orden)
     db.commit()
     db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "orden_espera_creada", {"orden_id": str(orden.id), "usuario_id": str(current_user.id), "sucursal_id": str(orden.sucursal_id) if orden.sucursal_id else None})
 
     return schemas.OrdenEnEsperaResponse(
         id=orden.id,
@@ -619,8 +731,136 @@ def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, db: Session = Depends(
     )
 
 
+@router.get("/ordenes-espera/destinatarios", response_model=List[schemas.OrdenEnEsperaDestinatario])
+def listar_destinatarios_orden_espera(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    query = db.query(Usuario).options(
+        selectinload(Usuario.rol).selectinload(Rol.permisos),
+        selectinload(Usuario.sucursal),
+    ).filter(Usuario.esta_activo.is_(True))
+    if not is_admin(current_user):
+        query = query.filter(Usuario.sucursal_id == require_user_sucursal(current_user))
+    destinatarios = []
+    for usuario in query.order_by(Usuario.nombre_completo.asc().nullslast(), Usuario.nombre_usuario.asc()).all():
+        rol_nombre = (usuario.rol.nombre if usuario.rol else "").lower()
+        tipos = []
+        if rol_nombre == "delivery":
+            if _has_any_perm(usuario, ["delivery", "delivery_proformas"]):
+                tipos.append("delivery")
+        elif rol_nombre == "admin" or rol_nombre == "vendedor" or _has_any_perm(usuario, ["ventas"]):
+            tipos.append("vendedor")
+        for tipo in tipos:
+            destinatarios.append({
+                "id": usuario.id,
+                "nombre_usuario": usuario.nombre_usuario,
+                "nombre_completo": usuario.nombre_completo,
+                "tipo": tipo,
+                "rol_nombre": usuario.rol.nombre if usuario.rol else None,
+                "sucursal_id": usuario.sucursal_id,
+                "sucursal_nombre": usuario.sucursal.nombre if usuario.sucursal else None,
+            })
+    return destinatarios
+
+
+@router.post("/ordenes-espera/{orden_id}/enviar")
+def enviar_orden_espera(
+    orden_id: UUID,
+    data: schemas.OrdenEnEsperaEnviarRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    orden = db.query(models.OrdenEnEspera).filter(
+        models.OrdenEnEspera.id == orden_id,
+        models.OrdenEnEspera.usuario_id == current_user.id,
+    ).first()
+    if not orden:
+        raise HTTPException(status_code=404, detail="Proforma guardada no encontrada")
+    destino = db.query(Usuario).options(selectinload(Usuario.rol).selectinload(Rol.permisos)).filter(
+        Usuario.id == data.usuario_destino_id,
+        Usuario.esta_activo.is_(True),
+    ).first()
+    if not destino:
+        raise HTTPException(status_code=404, detail="Usuario destino no encontrado")
+    if not is_admin(current_user) and destino.sucursal_id != require_user_sucursal(current_user):
+        raise HTTPException(status_code=403, detail="No autorizado para enviar a este usuario")
+    tipo = (data.tipo_destino or "").lower().strip()
+    if tipo == "vendedor":
+        if not _has_any_perm(destino, ["ventas"]):
+            raise HTTPException(status_code=400, detail="El usuario destino no tiene permiso de ventas")
+        orden.usuario_id = destino.id
+        db.commit()
+        background_tasks.add_task(manager.broadcast, "orden_espera_enviada", {"orden_id": str(orden.id), "usuario_origen_id": str(current_user.id), "usuario_destino_id": str(destino.id), "tipo_destino": "vendedor", "sucursal_id": str(orden.sucursal_id) if orden.sucursal_id else None})
+        return {"success": True, "tipo_destino": "vendedor", "orden_id": str(orden.id)}
+    if tipo != "delivery":
+        raise HTTPException(status_code=400, detail="Destino inválido")
+    if not _has_any_perm(destino, ["delivery", "delivery_proformas"]):
+        raise HTTPException(status_code=400, detail="El usuario destino no tiene permiso de delivery")
+    if not data.almacen_id:
+        raise HTTPException(status_code=400, detail="Seleccione almacén para enviar a delivery")
+    assert_almacen_access(db, current_user, data.almacen_id)
+    items = json.loads(orden.items_payload)
+    if not items:
+        raise HTTPException(status_code=400, detail="La proforma no tiene items")
+    cliente = json.loads(orden.cliente_payload) if orden.cliente_payload else None
+    nombre = (cliente or {}).get("nombre_completo") or "Consumidor Final"
+    cliente_id = (cliente or {}).get("id") or None
+    proforma = delivery_models.DeliveryProforma(
+        offline_id=f"pos-{orden.id}",
+        usuario_id=current_user.id,
+        sucursal_id=orden.sucursal_id or current_user.sucursal_id or destino.sucursal_id,
+        almacen_id=data.almacen_id,
+        nombre_referencial=nombre,
+        cliente_id=cliente_id,
+        cliente_nombre=(cliente or {}).get("nombre_completo"),
+        cliente_telefono=(cliente or {}).get("telefono"),
+        total_bruto=orden.total,
+        descuento=orden.descuento or Decimal("0"),
+        descuento_tipo=orden.descuento_tipo or "bs",
+        total=orden.total,
+        metodo_pago=orden.metodo_pago or "efectivo",
+        estado="sincronizada",
+        delivery_asignado_id=destino.id,
+        fecha_entrega=data.fecha_entrega,
+        prioridad=data.prioridad or "normal",
+        direccion_referencia=data.direccion_referencia,
+        lugar_nombre=data.lugar_nombre or data.direccion_referencia,
+        estado_delivery="asignada",
+        monto_a_cobrar=orden.total,
+        creado_en=datetime.utcnow(),
+    )
+    db.add(proforma)
+    db.flush()
+    for item in items:
+        producto = item.get("producto") or {}
+        db.add(delivery_models.DeliveryProformaDetalle(
+            proforma_id=proforma.id,
+            producto_id=producto.get("id"),
+            cantidad=item.get("cantidad") or Decimal("0"),
+            costo_unitario=item.get("costoUnitario") or producto.get("costo") or producto.get("precio_compra") or Decimal("0"),
+            precio_unitario=item.get("precioUnitario") or Decimal("0"),
+            subtotal=item.get("subtotal") or Decimal("0"),
+            nota_adicional=item.get("nota_adicional") or item.get("codigo_manual"),
+            es_componente_auto=item.get("esComponenteAuto") or False,
+            producto_principal_id=item.get("productoPrincipalId"),
+            componente_desemparejado=item.get("componenteDesemparejado") or False,
+        ))
+    db.delete(orden)
+    db.commit()
+    background_tasks.add_task(manager.broadcast, "orden_espera_enviada", {"orden_id": str(orden_id), "proforma_id": str(proforma.id), "usuario_origen_id": str(current_user.id), "usuario_destino_id": str(destino.id), "tipo_destino": "delivery", "sucursal_id": str(proforma.sucursal_id)})
+    background_tasks.add_task(
+        manager.broadcast_delivery_update,
+        "delivery_proforma_asignada",
+        {"event_action": "asignada", "proforma_id": str(proforma.id), "sucursal_id": str(proforma.sucursal_id), "usuario_id": str(current_user.id), "delivery_asignado_id": str(destino.id), "estado": proforma.estado, "estado_delivery": proforma.estado_delivery},
+        str(proforma.sucursal_id),
+        [str(current_user.id), str(destino.id)],
+    )
+    return {"success": True, "tipo_destino": "delivery", "proforma_id": str(proforma.id)}
+
+
 @router.delete("/ordenes-espera/{orden_id}", status_code=status.HTTP_204_NO_CONTENT)
-def eliminar_orden_espera(orden_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def eliminar_orden_espera(orden_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
     orden = db.query(models.OrdenEnEspera).filter(
         models.OrdenEnEspera.id == orden_id,
@@ -628,8 +868,10 @@ def eliminar_orden_espera(orden_id: UUID, db: Session = Depends(get_db), current
     ).first()
     if not orden:
         raise HTTPException(status_code=404, detail="Orden en espera no encontrada")
+    sucursal_id = orden.sucursal_id
     db.delete(orden)
     db.commit()
+    background_tasks.add_task(manager.broadcast, "orden_espera_eliminada", {"orden_id": str(orden_id), "usuario_id": str(current_user.id), "sucursal_id": str(sucursal_id) if sucursal_id else None})
     return None
 
 
@@ -747,7 +989,7 @@ def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: U
         result['usuario_nombre'] = venta.usuario.nombre_usuario
         result['usuario_nombre_completo'] = getattr(venta.usuario, 'nombre_completo', None) or venta.usuario.nombre_usuario
     
-    result['subtotal'] = float(venta.total) + float(venta.descuento or 0)
+    result['subtotal'] = float(sum((d.subtotal or Decimal("0")) for d in venta.detalles))
     
     return result
 
@@ -762,7 +1004,8 @@ def anular_venta(
     venta = assert_venta_access(db, current_user, venta_id)
     solicitud = None
     if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_anular"]):
-        pass
+        if body.solicitud_id:
+            solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["anulacion_venta", "correccion_venta"])
     else:
         solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["anulacion_venta", "correccion_venta"])
     
@@ -785,9 +1028,7 @@ def anular_venta(
 
         stock_antes = float(stock.cantidad) if stock else 0
 
-        cantidad_stock = Decimal(str(detalle.cantidad))
-        if producto and producto.controlar_stock and producto.usa_conversion and producto.factor_conversion and producto.factor_conversion != 1:
-            cantidad_stock = cantidad_stock / Decimal(str(producto.factor_conversion))
+        cantidad_stock = crud._cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
 
         if producto and producto.controlar_stock and stock:
             stock.cantidad = Decimal(str(stock_antes + float(cantidad_stock)))
@@ -822,7 +1063,7 @@ def anular_venta(
     venta.anulada_en = datetime.utcnow()
     venta.anulada_por = current_user.id
     venta.anulada_motivo = body.motivo
-    _mark_request_executed(solicitud, current_user)
+    _mark_request_executed(solicitud, current_user, background_tasks)
     
     db.commit()
 
@@ -835,6 +1076,9 @@ def anular_venta(
         referencia_id=venta.id,
     ):
         background_tasks.add_task(enviar_notificacion_ws, n)
+
+    background_tasks.add_task(manager.broadcast, "venta_anulada", {"venta_id": str(venta.id), "sucursal_id": str(venta.sucursal_id), "almacen_id": str(venta.almacen_id)})
+    background_tasks.add_task(manager.broadcast, "stock_actualizado", {"tipo": "venta_anulada", "venta_id": str(venta.id)})
 
     return {"success": True, "mensaje": f"Venta #{venta.numero_nota} anulada correctamente"}
 
@@ -1028,6 +1272,138 @@ def listar_movimientos(sesion_id: UUID, db: Session = Depends(get_db), current_u
     return db.query(models.MovimientoCaja).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.desc()).all()
+
+
+@router.get("/caja/preparados", response_model=schemas.CajaPreparadosResponse)
+def caja_preparados(
+    sucursal_id: UUID,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+    sesion_caja_id: Optional[UUID] = None,
+    estado_anticipo: Optional[str] = None,
+    estado_preparado: Optional[str] = None,
+    q: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["caja"], "No autorizado: caja")
+    assert_sucursal_access(current_user, sucursal_id)
+
+    Registrador = aliased(Usuario)
+    Receptor = aliased(Usuario)
+
+    query = db.query(AnticipoPreparado, OrdenPreparado, models.SesionCaja, Receptor, Registrador).join(
+        models.SesionCaja, models.SesionCaja.id == AnticipoPreparado.sesion_caja_id
+    ).outerjoin(
+        OrdenPreparado, OrdenPreparado.id == AnticipoPreparado.orden_preparado_id
+    ).join(
+        Receptor, Receptor.id == AnticipoPreparado.usuario_id
+    ).outerjoin(
+        Registrador, Registrador.id == OrdenPreparado.creado_por
+    ).filter(
+        AnticipoPreparado.sucursal_id == sucursal_id
+    )
+
+    if fecha_desde:
+        start, _ = local_to_utc_range(fecha_desde)
+        query = query.filter(AnticipoPreparado.creado_en >= start)
+    if fecha_hasta:
+        _, end = local_to_utc_range(fecha_hasta)
+        query = query.filter(AnticipoPreparado.creado_en <= end)
+    if sesion_caja_id:
+        query = query.filter(AnticipoPreparado.sesion_caja_id == sesion_caja_id)
+    if estado_anticipo:
+        query = query.filter(AnticipoPreparado.estado == estado_anticipo)
+    if estado_preparado:
+        query = query.filter(OrdenPreparado.estado == estado_preparado)
+    if q:
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            (OrdenPreparado.cliente_nombre.ilike(term)) |
+            (OrdenPreparado.descripcion_preparado.ilike(term)) |
+            (OrdenPreparado.codigo_color.ilike(term))
+        )
+
+    rows = query.order_by(AnticipoPreparado.creado_en.desc()).limit(500).all()
+    anticipo_ids = [anticipo.id for anticipo, *_ in rows]
+    aplicado_por_anticipo: dict[UUID, Decimal] = {}
+    venta_por_anticipo: dict[UUID, UUID] = {}
+    if anticipo_ids:
+        aplicaciones = db.query(AplicacionAnticipoPreparado).filter(
+            AplicacionAnticipoPreparado.anticipo_id.in_(anticipo_ids)
+        ).all()
+        for app in aplicaciones:
+            aplicado_por_anticipo[app.anticipo_id] = (
+                aplicado_por_anticipo.get(app.anticipo_id, Decimal("0")) + Decimal(str(app.monto_aplicado or 0))
+            ).quantize(Decimal("0.01"))
+            if app.venta_id and app.anticipo_id not in venta_por_anticipo:
+                venta_por_anticipo[app.anticipo_id] = app.venta_id
+
+    items = []
+    ordenes_con_saldo: set[UUID] = set()
+    ordenes_cobradas: set[UUID] = set()
+    monto_recibido = Decimal("0")
+    monto_disponible = Decimal("0")
+    monto_aplicado = Decimal("0")
+
+    for anticipo, orden, sesion, receptor, registrador in rows:
+        original = Decimal(str(anticipo.monto_original or 0))
+        disponible = Decimal(str(anticipo.monto_disponible or 0))
+        aplicado = aplicado_por_anticipo.get(anticipo.id, max(Decimal("0"), original - disponible))
+        monto_recibido += original
+        monto_disponible += disponible
+        monto_aplicado += aplicado
+
+        if orden and Decimal(str(orden.saldo or 0)) > 0:
+            ordenes_con_saldo.add(orden.id)
+        if orden and orden.cobrado:
+            ordenes_cobradas.add(orden.id)
+
+        registrado_por_id = getattr(orden, "creado_por", None) if orden else None
+        recibido_por_otro = bool(registrado_por_id and registrado_por_id != anticipo.usuario_id)
+        venta_id = venta_por_anticipo.get(anticipo.id) or (orden.venta_id if orden else None)
+
+        items.append(schemas.CajaPreparadoAnticipoItem(
+            anticipo_id=anticipo.id,
+            orden_preparado_id=orden.id if orden else anticipo.orden_preparado_id,
+            numero_preparado=orden.numero_preparado if orden else None,
+            cliente_id=anticipo.cliente_id,
+            cliente_nombre=(orden.cliente_nombre if orden else (anticipo.cliente.nombre_completo if anticipo.cliente else "Cliente")),
+            descripcion_preparado=orden.descripcion_preparado if orden else None,
+            total_preparado=float(orden.total or 0) if orden else 0.0,
+            monto_a_cuenta=float(orden.monto_a_cuenta or 0) if orden else 0.0,
+            saldo_preparado=float(orden.saldo or 0) if orden else 0.0,
+            monto_original=float(original),
+            monto_disponible=float(disponible),
+            monto_aplicado=float(aplicado),
+            metodo_pago=anticipo.metodo_pago,
+            estado_anticipo=anticipo.estado,
+            estado_preparado=orden.estado if orden else None,
+            cobrado=bool(orden.cobrado) if orden else False,
+            venta_id=venta_id,
+            sesion_caja_id=anticipo.sesion_caja_id,
+            caja_estado=sesion.estado,
+            caja_abierta_en=to_local_iso(sesion.apertura_en),
+            caja_cerrada_en=to_local_iso(sesion.cierre_en),
+            recibido_por_id=anticipo.usuario_id,
+            recibido_por=getattr(receptor, "nombre_completo", None) or receptor.nombre_usuario,
+            registrado_por_id=registrado_por_id,
+            registrado_por=(getattr(registrador, "nombre_completo", None) or registrador.nombre_usuario) if registrador else None,
+            recibido_por_otro_usuario=recibido_por_otro,
+            creado_en=to_local_iso(anticipo.creado_en),
+        ))
+
+    return schemas.CajaPreparadosResponse(
+        resumen=schemas.CajaPreparadosResumen(
+            total_anticipos=len(items),
+            monto_recibido=float(monto_recibido),
+            monto_disponible=float(monto_disponible),
+            monto_aplicado=float(monto_aplicado),
+            preparados_con_saldo=len(ordenes_con_saldo),
+            preparados_cobrados=len(ordenes_cobradas),
+        ),
+        items=items,
+    )
 
 # === REPORTE Z / CIERRE DE CAJA ===
 @router.get("/sesiones-caja/{sesion_id}/reporte-z", response_model=schemas.ReporteZResponse)
@@ -1358,7 +1734,8 @@ def crear_devolucion(data: schemas.DevolucionCreate, background_tasks: Backgroun
     assert_venta_access(db, current_user, data.venta_id)
     solicitud = None
     if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_devolucion"]):
-        pass
+        if data.solicitud_id:
+            solicitud = _get_approved_sale_request(db, current_user, data.solicitud_id, data.venta_id, ["devolucion_venta"])
     else:
         solicitud = _get_approved_sale_request(db, current_user, data.solicitud_id, data.venta_id, ["devolucion_venta"])
 
@@ -1367,7 +1744,7 @@ def crear_devolucion(data: schemas.DevolucionCreate, background_tasks: Backgroun
     else:
         assert_sucursal_access(current_user, data.sucursal_id)
 
-    _mark_request_executed(solicitud, current_user)
+    _mark_request_executed(solicitud, current_user, background_tasks)
     devolucion = crud.crear_devolucion(db, data, current_user.id)
 
     background_tasks.add_task(manager.broadcast, "devolucion_creada", {"devolucion_id": str(devolucion.id)})

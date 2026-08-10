@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from cachetools import TTLCache
@@ -12,7 +12,7 @@ from app.core.scope import require_user_sucursal
 from app.core.timezone import TZ, local_day_to_utc_range
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
-from app.modules.inventory.models import Stock, Producto, Almacen
+from app.modules.inventory.models import Stock, Producto, Almacen, Categoria
 from app.modules.sales.models import SesionCaja, Venta, MovimientoCaja
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -77,8 +77,7 @@ def _get_prev_period_range(period: str) -> tuple[datetime, datetime]:
         prev_month_last = current_month_start - timedelta(days=1)
         prev_start, _ = local_day_to_utc_range(prev_month_last.replace(day=1))
         prev_end_exclusive, _ = local_day_to_utc_range(current_month_start)
-    prev_end = prev_end_exclusive - timedelta(microseconds=1)
-    return prev_start, prev_end
+    return prev_start, prev_end_exclusive
 
 
 def _parse_custom_range(desde: str | None, hasta: str | None) -> tuple[datetime | None, datetime | None]:
@@ -87,8 +86,7 @@ def _parse_custom_range(desde: str | None, hasta: str | None) -> tuple[datetime 
     try:
         start, _ = local_day_to_utc_range(desde)
         _, end_exclusive = local_day_to_utc_range(hasta)
-        end = end_exclusive - timedelta(microseconds=1)
-        return start, end
+        return start, end_exclusive
     except ValueError:
         return None, None
 
@@ -112,7 +110,7 @@ current_sales AS (
     FROM ventas v
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 prev_sales AS (
@@ -122,7 +120,7 @@ prev_sales AS (
     FROM ventas v
     WHERE v.anulada = FALSE
       AND v.creado_en >= :prev_start
-      AND v.creado_en <= :prev_end
+      AND v.creado_en < :prev_end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 current_profit AS (
@@ -131,13 +129,13 @@ current_profit AS (
     JOIN ventas v ON dv.venta_id = v.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 estante_profit AS (
     SELECT COALESCE(SUM(
         CASE
-            WHEN p.controlar_stock = FALSE
+            WHEN cat.tipo_uso = 'preparado'
                 THEN 0
             ELSE (dv.precio_unitario - dv.costo_unitario) * dv.cantidad
         END
@@ -145,9 +143,10 @@ estante_profit AS (
     FROM detalle_ventas dv
     JOIN ventas v ON dv.venta_id = v.id
     JOIN productos p ON dv.producto_id = p.id
+    LEFT JOIN categorias cat ON p.categoria_id = cat.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 prev_profit AS (
@@ -156,7 +155,7 @@ prev_profit AS (
     JOIN ventas v ON dv.venta_id = v.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :prev_start
-      AND v.creado_en <= :prev_end
+      AND v.creado_en < :prev_end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 preparados_count AS (
@@ -164,11 +163,12 @@ preparados_count AS (
     FROM detalle_ventas dv
     JOIN ventas v ON dv.venta_id = v.id
     JOIN productos p ON dv.producto_id = p.id
+    LEFT JOIN categorias cat ON p.categoria_id = cat.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
-      AND p.controlar_stock = FALSE
+      AND cat.tipo_uso = 'preparado'
 ),
 trend AS (
     SELECT
@@ -179,19 +179,20 @@ trend AS (
         COALESCE(SUM(prepared_sales), 0) AS prepared_sales
     FROM (
         SELECT
-            date_trunc(:group_unit, v.creado_en) AS period,
+            date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS period,
             v.id,
             MAX(v.total) AS sale_total,
             COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS profit,
-            COALESCE(SUM(CASE WHEN p.controlar_stock = FALSE THEN dv.subtotal ELSE 0 END), 0) AS prepared_sales
+            COALESCE(SUM(CASE WHEN cat.tipo_uso = 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS prepared_sales
         FROM ventas v
         JOIN detalle_ventas dv ON dv.venta_id = v.id
         JOIN productos p ON dv.producto_id = p.id
+        LEFT JOIN categorias cat ON p.categoria_id = cat.id
         WHERE v.anulada = FALSE
           AND v.creado_en >= :start
-          AND v.creado_en <= :end
+          AND v.creado_en < :end
           AND v.almacen_id = ANY(:almacen_ids)
-        GROUP BY date_trunc(:group_unit, v.creado_en), v.id
+        GROUP BY date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz'), v.id
     ) sale_periods
     GROUP BY period
     ORDER BY period
@@ -205,33 +206,35 @@ prev_trend AS (
         COALESCE(SUM(prepared_sales), 0) AS prepared_sales
     FROM (
         SELECT
-            date_trunc(:group_unit, v.creado_en) AS period,
+            date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS period,
             v.id,
             MAX(v.total) AS sale_total,
             COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS profit,
-            COALESCE(SUM(CASE WHEN p.controlar_stock = FALSE THEN dv.subtotal ELSE 0 END), 0) AS prepared_sales
+            COALESCE(SUM(CASE WHEN cat.tipo_uso = 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS prepared_sales
         FROM ventas v
         JOIN detalle_ventas dv ON dv.venta_id = v.id
         JOIN productos p ON dv.producto_id = p.id
+        LEFT JOIN categorias cat ON p.categoria_id = cat.id
         WHERE v.anulada = FALSE
           AND v.creado_en >= :prev_start
-          AND v.creado_en <= :prev_end
+          AND v.creado_en < :prev_end
           AND v.almacen_id = ANY(:almacen_ids)
-        GROUP BY date_trunc(:group_unit, v.creado_en), v.id
+        GROUP BY date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz'), v.id
     ) sale_periods
     GROUP BY period
     ORDER BY period
 ),
 doughnut AS (
     SELECT
-        COALESCE(SUM(CASE WHEN p.controlar_stock = FALSE THEN dv.subtotal ELSE 0 END), 0) AS preparados_total,
-        COALESCE(SUM(CASE WHEN p.controlar_stock = TRUE THEN dv.subtotal ELSE 0 END), 0) AS estante_total
+        COALESCE(SUM(CASE WHEN cat.tipo_uso = 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS preparados_total,
+        COALESCE(SUM(CASE WHEN COALESCE(cat.tipo_uso, '') <> 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS estante_total
     FROM detalle_ventas dv
     JOIN ventas v ON dv.venta_id = v.id
     JOIN productos p ON dv.producto_id = p.id
+    LEFT JOIN categorias cat ON p.categoria_id = cat.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 top_clientes AS (
@@ -243,7 +246,7 @@ top_clientes AS (
     JOIN ventas v ON v.cliente_id = c.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
     GROUP BY c.id, c.nombre_completo
     ORDER BY volumen DESC
@@ -259,7 +262,7 @@ top_prod AS (
     JOIN ventas v ON dv.venta_id = v.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
     GROUP BY p.id, p.nombre
 ),
@@ -274,20 +277,20 @@ top_prov AS (
     JOIN ventas v ON dv.venta_id = v.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
-      AND v.creado_en <= :end
+      AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
     GROUP BY pr.id, pr.nombre
 ),
 six_month AS (
     SELECT
-        date_trunc('month', v.creado_en) AS month,
+        date_trunc('month', v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS month,
         COALESCE(SUM(v.total), 0) AS total
     FROM ventas v
     WHERE v.anulada = FALSE
       AND v.creado_en >= :six_month_start
       AND v.creado_en < :now
       AND v.almacen_id = ANY(:almacen_ids)
-    GROUP BY date_trunc('month', v.creado_en)
+    GROUP BY date_trunc('month', v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz')
     ORDER BY month
 )
 SELECT json_build_object(
@@ -510,17 +513,26 @@ def get_dashboard(
     meta_ganancia = sucursal_meta or round(current_sales * 0.4, 2)
     cumplimiento = round((ganancia_total_ajustada / meta_ganancia * 100), 1) if meta_ganancia else 0
 
-    stock_critico = db.query(Stock).join(Producto, Producto.id == Stock.producto_id).filter(
+    stock_visible_filter = or_(Stock.alerta_ignorada == False, Stock.alerta_ignorada.is_(None))
+    producto_estante_filter = or_(Categoria.tipo_uso != 'preparado', Categoria.tipo_uso.is_(None))
+
+    stock_critico = db.query(Stock).join(Producto, Producto.id == Stock.producto_id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
+        producto_estante_filter,
+        Producto.stock_minimo > 0,
+        stock_visible_filter,
         Stock.cantidad > 0,
         Stock.cantidad <= Producto.stock_minimo,
         Producto.esta_activo == True,
     ).count()
 
-    agotados = db.query(Stock).join(Producto, Producto.id == Stock.producto_id).filter(
+    agotados = db.query(Stock).join(Producto, Producto.id == Stock.producto_id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
+        producto_estante_filter,
+        Producto.stock_minimo > 0,
+        stock_visible_filter,
         Stock.cantidad <= 0,
         Producto.esta_activo == True,
     ).count()
@@ -558,7 +570,7 @@ def get_dashboard(
         Venta.anulada == True,
         Venta.anulada_en.isnot(None),
         Venta.anulada_en >= start,
-        Venta.anulada_en <= end,
+        Venta.anulada_en < end,
         Venta.almacen_id.in_(almacen_ids),
     ).count()
 
@@ -593,10 +605,13 @@ def get_dashboard(
         })
 
     critical_products = []
-    crit_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).filter(
+    crit_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
+        producto_estante_filter,
         Producto.esta_activo == True,
+        Producto.stock_minimo > 0,
+        stock_visible_filter,
         Stock.cantidad <= Producto.stock_minimo,
     ).order_by(Stock.cantidad.asc()).limit(5).all()
     for producto, stock in crit_rows:
@@ -614,15 +629,16 @@ def get_dashboard(
         JOIN ventas v ON dv.venta_id = v.id
         WHERE v.anulada = FALSE
           AND v.creado_en >= :start
-          AND v.creado_en <= :end
+          AND v.creado_en < :end
           AND v.almacen_id = ANY(:almacen_ids)
     """), {"start": start, "end": end, "almacen_ids": almacen_ids}).fetchall()
     vendidos_set = {str(r[0]) for r in vendidos_rows}
 
     no_rotation_products = []
-    no_rot_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).filter(
+    no_rot_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
+        producto_estante_filter,
         Producto.esta_activo == True,
         Stock.cantidad > 0,
     ).all()
@@ -641,7 +657,7 @@ def get_dashboard(
         recent_movs = recent_movs.filter(SesionCaja.sucursal_id == selected_sucursal_id)
     recent_movs = recent_movs.filter(
         MovimientoCaja.created_at >= start,
-        MovimientoCaja.created_at <= end,
+        MovimientoCaja.created_at < end,
     ).order_by(MovimientoCaja.created_at.desc()).limit(3).all()
     for mov in recent_movs:
         recent_events.append({
@@ -655,7 +671,7 @@ def get_dashboard(
         Venta.anulada == True,
         Venta.anulada_en.isnot(None),
         Venta.anulada_en >= start,
-        Venta.anulada_en <= end,
+        Venta.anulada_en < end,
         Venta.almacen_id.in_(almacen_ids),
     ).order_by(Venta.anulada_en.desc()).limit(3).all()
     for venta in recent_anuladas:
@@ -689,7 +705,7 @@ def get_dashboard(
         branch_sales = db.query(Venta).filter(
             Venta.anulada == False,
             Venta.creado_en >= start,
-            Venta.creado_en <= end,
+            Venta.creado_en < end,
             Venta.almacen_id.in_(branch_almacen_ids),
         ).all()
         branch_ventas_total = float(sum(v.total for v in branch_sales))
@@ -699,7 +715,7 @@ def get_dashboard(
             JOIN ventas v ON dv.venta_id = v.id
             WHERE v.anulada = FALSE
               AND v.creado_en >= :start
-              AND v.creado_en <= :end
+              AND v.creado_en < :end
               AND v.almacen_id = ANY(:almacen_ids)
         """), {"start": start, "end": end, "almacen_ids": branch_almacen_ids}).scalar() or 0
         branch_performance.append({

@@ -1338,3 +1338,146 @@
 .bar-fill--profit {
   background: #F59E0B;
 }
+
+/* ==================== VENDEDORES TABLE ==================== */
+.vendedores-table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vendedores-header {
+  display: grid;
+  grid-template-columns: 1fr 80px 110px 110px 100px 80px;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .03em;
+  border-bottom: 1px solid var(--border);
+
+  @media (max-width: 900px) {
+    display: none;
+  }
+}
+
+.vh-nombre {
+  text-align: left;
+}
+
+.vh-num {
+  text-align: right;
+}
+
+.vendedor-row {
+  display: grid;
+  grid-template-columns: 1fr 80px 110px 110px 100px 80px;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: background 160ms ease;
+
+  &:hover {
+    background: #fff;
+  }
+
+  @media (max-width: 900px) {
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 12px;
+  }
+}
+
+.vr-nombre {
+  font-weight: 700;
+  color: var(--text);
+  font-size: 0.9rem;
+
+  @media (max-width: 900px) {
+    grid-column: 1 / -1;
+    font-size: 0.95rem;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+.vr-num {
+  text-align: right;
+  color: var(--text2);
+  font-size: 0.85rem;
+
+  @media (max-width: 900px) {
+    text-align: left;
+    font-size: 0.82rem;
+    &::before {
+      content: attr(data-label);
+      font-weight: 400;
+      color: var(--muted);
+      margin-right: 6px;
+    }
+  }
+}
+
+.vr-ventas {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.vr-ganancia {
+  font-weight: 600;
+}
+
+.vr-margen {
+  text-align: right;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 8px;
+
+  @media (max-width: 900px) {
+    text-align: left;
+    display: inline-block;
+    margin-top: 2px;
+  }
+}
+
+.margen-positivo {
+  background: #D1FADF;
+  color: #027A48;
+}
+
+.margen-negativo {
+  background: #FEE2E2;
+  color: #B42318;
+}
+
+.vendedores-total {
+  display: grid;
+  grid-template-columns: 1fr 80px 110px 110px 100px 80px;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  margin-top: 4px;
+  border-top: 2px solid var(--red-dim);
+  font-size: 0.82rem;
+
+  @media (max-width: 900px) {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.vt-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.vt-valor {
+  text-align: right;
+  font-weight: 800;
+  color: var(--text);
+  font-size: 0.95rem;
+}

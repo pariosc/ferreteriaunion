@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from typing import List
@@ -161,7 +161,7 @@ def get_me_context(current_user: models.Usuario = Depends(get_current_user)):
     }
 
 @router.post("/usuarios", response_model=schemas.UsuarioCreateResponse, status_code=status.HTTP_201_CREATED)
-def crear_usuario(usuario: schemas.UsuarioCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "editar", "No autorizado: crear usuarios")
     from app.core.security import get_password_hash
     existente = db.query(models.Usuario).filter(
@@ -190,6 +190,7 @@ def crear_usuario(usuario: schemas.UsuarioCreate, db: Session = Depends(get_db),
     db.add(db_usuario)
     db.commit()
     db.refresh(db_usuario)
+    background_tasks.add_task(manager.broadcast, "usuario_creado", {"usuario_id": str(db_usuario.id), "usuario_actor_id": str(current_user.id)})
     return {
         "id": db_usuario.id,
         "nombre_usuario": db_usuario.nombre_usuario,
@@ -275,7 +276,7 @@ def obtener_usuario(usuario_id: UUID, db: Session = Depends(get_db), current_use
     return usuario
 
 @router.put("/usuarios/{usuario_id}", response_model=schemas.Usuario)
-def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "editar", "No autorizado: editar")
     from sqlalchemy.orm import selectinload
     db_usuario = db.query(models.Usuario).options(selectinload(models.Usuario.rol)).filter(models.Usuario.id == usuario_id).first()
@@ -293,10 +294,11 @@ def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, db: Ses
     
     db.commit()
     db.refresh(db_usuario)
+    background_tasks.add_task(manager.broadcast, "usuario_actualizado", {"usuario_id": str(db_usuario.id), "usuario_actor_id": str(current_user.id)})
     return db_usuario
 
 @router.delete("/usuarios/{usuario_id}", status_code=status.HTTP_204_NO_CONTENT)
-def eliminar_usuario(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def eliminar_usuario(usuario_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "eliminar", "No autorizado: eliminar")
     db_usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not db_usuario:
@@ -315,10 +317,11 @@ def eliminar_usuario(usuario_id: UUID, db: Session = Depends(get_db), current_us
     
     db.delete(db_usuario)
     db.commit()
+    background_tasks.add_task(manager.broadcast, "usuario_eliminado", {"usuario_id": str(usuario_id), "usuario_actor_id": str(current_user.id)})
     return None
 
 @router.patch("/usuarios/{usuario_id}/toggle-activo", response_model=schemas.Usuario)
-def toggle_activo(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def toggle_activo(usuario_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "editar", "No autorizado: editar")
     usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not usuario:
@@ -337,6 +340,7 @@ def toggle_activo(usuario_id: UUID, db: Session = Depends(get_db), current_user:
     usuario.esta_activo = not usuario.esta_activo
     db.commit()
     db.refresh(usuario)
+    background_tasks.add_task(manager.broadcast, "usuario_actualizado", {"usuario_id": str(usuario.id), "esta_activo": usuario.esta_activo, "usuario_actor_id": str(current_user.id)})
     return usuario
 
 @router.get("/roles", response_model=List[schemas.Rol])
@@ -346,7 +350,7 @@ def listar_roles(db: Session = Depends(get_db), current_user: models.Usuario = D
     return db.query(models.Rol).options(selectinload(models.Rol.permisos)).all()
 
 @router.post("/roles", response_model=schemas.Rol, status_code=status.HTTP_201_CREATED)
-def crear_rol(rol: schemas.RolCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "editar", "No autorizado: crear roles")
     existente = db.query(models.Rol).filter(models.Rol.nombre == rol.nombre).first()
     if existente:
@@ -358,12 +362,13 @@ def crear_rol(rol: schemas.RolCreate, db: Session = Depends(get_db), current_use
     
     db.add(db_rol)
     db.commit()
+    background_tasks.add_task(manager.broadcast, "rol_creado", {"rol_id": str(db_rol.id), "usuario_actor_id": str(current_user.id)})
     # Ensure permisos relationship is loaded for response
     from sqlalchemy.orm import selectinload
     return db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.id == db_rol.id).first()
 
 @router.delete("/roles/{rol_id}", status_code=status.HTTP_204_NO_CONTENT)
-def eliminar_rol(rol_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def eliminar_rol(rol_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "eliminar", "No autorizado: eliminar")
     db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
     if not db_rol:
@@ -376,10 +381,11 @@ def eliminar_rol(rol_id: UUID, db: Session = Depends(get_db), current_user: mode
         raise HTTPException(status_code=400, detail="No se puede eliminar un rol que tiene usuarios asignados")
     db.delete(db_rol)
     db.commit()
+    background_tasks.add_task(manager.broadcast, "rol_eliminado", {"rol_id": str(rol_id), "usuario_actor_id": str(current_user.id)})
     return None
 
 @router.put("/roles/{rol_id}", response_model=schemas.Rol)
-def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["personas"], "editar", "No autorizado: editar")
     db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
     if not db_rol:
@@ -395,6 +401,7 @@ def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, db: Session = Depends(g
     if rol.permisos is not None:
         db_rol.permisos = db.query(models.Permiso).filter(models.Permiso.id.in_(rol.permisos)).all()
     db.commit()
+    background_tasks.add_task(manager.broadcast, "rol_actualizado", {"rol_id": str(rol_id), "usuario_actor_id": str(current_user.id)})
     # Ensure permisos relationship is loaded for response
     from sqlalchemy.orm import selectinload
     return db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.id == rol_id).first()

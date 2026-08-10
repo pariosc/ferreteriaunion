@@ -44,7 +44,6 @@ export class VendedorLayout implements OnInit, OnDestroy {
     { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
     { label: 'Órdenes Inventario', icon: 'assignment', link: '/vendedor/ordenes-inventario', perms: ['operaciones'] },
     { label: 'Preparados', icon: 'palette', link: '/vendedor/preparados', perms: ['preparados'] },
-    { label: 'Control Bases', icon: 'science', link: '/vendedor/calculadora', perms: ['calculadora', 'operaciones', 'inventario'] },
   ];
 
   mobileNavItems = [
@@ -52,7 +51,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
     { label: 'Ventas', icon: 'point_of_sale', link: '/vendedor/ventas', perms: ['ventas'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
     { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
-    { label: 'Más', icon: 'menu', link: '/vendedor/ordenes-inventario', perms: ['operaciones', 'preparados', 'calculadora'] },
+    { label: 'Más', icon: 'menu', link: '/vendedor/ordenes-inventario', perms: ['operaciones', 'preparados'] },
   ];
 
   private ws = inject(WebSocketService);
@@ -66,6 +65,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
   cajaEstado: string | null = null;
   private intervaloReloj: ReturnType<typeof setInterval> | null = null;
   private routerSub: Subscription | null = null;
+  private wsSubs: Subscription[] = [];
   solicitudesNav: Solicitud[] = [];
   solicitudesAbiertas = 0;
   private solicitudesInterval: ReturnType<typeof setInterval> | null = null;
@@ -92,6 +92,12 @@ export class VendedorLayout implements OnInit, OnDestroy {
     setTimeout(() => this.cargarCajaActiva());
     this.cargarSolicitudesNav();
     this.solicitudesInterval = setInterval(() => this.cargarSolicitudesNav(), 15000);
+    this.wsSubs = [
+      this.ws.on('solicitud_creada').subscribe(() => this.cargarSolicitudesNav()),
+      this.ws.on('solicitud_actualizada').subscribe(() => this.cargarSolicitudesNav()),
+      this.ws.on('caja_abierta').subscribe(() => this.cargarCajaActiva()),
+      this.ws.on('caja_cerrada').subscribe(() => this.cargarCajaActiva()),
+    ];
     this.routerSub = this.router.events.subscribe(event => {
       if (event instanceof NavigationEnd) {
         setTimeout(() => this.cargarCajaActiva());
@@ -104,6 +110,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
     if (this.intervaloReloj) clearInterval(this.intervaloReloj);
     if (this.solicitudesInterval) clearInterval(this.solicitudesInterval);
     this.routerSub?.unsubscribe();
+    this.wsSubs.forEach(s => s.unsubscribe());
   }
 
   private cargarSolicitudesNav() {
@@ -177,8 +184,8 @@ export class VendedorLayout implements OnInit, OnDestroy {
     return [
       online ? 'Conexión en tiempo real activa' : 'Sin conexión en tiempo real',
       `Sucursal: ${this.sucursalNombre}`,
-      lastConnected ? `Conectado: ${lastConnected.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}` : 'Conectado: pendiente',
-      lastSync ? `Última sincronización: ${lastSync.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}` : 'Última sincronización: pendiente',
+      lastConnected ? `Conectado: ${lastConnected.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' })}` : 'Conectado: pendiente',
+      lastSync ? `Última sincronización: ${lastSync.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' })}` : 'Última sincronización: pendiente',
     ].join('\n');
   }
 

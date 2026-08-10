@@ -16,24 +16,48 @@
     Historial en modo lectura. Para corregir, anular o procesar devoluciones consulta con administración.
   </div>
 
-  <div class="kpi-row">
-    <div class="kpi-card">
-      <div class="kpi-icon">
-        <mat-icon>payments</mat-icon>
-      </div>
-      <div class="kpi-body">
-        <div class="kpi-label">Total Ventas</div>
-        <div class="kpi-value">Bs {{ totalVentas() | number:'1.2-2' }}</div>
-      </div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-icon" style="background: #EFF6FF; mat-icon { color: #2563EB; }">
-        <mat-icon>receipt</mat-icon>
-      </div>
-      <div class="kpi-body">
-        <div class="kpi-label">Transacciones</div>
-        <div class="kpi-value">{{ totalItems() }}</div>
-      </div>
+  <div class="solicitudes-panel" *ngIf="solicitudesVentas().length > 0">
+    <button type="button" class="solicitudes-toggle" (click)="solicitudesVentasAbiertas.set(!solicitudesVentasAbiertas())">
+      <mat-icon>rule</mat-icon>
+      <span>Solicitudes de ventas ({{ solicitudesVentas().length }} abiertas)</span>
+      <mat-icon>{{ solicitudesVentasAbiertas() ? 'expand_less' : 'expand_more' }}</mat-icon>
+    </button>
+    <div class="solicitudes-list" *ngIf="solicitudesVentasAbiertas()">
+      <article class="solicitud-card" *ngFor="let s of solicitudesVentas()">
+        <div class="solicitud-main">
+          <div class="solicitud-topline">
+            <span class="solicitud-tipo">{{ tipoSolicitudLabel(s.tipo) }}</span>
+            <span class="solicitud-estado" [ngClass]="'estado-' + s.estado">{{ estadoSolicitudLabel(s.estado) }}</span>
+            <small>{{ s.creado_en | date:'dd/MM/yyyy HH:mm' }}</small>
+          </div>
+          <strong>{{ s.referencia_label || s.titulo }}</strong>
+          <p>{{ s.descripcion }}</p>
+          <div class="solicitud-meta">
+            <span *ngIf="s.solicitante_nombre"><mat-icon>person</mat-icon>{{ s.solicitante_nombre }}</span>
+            <span *ngIf="s.respuesta"><mat-icon>chat</mat-icon>{{ s.respuesta }}</span>
+          </div>
+        </div>
+        <div class="solicitud-actions">
+          <button class="btn-secondary btn-sm" type="button" (click)="revisarSolicitudVenta(s)" *ngIf="esAdmin() && s.estado === 'pendiente'">
+            <mat-icon>visibility</mat-icon> Revisar
+          </button>
+          <button class="btn-primary btn-sm" type="button" (click)="resolverSolicitudVenta(s, 'aprobada')" *ngIf="puedeResolverSolicitudVenta(s)">
+            <mat-icon>check_circle</mat-icon> Aprobar
+          </button>
+          <button class="btn-danger btn-sm" type="button" (click)="resolverSolicitudVenta(s, 'rechazada')" *ngIf="puedeResolverSolicitudVenta(s)">
+            <mat-icon>block</mat-icon> Rechazar
+          </button>
+          <button class="btn-primary btn-sm" type="button" (click)="ejecutarSolicitudVenta(s)" *ngIf="puedeEjecutarSolicitudVenta(s)">
+            <mat-icon>play_arrow</mat-icon> Ejecutar
+          </button>
+          <button class="btn-secondary btn-sm" type="button" (click)="descartarSolicitudVenta(s)" *ngIf="puedeDescartarSolicitudVenta(s)">
+            <mat-icon>close</mat-icon> Descartar
+          </button>
+          <button class="btn-secondary btn-sm" type="button" (click)="irSolicitudGlobal(s)">
+            <mat-icon>open_in_new</mat-icon> Centro
+          </button>
+        </div>
+      </article>
     </div>
   </div>
 
@@ -192,8 +216,11 @@
   <div class="detalle-modal" (click)="$event.stopPropagation()">
     <div class="modal-header">
       <div class="modal-title">
-        <mat-icon>receipt</mat-icon>
-        Venta #{{ ventaDetalle?.numero_nota }}
+        <mat-icon>{{ solicitudRevision() ? 'visibility' : 'receipt' }}</mat-icon>
+        <ng-container *ngIf="solicitudRevision(); else tituloVenta">
+          {{ tipoSolicitudLabel(solicitudRevision()!.tipo) }}{{ solicitudRevision()!.estado === 'en_revision' ? ' — En revisión' : '' }} — Venta #{{ ventaDetalle?.numero_nota }}
+        </ng-container>
+        <ng-template #tituloVenta>Venta #{{ ventaDetalle?.numero_nota }}</ng-template>
       </div>
       <button class="modal-close" (click)="cerrarDetalle()"><mat-icon>close</mat-icon></button>
     </div>
@@ -267,7 +294,25 @@
         </div>
       </div>
 
-      <div class="modal-actions">
+      <div class="solicitud-revision-nota" *ngIf="solicitudRevision()">
+        <small>Nota de la solicitud</small>
+        <p>{{ solicitudRevision()!.descripcion }}</p>
+        <div class="solicitud-revision-respuesta" *ngIf="solicitudRevision()!.respuesta">
+          <small>Respuesta</small>
+          <p>{{ solicitudRevision()!.respuesta }}</p>
+        </div>
+      </div>
+
+      <div class="modal-actions" *ngIf="solicitudRevision()">
+        <button class="btn-danger btn-sm" type="button" (click)="rechazarRevision()">
+          <mat-icon>block</mat-icon> Rechazar
+        </button>
+        <button class="btn-primary btn-sm" type="button" (click)="aprobarRevision()">
+          <mat-icon>check_circle</mat-icon> Aprobar
+        </button>
+      </div>
+
+      <div class="modal-actions" *ngIf="!solicitudRevision()">
         <button class="btn-secondary btn-sm" [matMenuTriggerFor]="printMenu">
           <mat-icon>print</mat-icon> Imprimir
         </button>

@@ -58,6 +58,12 @@ class CuadreProductoRow(BaseModel):
     pasado_maquina_litros: float
 
 
+class CuaDia(BaseModel):
+    fecha: date
+    preparados_litros: float
+    consumo_litros: float
+
+
 class CuadreResponse(BaseModel):
     desde: date
     hasta: date
@@ -69,9 +75,3 @@ class CuadreResponse(BaseModel):
     stock_bodega_unidades: float
     productos: List[CuadreProductoRow]
     serie_diaria: List[CuaDia]
-
-
-class CuaDia(BaseModel):
-    fecha: date
-    preparados_litros: float
-    consumo_litros: float

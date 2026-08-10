@@ -1,161 +1,161 @@
-<div class="page-header">
-  <div class="page-header-left">
-    <div class="page-header-icon">
-      <mat-icon>store</mat-icon>
+<div class="inv-page">
+  <div class="page-header">
+    <div class="header-left">
+      <div class="header-icon">
+        <mat-icon>store</mat-icon>
+      </div>
+      <div>
+        <h1 class="page-title">Sucursales y Almacenes</h1>
+        <p class="page-sub">Gestión de sucursales y almacenes del sistema</p>
+      </div>
     </div>
-    <div>
-      <h1 class="page-title">Sucursales y Almacenes</h1>
-      <p class="page-subtitle">Gestión de sucursales y almacenes del sistema</p>
+    <div class="header-actions">
+      <button class="btn-primary" (click)="selectedTab === 0 ? openSucursalDialog() : openAlmacenDialog()" *ngIf="canCrear()">
+        <mat-icon>add</mat-icon>
+        {{ selectedTab === 0 ? 'Nueva Sucursal' : 'Nuevo Almacén' }}
+      </button>
+    </div>
+  </div>
+
+  <div class="main-card">
+    <div class="tabs-bar">
+      <button class="tab-btn" [class.active]="selectedTab === 0" (click)="selectedTab = 0">
+        <mat-icon>store</mat-icon>
+        Sucursales
+        <span class="tab-badge">{{ sucursalesDataSource.data.length }}</span>
+      </button>
+      <button class="tab-btn" [class.active]="selectedTab === 1" (click)="selectedTab = 1">
+        <mat-icon>warehouse</mat-icon>
+        Almacenes
+        <span class="tab-badge">{{ almacenesDataSource.data.length }}</span>
+      </button>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <div class="search-box">
+          <mat-icon>search</mat-icon>
+          <input class="search-input"
+                 [placeholder]="selectedTab === 0 ? 'Buscar sucursales...' : 'Buscar almacenes...'"
+                 (keyup)="applyFilter($event, selectedTab === 0 ? 'sucursales' : 'almacenes')">
+        </div>
+      </div>
+      <div class="toolbar-right">
+        <span class="result-count">{{ selectedTab === 0 ? sucursalesDataSource.filteredData.length : almacenesDataSource.filteredData.length }}</span>
+      </div>
+    </div>
+
+    <div class="table-wrap" *ngIf="selectedTab === 0">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Dirección</th>
+            <th>Teléfono</th>
+            <th>Almacén principal</th>
+            <th>Estado</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of sucursalesDataSource.filteredData; track row.id) {
+            <tr>
+              <td><span class="cell-name">{{ row.nombre }}</span></td>
+              <td>{{ row.direccion || '-' }}</td>
+              <td>{{ row.telefono || '-' }}</td>
+              <td>{{ getAlmacenPrincipalNombre(row) }}</td>
+              <td>
+                <span class="status-badge" [class.active]="row.esta_activo" [class.inactive]="!row.esta_activo">
+                  {{ row.esta_activo ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" (click)="openSucursalDialog(row)" matTooltip="Editar">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete"
+                          (click)="toggleSucursal(row)"
+                          [matTooltip]="row.esta_activo ? 'Desactivar' : 'Reactivar'">
+                    <mat-icon>{{ row.esta_activo ? 'block' : 'check' }}</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+              <td [attr.colspan]="6">
+                <div class="empty-state">
+                  <div class="empty-icon"><mat-icon>storefront</mat-icon></div>
+                  <p class="empty-title">No hay sucursales</p>
+                  <p class="empty-sub">Crea una nueva sucursal para comenzar</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-wrap" *ngIf="selectedTab === 1">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Sucursal</th>
+            <th>Principal</th>
+            <th>Estado</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of almacenesDataSource.filteredData; track row.id) {
+            <tr>
+              <td><span class="cell-name">{{ row.nombre }}</span></td>
+              <td>{{ row.sucursal?.nombre || '-' }}</td>
+              <td>
+                <span class="status-badge active" *ngIf="isAlmacenPrincipal(row); else principalAction">Principal</span>
+                <ng-template #principalAction>
+                  <button class="principal-btn" *ngIf="canEditar()"
+                          (click)="setAlmacenPrincipal(row)"
+                          [disabled]="!row.esta_activo"
+                          matTooltip="Marcar como principal">
+                    <mat-icon>star_border</mat-icon>
+                    <span>Hacer principal</span>
+                  </button>
+                </ng-template>
+              </td>
+              <td>
+                <span class="status-badge" [class.active]="row.esta_activo" [class.inactive]="!row.esta_activo">
+                  {{ row.esta_activo ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="action-btn btn-edit" (click)="openAlmacenDialog(row)" matTooltip="Editar">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button class="action-btn btn-delete"
+                          (click)="toggleAlmacen(row)"
+                          [matTooltip]="row.esta_activo ? 'Desactivar' : 'Reactivar'">
+                    <mat-icon>{{ row.esta_activo ? 'block' : 'check' }}</mat-icon>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+              <td [attr.colspan]="5">
+                <div class="empty-state">
+                  <div class="empty-icon"><mat-icon>warehouse</mat-icon></div>
+                  <p class="empty-title">No hay almacenes</p>
+                  <p class="empty-sub">Crea un nuevo almacén para comenzar</p>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
     </div>
   </div>
 </div>
-
-<mat-card class="page-tabs">
-  <div class="tabs-header">
-    <button class="tab-btn" [class.active]="selectedTab === 0" (click)="selectedTab = 0">
-      <mat-icon>store</mat-icon>
-      Sucursales
-    </button>
-    <button class="tab-btn" [class.active]="selectedTab === 1" (click)="selectedTab = 1">
-      <mat-icon>warehouse</mat-icon>
-      Almacenes
-    </button>
-  </div>
-
-  <div class="tab-content" *ngIf="selectedTab === 0">
-    <div class="page-header" style="margin-top: 16px;">
-      <button class="btn-primary" (click)="openSucursalDialog()" *ngIf="canCrear()">
-        <mat-icon>add</mat-icon>
-        Nueva Sucursal
-      </button>
-    </div>
-
-    <div class="table-toolbar">
-      <div class="search-box">
-        <mat-icon>search</mat-icon>
-        <input matInput (keyup)="applyFilter($event, 'sucursales')" placeholder="Buscar sucursales...">
-      </div>
-      <div class="toolbar-spacer"></div>
-    </div>
-
-    <div class="crud-card">
-      <table class="crud-table" mat-table [dataSource]="sucursalesDataSource">
-        <ng-container matColumnDef="nombre">
-          <th mat-header-cell *matHeaderCellDef>Nombre</th>
-          <td mat-cell *matCellDef="let row"><span class="cell-primary">{{ row.nombre }}</span></td>
-        </ng-container>
-        <ng-container matColumnDef="direccion">
-          <th mat-header-cell *matHeaderCellDef>Dirección</th>
-          <td mat-cell *matCellDef="let row">{{ row.direccion || '-' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="telefono">
-          <th mat-header-cell *matHeaderCellDef>Teléfono</th>
-          <td mat-cell *matCellDef="let row">{{ row.telefono || '-' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="principal">
-          <th mat-header-cell *matHeaderCellDef>Almacén principal</th>
-          <td mat-cell *matCellDef="let row">{{ getAlmacenPrincipalNombre(row) }}</td>
-        </ng-container>
-        <ng-container matColumnDef="estado">
-          <th mat-header-cell *matHeaderCellDef>Estado</th>
-          <td mat-cell *matCellDef="let row">
-            <span class="status-badge" [class.badge-success]="row.esta_activo" [class.badge-danger]="!row.esta_activo">
-              {{ row.esta_activo ? 'Activo' : 'Inactivo' }}
-            </span>
-          </td>
-        </ng-container>
-        <ng-container matColumnDef="acciones">
-          <th mat-header-cell *matHeaderCellDef class="col-actions"></th>
-          <td mat-cell *matCellDef="let row" class="col-actions">
-            <div class="row-actions">
-              <button class="action-btn edit" (click)="openSucursalDialog(row)" matTooltip="Editar">
-                <mat-icon>edit</mat-icon>
-              </button>
-              <button class="action-btn" 
-                      [class.delete]="row.esta_activo"
-                      [class.edit]="!row.esta_activo"
-                      (click)="toggleSucursal(row)" 
-                      [matTooltip]="row.esta_activo ? 'Desactivar' : 'Reactivar'">
-                <mat-icon>{{ row.esta_activo ? 'block' : 'check' }}</mat-icon>
-              </button>
-            </div>
-          </td>
-        </ng-container>
-        <tr mat-header-row *matHeaderRowDef="sucursalColumns"></tr>
-        <tr mat-row *matRowDef="let row; columns: sucursalColumns;"></tr>
-      </table>
-      <mat-paginator [pageSizeOptions]="[10, 25, 50]" [pageSize]="25"></mat-paginator>
-    </div>
-  </div>
-
-  <div class="tab-content" *ngIf="selectedTab === 1">
-    <div class="page-header" style="margin-top: 16px;">
-      <button class="btn-primary" (click)="openAlmacenDialog()" *ngIf="canCrear()">
-        <mat-icon>add</mat-icon>
-        Nuevo Almacén
-      </button>
-    </div>
-
-    <div class="table-toolbar">
-      <div class="search-box">
-        <mat-icon>search</mat-icon>
-        <input matInput (keyup)="applyFilter($event, 'almacenes')" placeholder="Buscar almacenes...">
-      </div>
-      <div class="toolbar-spacer"></div>
-    </div>
-
-    <div class="crud-card">
-      <table class="crud-table" mat-table [dataSource]="almacenesDataSource">
-        <ng-container matColumnDef="nombre">
-          <th mat-header-cell *matHeaderCellDef>Nombre</th>
-          <td mat-cell *matCellDef="let row"><span class="cell-primary">{{ row.nombre }}</span></td>
-        </ng-container>
-        <ng-container matColumnDef="sucursal">
-          <th mat-header-cell *matHeaderCellDef>Sucursal</th>
-          <td mat-cell *matCellDef="let row">{{ row.sucursal?.nombre || '-' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="principal">
-          <th mat-header-cell *matHeaderCellDef>Principal</th>
-          <td mat-cell *matCellDef="let row">
-            <span class="status-badge badge-success" *ngIf="isAlmacenPrincipal(row)">Principal</span>
-            <button class="principal-btn" *ngIf="!isAlmacenPrincipal(row) && canEditar()"
-                    (click)="setAlmacenPrincipal(row)"
-                    [disabled]="!row.esta_activo"
-                    matTooltip="Marcar como principal">
-              <mat-icon>star_border</mat-icon>
-              <span>Hacer principal</span>
-            </button>
-          </td>
-        </ng-container>
-        <ng-container matColumnDef="estado">
-          <th mat-header-cell *matHeaderCellDef>Estado</th>
-          <td mat-cell *matCellDef="let row">
-            <span class="status-badge" [class.badge-success]="row.esta_activo" [class.badge-danger]="!row.esta_activo">
-              {{ row.esta_activo ? 'Activo' : 'Inactivo' }}
-            </span>
-          </td>
-        </ng-container>
-        <ng-container matColumnDef="acciones">
-          <th mat-header-cell *matHeaderCellDef class="col-actions"></th>
-          <td mat-cell *matCellDef="let row" class="col-actions">
-            <div class="row-actions">
-              <button class="action-btn edit" (click)="openAlmacenDialog(row)" matTooltip="Editar">
-                <mat-icon>edit</mat-icon>
-              </button>
-              <button class="action-btn" 
-                      [class.delete]="row.esta_activo"
-                      [class.edit]="!row.esta_activo"
-                      (click)="toggleAlmacen(row)" 
-                      [matTooltip]="row.esta_activo ? 'Desactivar' : 'Reactivar'">
-                <mat-icon>{{ row.esta_activo ? 'block' : 'check' }}</mat-icon>
-              </button>
-            </div>
-          </td>
-        </ng-container>
-        <tr mat-header-row *matHeaderRowDef="almacenColumns"></tr>
-        <tr mat-row *matRowDef="let row; columns: almacenColumns;"></tr>
-      </table>
-      <mat-paginator [pageSizeOptions]="[10, 25, 50]" [pageSize]="25"></mat-paginator>
-    </div>
-  </div>
-</mat-card>

@@ -19,7 +19,7 @@ from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import (
     Producto, Almacen, Stock, MovimientoStock, ConsumoBase,
-    OperacionSecuencia, Sucursal
+    OperacionSecuencia, Sucursal, Categoria
 )
 from app.modules.sales.models import Venta, DetalleVenta
 
@@ -112,6 +112,11 @@ def registrar_consumo_maquina(
 
             if not producto.controlar_stock:
                 mensajes.append(f"'{producto.nombre}' es preparado/libre stock, no puede pasarse a máquina")
+                fallidos += 1
+                continue
+
+            if not producto.categoria or producto.categoria.tipo_uso != "base":
+                mensajes.append(f"'{producto.nombre}' debe pertenecer a una categoría de bases")
                 fallidos += 1
                 continue
 
@@ -389,7 +394,7 @@ def obtener_cuadre(
     hasta: date,
     sucursal_id: Optional[UUID] = None,
     almacen_id: Optional[UUID] = None,
-    categoria_ids: List[UUID] = FastQuery(default=[]),
+    categoria_ids: Optional[List[UUID]] = FastQuery(default=None),
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
@@ -398,6 +403,9 @@ def obtener_cuadre(
 
     if desde > hasta:
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
+
+    if not isinstance(categoria_ids, list):
+        categoria_ids = []
 
     if is_admin(current_user):
         if almacen_id:
@@ -441,32 +449,34 @@ def obtener_cuadre(
         .filter(Producto.controlar_stock == False)
     )
     q_prep = _scope_almacen(q_prep, Almacen, Venta.almacen_id)
-    if categoria_ids:
-        q_prep = q_prep.filter(Producto.categoria_id.in_(categoria_ids))
     preparados_litros = float(q_prep.scalar() or 0)
 
     # Consumo bases (litros pasados a máquina)
     q_cons = (
         db.query(func.coalesce(func.sum(ConsumoBase.equivalencia_litros), 0))
         .select_from(ConsumoBase)
+        .join(Producto, ConsumoBase.producto_id == Producto.id)
+        .join(Categoria, Producto.categoria_id == Categoria.id)
         .filter(ConsumoBase.anulado == False)
         .filter(ConsumoBase.creado_en >= start_utc)
         .filter(ConsumoBase.creado_en < end_utc)
+        .filter(Categoria.tipo_uso == "base")
     )
     q_cons = _scope_almacen(q_cons, Almacen, ConsumoBase.almacen_id)
     if categoria_ids:
-        q_cons = q_cons.join(Producto, ConsumoBase.producto_id == Producto.id).filter(
-            Producto.categoria_id.in_(categoria_ids)
-        )
+        q_cons = q_cons.filter(Producto.categoria_id.in_(categoria_ids))
     consumo_litros = float(q_cons.scalar() or 0)
 
     diferencia = round(preparados_litros - consumo_litros, 3)
     cobertura = round((consumo_litros / preparados_litros * 100), 1) if preparados_litros else 0.0
 
     # Stock bodega actual (bases con controlar_stock=True)
-    q_stock_base = db.query(Stock).join(Producto, Stock.producto_id == Producto.id).filter(
+    q_stock_base = db.query(Stock).join(Producto, Stock.producto_id == Producto.id).join(
+        Categoria, Producto.categoria_id == Categoria.id
+    ).filter(
         Producto.controlar_stock == True,
         Producto.esta_activo == True,
+        Categoria.tipo_uso == "base",
         Stock.cantidad > 0,
     )
     q_stock_base = _scope_almacen(q_stock_base, Almacen, Stock.almacen_id)
@@ -500,15 +510,16 @@ def obtener_cuadre(
             func.coalesce(func.sum(ConsumoBase.cantidad), 0).label("cantidad_total"),
             func.coalesce(func.sum(ConsumoBase.equivalencia_litros), 0).label("litros_total"),
         )
+        .join(Producto, ConsumoBase.producto_id == Producto.id)
+        .join(Categoria, Producto.categoria_id == Categoria.id)
         .filter(ConsumoBase.anulado == False)
         .filter(ConsumoBase.creado_en >= start_utc)
         .filter(ConsumoBase.creado_en < end_utc)
+        .filter(Categoria.tipo_uso == "base")
     )
     q_pasado = _scope_almacen(q_pasado, Almacen, ConsumoBase.almacen_id)
     if categoria_ids:
-        q_pasado = q_pasado.join(Producto, ConsumoBase.producto_id == Producto.id).filter(
-            Producto.categoria_id.in_(categoria_ids)
-        )
+        q_pasado = q_pasado.filter(Producto.categoria_id.in_(categoria_ids))
     pasado_rows = q_pasado.group_by(ConsumoBase.producto_id).all()
 
     for pr in pasado_rows:
@@ -542,21 +553,20 @@ def obtener_cuadre(
             .filter(Producto.controlar_stock == False)
         )
         prep_day = _scope_almacen(prep_day, Almacen, Venta.almacen_id)
-        if categoria_ids:
-            prep_day = prep_day.filter(Producto.categoria_id.in_(categoria_ids))
         prep_l = float(prep_day.scalar() or 0)
 
         cons_day = (
             db.query(func.coalesce(func.sum(ConsumoBase.equivalencia_litros), 0))
+            .join(Producto, ConsumoBase.producto_id == Producto.id)
+            .join(Categoria, Producto.categoria_id == Categoria.id)
             .filter(ConsumoBase.anulado == False)
             .filter(ConsumoBase.creado_en >= day_start)
             .filter(ConsumoBase.creado_en < day_end)
+            .filter(Categoria.tipo_uso == "base")
         )
         cons_day = _scope_almacen(cons_day, Almacen, ConsumoBase.almacen_id)
         if categoria_ids:
-            cons_day = cons_day.join(Producto, ConsumoBase.producto_id == Producto.id).filter(
-                Producto.categoria_id.in_(categoria_ids)
-            )
+            cons_day = cons_day.filter(Producto.categoria_id.in_(categoria_ids))
         cons_l = float(cons_day.scalar() or 0)
 
         serie.append(calc_schemas.CuaDia(
@@ -594,8 +604,13 @@ _scanner_lock = threading.Lock()
 
 
 @router.post("/scanner/enviar")
-def scanner_enviar_barcode(data: BarcodeEnvio):
-    key = str(data.sucursal_id) if data.sucursal_id else '__global__'
+def scanner_enviar_barcode(
+    data: BarcodeEnvio,
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["ventas", "operaciones", "inventario", "calculadora"], "No autorizado: scanner")
+    sucursal_id = data.sucursal_id or (None if is_admin(current_user) else require_user_sucursal(current_user)) or current_user.sucursal_id
+    key = str(sucursal_id) if sucursal_id else '__global__'
     with _scanner_lock:
         _scanner_queue[key] = {
             'barcode': data.barcode,
@@ -608,11 +623,15 @@ def scanner_enviar_barcode(data: BarcodeEnvio):
 def scanner_ultimo_barcode(
     sucursal_id: Optional[UUID] = None,
     desde: float = 0,
+    current_user: Usuario = Depends(get_current_user),
 ):
-    key = str(sucursal_id) if sucursal_id else '__global__'
+    _require_any_perm(current_user, ["ventas", "operaciones", "inventario", "calculadora"], "No autorizado: scanner")
+    resolved_sucursal = sucursal_id or (None if is_admin(current_user) else require_user_sucursal(current_user)) or current_user.sucursal_id
+    if sucursal_id:
+        assert_sucursal_access(current_user, sucursal_id)
+    key = str(resolved_sucursal) if resolved_sucursal else '__global__'
     with _scanner_lock:
         entry = _scanner_queue.get(key)
         if entry and entry['timestamp'] > desde:
             return {'barcode': entry['barcode'], 'timestamp': entry['timestamp']}
         return {'barcode': None, 'timestamp': 0}
-

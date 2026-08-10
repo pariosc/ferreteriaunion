@@ -1,4 +1,4 @@
-import { Component, OnInit, ViewChild } from '@angular/core';
+import { Component, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
@@ -16,6 +16,8 @@ import { ClienteDialog } from './cliente-dialog';
 import { AuthService } from '../../services/auth.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { LiveRefreshService } from '../../services/live-refresh.service';
+import { Subscription } from 'rxjs';
 
 @Component({
   selector: 'app-clientes',
@@ -249,17 +251,19 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
     }
   `]
 })
-export class Clientes implements OnInit {
+export class Clientes implements OnInit, OnDestroy {
   displayedColumns = ['nombre_completo', 'nit', 'telefono', 'estado', 'acciones'];
   dataSource = new MatTableDataSource<Cliente>();
 
   @ViewChild(MatPaginator) paginator!: MatPaginator;
+  private liveSub?: Subscription;
 
   constructor(
     private clientesService: ClientesService,
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
-    public authService: AuthService
+    public authService: AuthService,
+    private liveRefresh: LiveRefreshService
   ) {}
 
   canCrear(): boolean { return this.authService.canPage('ventas') || this.authService.canModuleAction('clientes', 'editar'); }
@@ -274,6 +278,15 @@ export class Clientes implements OnInit {
 
   ngOnInit() {
     this.loadClientes();
+    this.liveSub = this.liveRefresh.register({
+      events: ['cliente_creado', 'cliente_actualizado', 'cliente_estado_actualizado', 'cliente_eliminado'],
+      scopes: ['clientes'],
+      refresh: () => this.loadClientes(),
+    });
+  }
+
+  ngOnDestroy() {
+    this.liveSub?.unsubscribe();
   }
 
   ngAfterViewInit() {

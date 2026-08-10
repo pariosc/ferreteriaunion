@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { KPICard, TrendData, ClientData, DoughnutData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance } from './dashboard.models';
+import { KPICard, TrendData, ClientData, DoughnutData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedoresReportResponse } from './dashboard.models';
 
 export interface DashboardState {
   kpiCards: KPICard[];
@@ -58,5 +58,11 @@ export class DashboardService {
 
   guardarPenalizacionPreparados(sucursalId: string, penalizacionPct: number): Observable<void> {
     return this.http.put<void>(`${this.inventoryApi}/sucursales/${sucursalId}`, { penalizacion_preparados_pct: penalizacionPct });
+  }
+
+  getVendedoresReport(desde: string, hasta: string, sucursalId?: string): Observable<VendedoresReportResponse> {
+    let params = new HttpParams().set('desde', desde).set('hasta', hasta).set('top_n', '20');
+    if (sucursalId) params = params.set('sucursal_id', sucursalId);
+    return this.http.get<VendedoresReportResponse>('/reports/vendedores', { params });
   }
 }

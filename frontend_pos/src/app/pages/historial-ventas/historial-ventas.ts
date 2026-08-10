@@ -1,4 +1,4 @@
-import { Component, inject, signal, computed, OnInit, Output, EventEmitter, effect } from '@angular/core';
+import { Component, inject, signal, computed, OnInit, OnDestroy, Output, EventEmitter, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
@@ -20,8 +20,12 @@ import { AuthService } from '../../services/auth.service';
 import { ActivatedRoute, Router } from '@angular/router';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { SucursalContextService } from '../../services/sucursal-context.service';
-import { SolicitudesService } from '../../services/solicitudes.service';
+import { Solicitud, SolicitudEstado, SolicitudesService } from '../../services/solicitudes.service';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
+import { WebSocketService } from '../../services/websocket.service';
+import { Subscription, debounceTime, filter, skip } from 'rxjs';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
 
 
 @Component({
@@ -41,12 +45,13 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
     MatInputModule,
     MatFormFieldModule,
     MatButtonToggleModule,
-    MatDialogModule
+    MatDialogModule,
+    AutoSelectDirective
   ],
   templateUrl: './historial-ventas.html',
   styleUrls: ['./historial-ventas.scss']
 })
-export class HistorialVentas implements OnInit {
+export class HistorialVentas implements OnInit, OnDestroy {
   private ventasService = inject(VentasService);
   private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
@@ -57,6 +62,10 @@ export class HistorialVentas implements OnInit {
   private sucursalContext = inject(SucursalContextService);
   private solicitudesService = inject(SolicitudesService);
   private dialog = inject(MatDialog);
+  private ws = inject(WebSocketService);
+  private wsSubs: Subscription[] = [];
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
     effect(() => {
@@ -123,7 +132,6 @@ export class HistorialVentas implements OnInit {
   fechaInicioModel = ''
   fechaFinModel = ''
   
-  totalVentas = signal<number>(0)
   totalItems = signal<number>(0)
   loading = signal<boolean>(false)
   showDetalle = signal(false)
@@ -150,6 +158,11 @@ export class HistorialVentas implements OnInit {
   solicitudMotivo = ''
   loadingSolicitud = signal(false)
   solicitudEjecucionId: string | null = null
+  solicitudesVentas = signal<Solicitud[]>([])
+  solicitudesVentasAbiertas = signal(false)
+  solicitudesVentasPendientes = computed(() => this.solicitudesVentas().length)
+  solicitudRevision = signal<Solicitud | null>(null)
+  private readonly estadosSolicitudAbierta = ['pendiente', 'en_revision', 'aprobada']
 
   busqueda = '';
   
@@ -179,6 +192,35 @@ export class HistorialVentas implements OnInit {
 ngOnInit() {
     this.restoreFilters();
     this.loadSucursales();
+    this.wsSubs = [
+      this.ws.on('venta_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_creada').subscribe(() => this.refreshLive()),
+      this.ws.on('devolucion_anulada').subscribe(() => this.refreshLive()),
+      this.ws.on('solicitud_creada').subscribe(() => this.refreshSolicitudesLive()),
+      this.ws.on('solicitud_actualizada').subscribe(() => this.refreshSolicitudesLive()),
+      this.ws.connectionStatus$.pipe(skip(1), filter(connected => connected), debounceTime(500)).subscribe(() => this.refreshLive()),
+    ];
+    this.pollTimer = setInterval(() => this.refreshSolicitudesLive(), 20000);
+  }
+
+  ngOnDestroy() {
+    this.wsSubs.forEach(s => s.unsubscribe());
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    if (this.pollTimer) clearInterval(this.pollTimer);
+  }
+
+  private refreshLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.loadVentas();
+      this.loadSolicitudesVentas(true);
+    }, 450);
+  }
+
+  private refreshSolicitudesLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => this.loadSolicitudesVentas(true), 450);
   }
 
   private restoreFilters() {
@@ -219,8 +261,21 @@ ngOnInit() {
           }
         })
         this.loadVentas()
+        this.loadSolicitudesVentas(true)
       }
     })
+  }
+
+  loadSolicitudesVentas(silent = false) {
+    this.solicitudesService.listar({ modulo: 'ventas', limit: 100 }).subscribe({
+      next: res => this.solicitudesVentas.set((res.solicitudes || []).filter(s => this.estadosSolicitudAbierta.includes(s.estado))),
+      error: err => { if (!silent) this.toast(getErrorMessage(err, 'Error cargando solicitudes de ventas'), 'error'); }
+    });
+  }
+
+  private ocultarSolicitudEjecutada(id: string | null) {
+    if (!id) return;
+    this.solicitudesVentas.update(solicitudes => solicitudes.filter(s => s.id !== id));
   }
 
   loadVentas() {
@@ -249,7 +304,6 @@ ngOnInit() {
       next: (data) => {
         this.ventasRaw.set(data.ventas || [])
         this.totalItems.set(data.total || 0)
-        this.totalVentas.set(data.total_ventas || 0)
         this.loading.set(false)
       },
       error: (err) => {
@@ -362,6 +416,7 @@ ngOnInit() {
   cerrarDetalle() {
     this.showDetalle.set(false)
     this.ventaDetalle = null
+    this.solicitudRevision.set(null)
     this.cerrarSolicitud()
   }
 
@@ -422,13 +477,127 @@ ngOnInit() {
       next: () => {
         this.loadingSolicitud.set(false);
         this.cerrarSolicitud();
-        this.toast('Solicitud enviada al buzón de administración');
+        this.loadSolicitudesVentas(true);
+        this.toast('Solicitud enviada al Centro de solicitudes');
       },
       error: (err) => {
         this.loadingSolicitud.set(false);
         this.toast(getErrorMessage(err, 'No se pudo enviar la solicitud'), 'error');
       }
     });
+  }
+
+  estadoSolicitudLabel(estado: string): string {
+    return ({ pendiente: 'Pendiente', en_revision: 'En revisión', aprobada: 'Aprobada', rechazada: 'Rechazada', ejecutada: 'Ejecutada', cancelada: 'Cancelada' } as any)[estado] || estado;
+  }
+
+  tipoSolicitudLabel(tipo: string): string {
+    return ({ correccion_venta: 'Corrección', anulacion_venta: 'Anulación', devolucion_venta: 'Devolución' } as any)[tipo] || tipo;
+  }
+
+  puedeResolverSolicitudVenta(s: Solicitud): boolean {
+    return this.esAdmin() && (s.estado === 'pendiente' || s.estado === 'en_revision');
+  }
+
+  puedeEjecutarSolicitudVenta(s: Solicitud): boolean {
+    return s.estado === 'aprobada' && !!s.referencia_id && ['correccion_venta', 'anulacion_venta', 'devolucion_venta'].includes(s.tipo);
+  }
+
+  puedeDescartarSolicitudVenta(s: Solicitud): boolean {
+    if (!this.estadosSolicitudAbierta.includes(s.estado)) return false;
+    if (this.esAdmin()) return true;
+    return s.estado === 'pendiente' || s.estado === 'en_revision';
+  }
+
+  descartarSolicitudVenta(s: Solicitud) {
+    this.resolverSolicitudVenta(s, 'cancelada');
+  }
+
+  resolverSolicitudVenta(s: Solicitud, estado: SolicitudEstado) {
+    if (!this.esAdmin()) {
+      this.actualizarSolicitudVenta(s, estado);
+      return;
+    }
+    this.dialog.open(InputDialog, {
+      width: '560px',
+      data: {
+        title: estado === 'cancelada' ? 'Descartar solicitud' : `${this.estadoSolicitudLabel(estado)} solicitud`,
+        message: `${s.referencia_label || s.titulo}: agrega una nota para dejar trazabilidad.`,
+        label: 'Respuesta o nota',
+        placeholder: 'Ej: Autorizado para proceder...',
+        initialValue: s.respuesta || '',
+        confirmText: estado === 'cancelada' ? 'Descartar' : this.estadoSolicitudLabel(estado),
+        icon: estado === 'rechazada' ? 'block' : 'task_alt',
+        tone: estado === 'rechazada' || estado === 'cancelada' ? 'danger' : 'default',
+        rows: 4,
+      }
+    }).afterClosed().subscribe(respuesta => {
+      if (respuesta === undefined) return;
+      this.actualizarSolicitudVenta(s, estado, respuesta || undefined);
+    });
+  }
+
+  revisarSolicitudVenta(s: Solicitud) {
+    if (!this.esAdmin() || s.estado !== 'pendiente' || !s.referencia_id) return;
+    this.solicitudesService.actualizarEstado(s.id, 'en_revision').subscribe({
+      next: () => this.loadSolicitudesVentas(true),
+      error: () => { /* se conserva el estado visual; no bloquea la revisión */ }
+    });
+    this.ventasService.getVentaCompleta(s.referencia_id).subscribe({
+      next: (detalle) => {
+        this.ventaDetalle = detalle;
+        this.solicitudRevision.set(s);
+        this.showDetalle.set(true);
+      },
+      error: (err) => this.toast(getErrorMessage(err, 'Error cargando la venta de la solicitud'), 'error')
+    });
+  }
+
+  aprobarRevision() {
+    const s = this.solicitudRevision();
+    if (!s) return;
+    this.solicitudRevision.set(null);
+    this.showDetalle.set(false);
+    this.ventaDetalle = null;
+    this.resolverSolicitudVenta(s, 'aprobada');
+  }
+
+  rechazarRevision() {
+    const s = this.solicitudRevision();
+    if (!s) return;
+    this.solicitudRevision.set(null);
+    this.showDetalle.set(false);
+    this.ventaDetalle = null;
+    this.resolverSolicitudVenta(s, 'rechazada');
+  }
+
+  private actualizarSolicitudVenta(s: Solicitud, estado: SolicitudEstado, respuesta?: string) {
+    this.solicitudesService.actualizarEstado(s.id, estado, respuesta).subscribe({
+      next: () => {
+        this.toast('Solicitud actualizada');
+        this.loadSolicitudesVentas(true);
+      },
+      error: err => this.toast(getErrorMessage(err, 'No se pudo actualizar la solicitud'), 'error')
+    });
+  }
+
+  ejecutarSolicitudVenta(s: Solicitud) {
+    if (!s.referencia_id || !this.puedeEjecutarSolicitudVenta(s)) return;
+    this.solicitudEjecucionId = s.id;
+    if (s.tipo === 'devolucion_venta') {
+      this.abrirDevolucionAutorizada(s.referencia_id);
+      return;
+    }
+    if (s.tipo === 'anulacion_venta') {
+      this.abrirAnular({ id: s.referencia_id });
+      return;
+    }
+    this.corregirVenta({ id: s.referencia_id });
+  }
+
+  irSolicitudGlobal(s: Solicitud) {
+    const base = this.esPaginaVendedor() ? '/vendedor/solicitudes' : '/admin/solicitudes';
+    this.router.navigate([base], { queryParams: { solicitud_id: s.id } });
   }
 
   onExportPdf() {
@@ -767,10 +936,13 @@ ${detalle.cliente_nombre ? `
     this.loadingAnular.set(true)
     this.ventasService.anularVenta(this.ventaAnular.id, this.motivoAnulacion, this.solicitudEjecucionId || undefined).subscribe({
       next: () => {
+        const solicitudId = this.solicitudEjecucionId
         this.loadingAnular.set(false)
         this.cerrarAnular()
+        this.ocultarSolicitudEjecutada(solicitudId)
         this.solicitudEjecucionId = null
         this.loadVentas()
+        this.loadSolicitudesVentas(true)
         this.toast('Venta anulada correctamente')
       },
       error: (err) => {
@@ -797,6 +969,7 @@ ${detalle.cliente_nombre ? `
         next: (completa) => {
           this.ventasService.anularVenta(venta.id, 'Corrección de venta', this.solicitudEjecucionId || undefined).subscribe({
             next: () => {
+              const solicitudId = this.solicitudEjecucionId;
               const data = {
                 cliente: venta.cliente_nombre ? {
                   id: venta.cliente_id,
@@ -816,7 +989,9 @@ ${detalle.cliente_nombre ? `
                 })),
               };
               sessionStorage.setItem('corregir_venta', JSON.stringify(data));
+              this.ocultarSolicitudEjecutada(solicitudId);
               this.loadVentas();
+              this.loadSolicitudesVentas(true);
               this.solicitudEjecucionId = null;
               this.toast('Venta anulada. Abriendo en POS para corrección...');
               setTimeout(() => {
@@ -924,9 +1099,12 @@ ${detalle.cliente_nombre ? `
       })),
     }).subscribe({
       next: () => {
+        const solicitudId = this.solicitudEjecucionId;
         this.loadingDevolucion.set(false);
         this.cerrarDevolucion();
+        this.ocultarSolicitudEjecutada(solicitudId);
         this.loadVentas();
+        this.loadSolicitudesVentas(true);
         this.toast('Devolución procesada correctamente');
       },
       error: (err) => {

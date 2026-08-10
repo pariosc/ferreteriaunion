@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { Subject } from 'rxjs';
 
-export type CacheScope = 'productos' | 'categorias' | 'proveedores' | 'almacenes' | 'sucursales' | 'stock' | 'clientes' | 'ventas';
+export type CacheScope = 'productos' | 'categorias' | 'proveedores' | 'almacenes' | 'sucursales' | 'stock' | 'clientes' | 'ventas' | 'usuarios' | 'roles' | 'configuracion' | 'precios' | 'preparados' | 'solicitudes';
 
 @Injectable({ providedIn: 'root' })
 export class CacheInvalidationService {

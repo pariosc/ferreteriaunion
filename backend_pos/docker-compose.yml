@@ -41,6 +41,7 @@ services:
       - "8000:8000"
     volumes:
       - product_images_pos:/app/app/static/productos
+      - backups_pos:/app/backups
     depends_on:
       db:
         condition: service_healthy
@@ -75,6 +76,7 @@ services:
 volumes:
   postgres_data_pos:
   product_images_pos:
+  backups_pos:
 
 networks:
   pos_network:

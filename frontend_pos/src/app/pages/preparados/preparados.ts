@@ -1,10 +1,14 @@
-import { Component, inject, signal, computed } from '@angular/core';
+import { Component, OnDestroy, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, ReactiveFormsModule, FormControl } from '@angular/forms';
 import { Router } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { MatFormFieldModule } from '@angular/material/form-field';
+import { MatInputModule } from '@angular/material/input';
+import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
+import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { PreparadosService, OrdenPreparado, OrdenPreparadoCreate, OrdenesPreparadoResumen, EstadoPreparado, UrgenciaPreparado } from '../../services/preparados.service';
 import { SucursalesService, Sucursal } from '../../services/sucursales.service';
 import { VentasService, ClienteBusqueda } from '../../services/ventas.service';
@@ -12,6 +16,11 @@ import { InventarioService, Categoria, Producto } from '../../services/inventari
 import { getErrorMessage } from '../../utils/http-error';
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { Usuario, UsuariosService } from '../../services/usuarios.service';
+import { WebSocketService } from '../../services/websocket.service';
+import { Subscription, of, Subject } from 'rxjs';
+import { debounceTime, switchMap } from 'rxjs/operators';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
+import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 
 function toLocalYMD(d: Date): string {
   const y = d.getFullYear();
@@ -32,18 +41,20 @@ function toLocalDateTimeInput(d: Date): string {
 @Component({
   selector: 'app-preparados',
   standalone: true,
-  imports: [CommonModule, FormsModule, MatIconModule, MatButtonModule, MatTooltipModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatIconModule, MatButtonModule, MatTooltipModule, MatFormFieldModule, MatInputModule, MatAutocompleteModule, MatDialogModule, AutoSelectDirective],
   templateUrl: './preparados.html',
   styleUrl: './preparados.scss'
 })
-export class PreparadosPage {
+export class PreparadosPage implements OnDestroy {
   private preparadosService = inject(PreparadosService);
   private sucursalesService = inject(SucursalesService);
   private ventasService = inject(VentasService);
   private inventarioService = inject(InventarioService);
   private sucursalContext = inject(SucursalContextService);
   private usuariosService = inject(UsuariosService);
+  private ws = inject(WebSocketService);
   private router = inject(Router);
+  private dialog = inject(MatDialog);
 
   ordenes = signal<OrdenPreparado[]>([]);
   sucursales = signal<Sucursal[]>([]);
@@ -60,16 +71,22 @@ export class PreparadosPage {
   estadoFiltro = 'activos';
   urgenciaFiltro = 'todas';
   sucursalFiltro = this.sucursalContext.id;
-  fechaFiltro = toLocalYMD(new Date());
+  fechaDesdeFiltro = '';
+  fechaHastaFiltro = '';
   busqueda = '';
   conSaldo = false;
   showForm = false;
   showClienteModal = false;
   editando: OrdenPreparado | null = null;
   clienteSeleccionadoId = '';
+  clienteSearch = new FormControl('');
+  clientesFiltrados = signal<ClienteBusqueda[]>([]);
   nuevoCliente = { nombre_completo: '', nit: '', telefono: '' };
 
   form: OrdenPreparadoCreate = this.emptyForm();
+  private wsSubs: Subscription[] = [];
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private clienteSearchSub: Subscription | null = null;
 
   fraccionesPreparado = [
     { label: 'Sin fracción', litros: 0, unidad: '' },
@@ -102,20 +119,20 @@ export class PreparadosPage {
   });
 
   categoriasTipoPreparado = computed(() => {
-    const categorias = this.categorias();
-    const padresPreparado = categorias
-      .filter(c => !c.padre_id && this.esCategoriaPreparados(c.nombre))
-      .map(c => c.id);
-    const hijasPreparado = categorias.filter(c => c.padre_id && padresPreparado.includes(c.padre_id));
-    const libres = hijasPreparado.filter(c => c.controlar_stock_default === false);
-    const fallbackLibres = categorias.filter(c => c.padre_id && c.controlar_stock_default === false);
-    const data = libres.length ? libres : fallbackLibres;
-    return data.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
+    return this.categorias()
+      .filter(c => c.tipo_uso === 'preparado')
+      .sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
   });
 
   productosPreparado(): Producto[] {
+    const categoriasPreparado = new Set(this.categoriasTipoPreparado().map(c => c.id));
     return this.productos()
-      .filter(p => p.esta_activo !== false && p.controlar_stock === false && (!this.form.categoria_id || p.categoria_id === this.form.categoria_id))
+      .filter(p =>
+        p.esta_activo !== false &&
+        !!p.categoria_id &&
+        categoriasPreparado.has(p.categoria_id) &&
+        (!this.form.categoria_id || p.categoria_id === this.form.categoria_id)
+      )
       .sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
   }
 
@@ -134,7 +151,8 @@ export class PreparadosPage {
           this.sucursalFiltro = activa?.id || '';
           this.cargar();
         }
-      }
+      },
+      error: () => {}
     });
     this.sucursalContext.sucursal$.subscribe(sucursal => {
       const nextId = sucursal?.id || '';
@@ -147,11 +165,38 @@ export class PreparadosPage {
         this.cargar();
       }
     });
-    this.ventasService.getClientes().subscribe({ next: d => this.clientes.set(d || []) });
-    this.inventarioService.getCategorias().subscribe({ next: d => this.categorias.set(d || []) });
-    this.inventarioService.getProductos().subscribe({ next: d => this.productos.set(d || []) });
+    this.ventasService.getClientes().subscribe({ next: d => this.clientes.set(d || []), error: () => {} });
+    this.inventarioService.getCategorias().subscribe({ next: d => this.categorias.set(d || []), error: () => {} });
+    this.inventarioService.getProductos().subscribe({ next: d => this.productos.set(d || []), error: () => {} });
     this.usuariosService.getUsuarios().subscribe({ next: d => this.usuarios.set(d || []), error: () => this.usuarios.set([]) });
     this.cargar();
+    this.clienteSearchSub = this.clienteSearch.valueChanges.pipe(
+      debounceTime(300),
+      switchMap((texto: string | null) => {
+        const q = (texto || '').trim();
+        if (!q) return of(this.clientes());
+        return this.ventasService.buscarClientes(q);
+      })
+    ).subscribe(clientes => this.clientesFiltrados.set(clientes || []));
+    this.wsSubs = [
+      this.ws.on('preparado_creado').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_estado_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_pago_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('preparado_anulado').subscribe(() => this.refreshLive()),
+      this.ws.on('venta_creada').subscribe(() => this.refreshLive()),
+    ];
+  }
+
+  ngOnDestroy() {
+    this.wsSubs.forEach(s => s.unsubscribe());
+    this.clienteSearchSub?.unsubscribe();
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+  }
+
+  private refreshLive() {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => this.cargar(), 350);
   }
 
   private emptyForm(): OrdenPreparadoCreate {
@@ -182,7 +227,8 @@ export class PreparadosPage {
       estado: this.estadoFiltro === 'activos' ? 'todos' : this.estadoFiltro,
       urgencia: this.urgenciaFiltro,
       sucursal_id: this.sucursalFiltro,
-      fecha: this.fechaFiltro,
+      fecha_desde: this.fechaDesdeFiltro,
+      fecha_hasta: this.fechaHastaFiltro,
       q: this.busqueda,
       con_saldo: this.conSaldo,
     }).subscribe({
@@ -202,6 +248,7 @@ export class PreparadosPage {
     this.editando = null;
     this.form = this.emptyForm();
     this.clienteSeleccionadoId = '';
+    this.clienteSearch.setValue('', { emitEvent: false });
     this.galonesPreparado = 0;
     this.fraccionPreparado = '1/4';
     this.litrosLibresPreparado = 0;
@@ -230,6 +277,12 @@ export class PreparadosPage {
       nota: o.nota || '',
     };
     this.clienteSeleccionadoId = o.cliente_id || '';
+    if (o.cliente_id) {
+      const found = this.clientes().find(c => c.id === o.cliente_id);
+      this.clienteSearch.setValue(found ? found.nombre_completo : (o.cliente_nombre || ''), { emitEvent: false });
+    } else {
+      this.clienteSearch.setValue('', { emitEvent: false });
+    }
     this.inferirMedidaDesdeOrden(o);
     this.showForm = true;
   }
@@ -246,6 +299,23 @@ export class PreparadosPage {
     this.form.cliente_telefono = cliente.telefono || this.form.cliente_telefono || '';
   }
 
+  onClienteAutocompleteOpened() {
+    const texto = (this.clienteSearch.value || '').trim();
+    if (!texto) this.clientesFiltrados.set(this.clientes());
+  }
+
+  onClienteAutocompleteSelected(event: MatAutocompleteSelectedEvent) {
+    const cliente: ClienteBusqueda = event.option.value;
+    this.clienteSearch.setValue(cliente.nombre_completo, { emitEvent: false });
+    this.onClienteSeleccionado(cliente.id);
+  }
+
+  clearClienteSelection() {
+    this.clienteSeleccionadoId = '';
+    this.clienteSearch.setValue('', { emitEvent: false });
+    this.form.cliente_id = undefined;
+  }
+
   onProductoPreparadoSeleccionado(productoId: string) {
     this.form.producto_id = productoId || undefined;
     const producto = this.productosPreparado().find(p => p.id === productoId);
@@ -258,11 +328,6 @@ export class PreparadosPage {
       const producto = this.productos().find(p => p.id === this.form.producto_id);
       if (producto?.categoria_id !== this.form.categoria_id) this.form.producto_id = undefined;
     }
-  }
-
-  private esCategoriaPreparados(nombre?: string): boolean {
-    const n = (nombre || '').toLowerCase();
-    return n.includes('preparado') || n.includes('matizado');
   }
 
   usuarioNombre(u: Usuario): string {
@@ -354,8 +419,8 @@ export class PreparadosPage {
 
   guardar() {
     this.recalcularLitrosPreparado();
-    if (!this.form.sucursal_id || !this.form.cliente_nombre.trim() || !this.form.descripcion_preparado.trim()) {
-      this.toast('Completa sucursal, cliente y preparado', 'error');
+    if (!this.form.sucursal_id || !this.form.cliente_nombre.trim()) {
+      this.toast('Completa sucursal y cliente', 'error');
       return;
     }
     if (!this.form.categoria_id) {
@@ -392,22 +457,47 @@ export class PreparadosPage {
   }
 
   registrarPago(o: OrdenPreparado) {
-    const raw = prompt(`Monto a registrar para preparado #${o.numero_preparado}. Saldo actual Bs ${Number(o.saldo).toFixed(2)}`, String(Number(o.saldo).toFixed(2)));
-    if (raw === null) return;
-    const monto = Number(raw);
-    if (!monto || monto <= 0) { this.toast('Monto inválido', 'error'); return; }
-    this.preparadosService.registrarPago(o.id, monto, 'efectivo').subscribe({
-      next: updated => this.replaceOrden(updated),
-      error: err => this.toast(getErrorMessage(err, 'No se pudo registrar el pago'), 'error')
+    this.dialog.open(InputDialog, {
+      width: '420px',
+      data: {
+        title: `Registrar pago #${o.numero_preparado}`,
+        message: `Saldo actual Bs ${Number(o.saldo).toFixed(2)}`,
+        label: 'Monto a registrar',
+        initialValue: String(Number(o.saldo).toFixed(2)),
+        confirmText: 'Registrar',
+        inputType: 'number',
+        required: true,
+      }
+    }).afterClosed().subscribe(raw => {
+      if (raw === null || raw === undefined) return;
+      const monto = Number(raw);
+      if (!monto || monto <= 0) { this.toast('Monto inválido', 'error'); return; }
+      this.preparadosService.registrarPago(o.id, monto, 'efectivo').subscribe({
+        next: updated => this.replaceOrden(updated),
+        error: err => this.toast(getErrorMessage(err, 'No se pudo registrar el pago'), 'error')
+      });
     });
   }
 
   anular(o: OrdenPreparado) {
-    const motivo = prompt(`Motivo de anulación para preparado #${o.numero_preparado}`);
-    if (!motivo?.trim()) return;
-    this.preparadosService.anular(o.id, motivo.trim()).subscribe({
-      next: updated => this.replaceOrden(updated),
-      error: err => this.toast(getErrorMessage(err, 'No se pudo anular'), 'error')
+    this.dialog.open(InputDialog, {
+      width: '560px',
+      data: {
+        title: `Anular preparado #${o.numero_preparado}`,
+        label: 'Motivo de anulación',
+        placeholder: 'Describe el motivo...',
+        confirmText: 'Anular',
+        tone: 'danger',
+        icon: 'cancel',
+        required: true,
+        rows: 3,
+      }
+    }).afterClosed().subscribe(motivo => {
+      if (!motivo?.trim()) return;
+      this.preparadosService.anular(o.id, motivo.trim()).subscribe({
+        next: updated => this.replaceOrden(updated),
+        error: err => this.toast(getErrorMessage(err, 'No se pudo anular'), 'error')
+      });
     });
   }
 
@@ -453,6 +543,67 @@ export class PreparadosPage {
       .sort((a, b) => a.numero_preparado - b.numero_preparado);
     sessionStorage.setItem('prepared_orders_to_pos', JSON.stringify(ordenesCliente.length ? ordenesCliente : [o]));
     this.router.navigate([this.getBaseRoute() + '/ventas']);
+  }
+
+  imprimirComprobantePreparado(o: OrdenPreparado) {
+    const total = Number(o.total || 0);
+    const anticipo = Number(o.monto_a_cuenta || 0);
+    const saldo = Number(o.saldo || Math.max(0, total - anticipo));
+    const fecha = o.creado_en ? new Date(o.creado_en) : new Date();
+    const metodo = (o.metodo_pago_adelanto || '-').toUpperCase();
+    const html = `<!DOCTYPE html><html><head>
+<title>Comprobante Preparado #${o.numero_preparado}</title>
+<style>
+  @media print { @page { size: 80mm auto; margin: 3mm; } body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  * { box-sizing: border-box; }
+  body { font-family: 'Courier New', monospace; font-size: 11px; width: 72mm; margin: 0 auto; padding: 6px; color: #000; }
+  .center { text-align: center; }
+  .brand { font-size: 15px; font-weight: 800; }
+  .subtitle { font-size: 10px; margin-top: 2px; }
+  .doc-title { font-size: 13px; font-weight: 800; margin-top: 8px; }
+  .line { border-top: 1px dashed #000; margin: 7px 0; }
+  .row { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
+  .row span:first-child { flex: 1; }
+  .right { text-align: right; white-space: nowrap; }
+  .label { font-weight: 800; }
+  .total { font-size: 13px; font-weight: 800; }
+  .note { font-size: 10px; margin-top: 6px; }
+  .footer { font-size: 10px; text-align: center; margin-top: 8px; }
+</style>
+</head><body>
+  <div class="center">
+    <div class="brand">SAAVEDRA COLORS</div>
+    <div class="subtitle">Matizado de Pinturas Automotrices</div>
+    <div class="doc-title">COMPROBANTE DE PREPARADO</div>
+  </div>
+  <div class="line"></div>
+  <div class="row"><span>Nro:</span><span class="right">#${String(o.numero_preparado).padStart(3, '0')}</span></div>
+  <div class="row"><span>Fecha:</span><span class="right">${fecha.toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
+  <div class="row"><span>Estado:</span><span class="right">${this.estadoLabel(o.estado)}</span></div>
+  <div class="line"></div>
+  <div><span class="label">Cliente:</span> ${o.cliente_nombre}</div>
+  ${o.cliente_telefono ? `<div><span class="label">Tel:</span> ${o.cliente_telefono}</div>` : ''}
+  <div class="line"></div>
+  <div><span class="label">Preparado:</span></div>
+  <div>${o.descripcion_preparado}</div>
+  ${o.categoria_nombre ? `<div>Tipo: ${o.categoria_nombre}</div>` : ''}
+  ${o.producto_nombre ? `<div>Color general: ${o.producto_nombre}${o.producto_codigo ? ' - ' + o.producto_codigo : ''}</div>` : ''}
+  ${o.codigo_color ? `<div>Codigo: ${o.codigo_color}</div>` : ''}
+  <div class="row"><span>Cantidad:</span><span class="right">${Number(o.cantidad || 0).toFixed(3).replace(/\.?0+$/, '')} L</span></div>
+  <div class="row"><span>Medida:</span><span class="right">${o.unidad || '-'}</span></div>
+  <div class="line"></div>
+  <div class="row"><span>Total preparado:</span><span class="right">Bs ${total.toFixed(2)}</span></div>
+  <div class="row"><span>Anticipo recibido:</span><span class="right">Bs ${anticipo.toFixed(2)}</span></div>
+  ${anticipo > 0 ? `<div class="row"><span>Metodo anticipo:</span><span class="right">${metodo}</span></div>` : ''}
+  <div class="row total"><span>Saldo pendiente:</span><span class="right">Bs ${saldo.toFixed(2)}</span></div>
+  <div class="line"></div>
+  ${o.hora_recogida_estimada ? `<div><span class="label">Recojo estimado:</span> ${new Date(o.hora_recogida_estimada).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>` : ''}
+  ${o.encargado_nombre ? `<div><span class="label">Encargado:</span> ${o.encargado_nombre}</div>` : ''}
+  ${o.nota ? `<div class="note"><span class="label">Nota:</span> ${o.nota}</div>` : ''}
+  <div class="footer">Conserve este comprobante para retirar su preparado.</div>
+</body></html>`;
+    const w = window.open('', '_blank');
+    if (w) { w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 250); }
   }
 
   private getBaseRoute(): string {
@@ -505,7 +656,7 @@ export class PreparadosPage {
 
   hora(value?: string): string {
     if (!value) return 'Sin hora';
-    return new Date(value).toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' });
+    return new Date(value).toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit' });
   }
 
   toast(msg: string, icon = 'check_circle') {

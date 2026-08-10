@@ -14,11 +14,15 @@
       <mat-icon>dashboard</mat-icon>
       <span>Mi Caja</span>
     </button>
-    <button class="tab-btn" *ngIf="esAdmin()" [class.active]="activeTab()===1" (click)="onTabChange(1)">
+    <button class="tab-btn" *ngIf="canVerOperaciones()" [class.active]="activeTab()===1" (click)="onTabChange(1)">
+      <mat-icon>receipt_long</mat-icon>
+      <span>Preparados</span>
+    </button>
+    <button class="tab-btn" *ngIf="esAdmin()" [class.active]="activeTab()===2" (click)="onTabChange(2)">
       <mat-icon>group</mat-icon>
       <span>Cajas activas</span>
     </button>
-    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===2" (click)="onTabChange(2)">
+    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===3" (click)="onTabChange(3)">
       <mat-icon>history</mat-icon>
       <span>Historial</span>
     </button>
@@ -120,7 +124,144 @@
       </div>
     </div>
 
-    <div *ngIf="esAdmin() && activeTab()===1" class="mt-2">
+    <div *ngIf="activeTab()===1 && canVerOperaciones()" class="preparados-caja">
+      <div class="kpi-row" *ngIf="cajaPreparadosResumen() as prepResumen">
+        <div class="kpi-card">
+          <div class="kpi-icon icon-blue"><mat-icon>receipt_long</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">ANTICIPOS</div>
+            <div class="kpi-value">{{ prepResumen.total_anticipos }}</div>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon"><mat-icon>payments</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">RECIBIDO</div>
+            <div class="kpi-value">Bs {{ formatMoney(prepResumen.monto_recibido) }}</div>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon icon-amber"><mat-icon>hourglass_top</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">DISPONIBLE</div>
+            <div class="kpi-value">Bs {{ formatMoney(prepResumen.monto_disponible) }}</div>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon icon-blue"><mat-icon>done_all</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">APLICADO</div>
+            <div class="kpi-value">Bs {{ formatMoney(prepResumen.monto_aplicado) }}</div>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon icon-red"><mat-icon>pending_actions</mat-icon></div>
+          <div class="kpi-body">
+            <div class="kpi-label">CON SALDO</div>
+            <div class="kpi-value">{{ prepResumen.preparados_con_saldo }}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <div class="date-capsule">
+            <mat-icon class="date-capsule-icon">date_range</mat-icon>
+            <input type="date" class="date-capsule-input" [ngModel]="preparadosFechaInicioModel" (ngModelChange)="onPreparadosFechaInicioChange($event)">
+            <span class="date-capsule-sep">-</span>
+            <input type="date" class="date-capsule-input" [ngModel]="preparadosFechaFinModel" (ngModelChange)="onPreparadosFechaFinChange($event)">
+          </div>
+          <div class="btn-toggle-group">
+            <button class="toggle-btn" (click)="setPreparadosHoy()">Hoy</button>
+            <button class="toggle-btn" (click)="setPreparadosSemana()">Semana</button>
+            <button class="toggle-btn" (click)="setPreparadosMes()">Mes</button>
+          </div>
+          <input class="filter-input" type="search" placeholder="Cliente, preparado o color" [(ngModel)]="preparadosBusqueda" (keyup.enter)="cargarCajaPreparados()">
+          <select class="filter-select" [(ngModel)]="preparadosEstadoAnticipo" (ngModelChange)="cargarCajaPreparados()">
+            <option value="">Anticipo: todos</option>
+            <option value="disponible">Disponible</option>
+            <option value="parcial">Parcial</option>
+            <option value="aplicado">Aplicado</option>
+          </select>
+          <select class="filter-select" [(ngModel)]="preparadosEstadoPreparado" (ngModelChange)="cargarCajaPreparados()">
+            <option value="">Preparado: todos</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="en_preparacion">En preparación</option>
+            <option value="listo">Listo</option>
+            <option value="recogido">Recogido</option>
+            <option value="anulado">Anulado</option>
+          </select>
+          <label class="check-filter" *ngIf="sesionActual()">
+            <input type="checkbox" [(ngModel)]="preparadosSoloMiCaja" (ngModelChange)="cargarCajaPreparados()">
+            Solo mi caja
+          </label>
+        </div>
+        <div class="toolbar-right">
+          <span class="result-count">{{ cajaPreparados().length }}</span>
+          <button class="btn-secondary btn-sm" (click)="cargarCajaPreparados()" [disabled]="loading()">
+            <mat-icon>refresh</mat-icon>Actualizar
+          </button>
+        </div>
+      </div>
+
+      <div class="table-wrap" *ngIf="cajaPreparados().length > 0">
+        <table class="data-table mobile-cards preparados-table">
+          <thead>
+            <tr>
+              <th>Fecha</th>
+              <th>Preparado</th>
+              <th>Cliente</th>
+              <th>Registrado por</th>
+              <th>Recibido por</th>
+              <th>Método</th>
+              <th>Anticipo</th>
+              <th>Disponible</th>
+              <th>Saldo</th>
+              <th>Estado</th>
+              <th>Caja</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let item of cajaPreparados()" [class.row-warning]="item.recibido_por_otro_usuario" [class.row-pending]="item.monto_disponible > 0">
+              <td data-label="Fecha">{{ formatDateStr(item.creado_en) }}</td>
+              <td data-label="Preparado">
+                <strong>#{{ item.numero_preparado || '-' }}</strong>
+                <small>{{ item.descripcion_preparado || '-' }}</small>
+              </td>
+              <td data-label="Cliente">{{ item.cliente_nombre }}</td>
+              <td data-label="Registrado por">{{ item.registrado_por || '-' }}</td>
+              <td data-label="Recibido por">
+                <span>{{ item.recibido_por }}</span>
+                <small class="warn-tag" *ngIf="item.recibido_por_otro_usuario">Otro usuario</small>
+              </td>
+              <td data-label="Método">{{ item.metodo_pago }}</td>
+              <td data-label="Anticipo" class="mono">Bs {{ formatMoney(item.monto_original) }}</td>
+              <td data-label="Disponible" class="mono" [class.text-green]="item.monto_disponible > 0">Bs {{ formatMoney(item.monto_disponible) }}</td>
+              <td data-label="Saldo" class="mono" [class.text-red]="item.saldo_preparado > 0">Bs {{ formatMoney(item.saldo_preparado) }}</td>
+              <td data-label="Estado">
+                <span class="status-badge" [class.cerrada]="item.estado_anticipo === 'aplicado'">{{ estadoAnticipoLabel(item.estado_anticipo) }}</span>
+                <small>{{ estadoPreparadoLabel(item.estado_preparado) }}{{ item.cobrado ? ' · cobrado' : '' }}</small>
+              </td>
+              <td data-label="Caja">
+                <span>{{ item.caja_estado }}</span>
+                <small>{{ formatDateStr(item.caja_abierta_en) }}</small>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="empty-state" *ngIf="cajaPreparados().length === 0 && !loading()">
+        <mat-icon>receipt_long</mat-icon>
+        <p class="empty-title">Sin anticipos de preparados</p>
+        <p class="empty-sub">No hay anticipos registrados para los filtros seleccionados</p>
+      </div>
+      <div class="loading-state" *ngIf="loading()">
+        <mat-icon>hourglass_empty</mat-icon>
+        <p>Cargando anticipos...</p>
+      </div>
+    </div>
+
+    <div *ngIf="esAdmin() && activeTab()===2" class="mt-2">
       <div class="panel-header">
         <h3>Cajas abiertas en la sucursal</h3>
         <button class="btn-secondary btn-sm" (click)="cargarSesionesActivas()" [disabled]="loading()">
@@ -190,7 +331,7 @@
       </div>
     </div>
 
-      <div *ngIf="activeTab()===2 && canVerHistorial()">
+      <div *ngIf="activeTab()===3 && canVerHistorial()">
        
       <div class="toolbar">
          <div class="toolbar-left">

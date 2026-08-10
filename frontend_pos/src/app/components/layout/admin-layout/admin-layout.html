@@ -12,6 +12,10 @@
         <mat-icon>account_balance_wallet</mat-icon>
         <span>{{ cajaActiva.estado === 'abierta' ? 'Caja abierta' : 'Caja cerrada' }}</span>
       </div>
+      <button mat-button class="delivery-quick-btn" routerLink="/admin/delivery-proformas" *ngIf="authService.canAccess(['ventas', 'delivery_proformas'])">
+        <mat-icon>assignment_ind</mat-icon>
+        <span>Asignar Entregas</span>
+      </button>
       <ng-container *ngIf="online$ | async as online">
         <div class="online-chip" [class.online-chip--down]="!online" [matTooltip]="getConnectionTooltip(online)" matTooltipPosition="below">
           <span class="online-dot"></span>
@@ -105,18 +109,44 @@
         </button>
       </div>
       <nav class="sidebar-nav">
-        <ng-container *ngFor="let item of navItems">
-          <a *ngIf="authService.canAccess(item.perms)"
+        <ng-container *ngIf="sidenavCollapsed && !isMobileView; else groupedNav">
+          <a *ngFor="let item of visibleCollapsedItems()"
              [routerLink]="item.link"
              routerLinkActive="active"
-             class="nav-item"
+             class="nav-item collapsed-link"
              (click)="closeMobileMenu()"
-             [matTooltip]="sidenavCollapsed ? item.label : ''"
+             [matTooltip]="item.label"
              matTooltipPosition="right">
             <mat-icon>{{ item.icon }}</mat-icon>
             <span class="nav-label">{{ item.label }}</span>
           </a>
         </ng-container>
+
+        <ng-template #groupedNav>
+        <ng-container *ngFor="let group of navGroups">
+          <section class="nav-group" *ngIf="isGroupVisible(group)">
+            <button type="button"
+                    class="nav-group-head"
+                    (click)="toggleGroup(group.key)"
+                    matTooltipPosition="right">
+              <mat-icon>{{ group.icon }}</mat-icon>
+              <span class="group-label">{{ group.label }}</span>
+              <mat-icon class="chevron">{{ isGroupOpen(group.key) ? 'expand_less' : 'expand_more' }}</mat-icon>
+            </button>
+            <div class="nav-group-items" *ngIf="isGroupOpen(group.key)">
+              <a *ngFor="let item of visibleItems(group)"
+                 [routerLink]="item.link"
+                 routerLinkActive="active"
+                 class="nav-item"
+                 (click)="closeMobileMenu()"
+                 matTooltipPosition="right">
+                <mat-icon>{{ item.icon }}</mat-icon>
+                <span class="nav-label">{{ item.label }}</span>
+              </a>
+            </div>
+          </section>
+        </ng-container>
+        </ng-template>
       </nav>
 
       <div class="sidebar-footer">
@@ -139,7 +169,7 @@
   <nav class="mobile-bottom-nav" *ngIf="isMobileView">
     <ng-container *ngFor="let item of mobileNavItems">
       <a *ngIf="authService.canAccess(item.perms)"
-         [routerLink]="item.link"
+         [routerLink]="item.label === 'Más' ? null : item.link"
          routerLinkActive="active"
          class="mobile-bottom-item"
          (click)="item.label === 'Más' ? toggleSidenav() : closeMobileMenu()">

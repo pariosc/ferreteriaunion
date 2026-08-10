@@ -45,11 +45,12 @@
           <span class="solicitud-estado" [ngClass]="'estado-' + b.estado">{{ b.estado }}</span>
         </div>
         <div class="solicitud-actions">
-          <button class="action-btn" (click)="cargarOperacionBorrador(b)" matTooltip="Cargar al formulario"><mat-icon>upload_file</mat-icon></button>
-          <button class="action-btn" *ngIf="b.estado === 'borrador'" (click)="enviarOperacionBorrador(b)" matTooltip="Enviar al admin"><mat-icon>send</mat-icon></button>
-          <button class="action-btn" *ngIf="canRevisarSolicitudes() && b.estado === 'enviado'" (click)="aprobarOperacionBorrador(b)" matTooltip="Aprobar"><mat-icon>check_circle</mat-icon></button>
-          <button class="action-btn danger" *ngIf="canRevisarSolicitudes() && (b.estado === 'enviado' || b.estado === 'borrador')" (click)="rechazarOperacionBorrador(b)" matTooltip="Rechazar"><mat-icon>cancel</mat-icon></button>
-          <button class="action-btn btn-delete" *ngIf="b.estado === 'borrador' || b.estado === 'rechazado'" (click)="eliminarOperacionBorrador(b)" matTooltip="Eliminar"><mat-icon>delete</mat-icon></button>
+          <button class="btn-secondary btn-sm" type="button" (click)="cargarOperacionBorrador(b)">
+            <mat-icon>upload_file</mat-icon> {{ cargarSolicitudLabel(b) }}
+          </button>
+          <button class="btn-danger btn-sm" type="button" *ngIf="puedeDescartarOperacionBorrador(b)" (click)="eliminarOperacionBorrador(b)">
+            <mat-icon>delete</mat-icon> Descartar
+          </button>
         </div>
       </div>
     </div>
@@ -89,13 +90,6 @@
             <label>Actualizar precios</label>
             <label style="display:flex;align-items:center;gap:8px;height:40px;">
               <input type="checkbox" [checked]="entradaActualizarPrecios()" (change)="entradaActualizarPrecios.set($any($event.target).checked)">
-              <span style="font-size:0.9rem;color:#374151;">Sí</span>
-            </label>
-          </div>
-          <div class="form-group">
-            <label>Crear lote</label>
-            <label style="display:flex;align-items:center;gap:8px;height:40px;">
-              <input type="checkbox" [checked]="entradaCrearLote()" (change)="entradaCrearLote.set($any($event.target).checked)">
               <span style="font-size:0.9rem;color:#374151;">Sí</span>
             </label>
           </div>
@@ -214,7 +208,7 @@
           <mat-icon>send</mat-icon>
           <span class="btn-label">Enviar al admin</span>
         </button>
-        <button class="btn-success" (click)="procesarEntrada()" [disabled]="loading()">
+        <button class="btn-success" *ngIf="canOperarStock()" (click)="procesarEntrada()" [disabled]="loading()">
           <mat-icon>check_circle</mat-icon>
           <span class="btn-label">Procesar Entrada</span>
         </button>
@@ -361,7 +355,7 @@
           <mat-icon>send</mat-icon>
           <span class="btn-label">Enviar al admin</span>
         </button>
-        <button class="btn-danger" (click)="procesarSalida()" [disabled]="loading()">
+        <button class="btn-danger" *ngIf="canOperarStock()" (click)="procesarSalida()" [disabled]="loading()">
           <mat-icon>check_circle</mat-icon>
           <span class="btn-label">Procesar Salida</span>
         </button>
@@ -499,7 +493,7 @@
           <mat-icon>send</mat-icon>
           <span class="btn-label">Enviar al admin</span>
         </button>
-        <button class="btn-success" (click)="procesarTransferencia()" [disabled]="loading()">
+        <button class="btn-success" *ngIf="canOperarStock()" (click)="procesarTransferencia()" [disabled]="loading()">
           <mat-icon>check_circle</mat-icon>
           <span class="btn-label">Confirmar Transferencia</span>
         </button>

@@ -136,7 +136,8 @@ export class UsuarioDialog implements OnInit {
   updateSucursalVisibility() {
     const rolId = this.form.get('rol_id')?.value;
     const rol = this.roles.find(r => r.id === rolId);
-    this.showSucursal = rol ? (rol.nombre === 'vendedor' || rol.nombre === 'admin') : false;
+    const nombreRol = (rol?.nombre || '').toLowerCase();
+    this.showSucursal = ['vendedor', 'admin', 'delivery'].includes(nombreRol);
     if (!this.showSucursal) {
       this.form.get('sucursal_id')?.setValue(null);
     }

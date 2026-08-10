@@ -233,3 +233,80 @@ class ReporteRentabilidadCategoriasResponse(BaseModel):
     desde: date
     hasta: date
     rows: list[RentabilidadCategoriaRow]
+
+
+class StockCriticoRow(BaseModel):
+    producto_id: UUID
+    producto_codigo: Optional[str] = None
+    producto_nombre: str
+    categoria_nombre: Optional[str] = None
+    almacen_nombre: str
+    sucursal_nombre: str
+    stock: float
+    stock_minimo: float
+    faltante: float
+    estado: str
+
+
+class ReporteStockCriticoResponse(BaseModel):
+    rows: list[StockCriticoRow]
+
+
+class DevolucionRow(BaseModel):
+    devolucion_id: UUID
+    numero_nota: int
+    venta_numero_nota: Optional[int] = None
+    creado_en: date
+    cliente_nombre: str
+    usuario_nombre: str
+    motivo: str
+    tipo_reembolso: Optional[str] = None
+    total_bs: float
+
+
+class ReporteDevolucionesResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[DevolucionRow]
+
+
+class DeliveryResumenRow(BaseModel):
+    estado_delivery: str
+    proformas_count: int
+    total_bs: float
+    monto_a_cobrar_bs: float
+    monto_cobrado_bs: float
+    convertidas_count: int
+
+
+class ReporteDeliveryResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[DeliveryResumenRow]
+
+
+class SolicitudResumenRow(BaseModel):
+    modulo: str
+    estado: str
+    prioridad: str
+    solicitudes_count: int
+    resueltas_count: int
+
+
+class ReporteSolicitudesResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[SolicitudResumenRow]
+
+
+class MetodoPagoRow(BaseModel):
+    metodo_pago: str
+    ventas_count: int
+    total_bs: float
+    ticket_promedio_bs: float
+
+
+class ReporteMetodosPagoResponse(BaseModel):
+    desde: date
+    hasta: date
+    rows: list[MetodoPagoRow]

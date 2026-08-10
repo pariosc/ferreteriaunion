@@ -4,7 +4,7 @@
       <div class="header-icon"><mat-icon>bar_chart</mat-icon></div>
       <div>
         <h1 class="page-title">Reportes</h1>
-        <p class="page-sub">Reportes rapidos para control operativo</p>
+        <p class="page-sub">Reportes rápidos para control operativo</p>
       </div>
     </div>
 
@@ -50,7 +50,7 @@
         </mat-form-field>
 
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-56">
-          <mat-label>Almacen</mat-label>
+          <mat-label>Almacén</mat-label>
           <mat-select [value]="selectedAlmacen()" (selectionChange)="selectedAlmacen.set($any($event.value))">
             <mat-option value="">Todos</mat-option>
             @for (a of almacenesFiltrados; track a.id) {
@@ -60,18 +60,18 @@
         </mat-form-field>
 
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
-          <mat-label>Categorias Consumo (preparados)</mat-label>
+          <mat-label>Líneas preparadas</mat-label>
           <mat-select multiple [value]="categoriasConsumo()" (selectionChange)="categoriasConsumo.set($any($event.value))">
-            @for (c of categorias(); track c.id) {
+            @for (c of categoriasPreparados; track c.id) {
               <mat-option [value]="c.id">{{ c.nombre }}</mat-option>
             }
           </mat-select>
         </mat-form-field>
 
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
-          <mat-label>Categorias Salidas (bases)</mat-label>
+          <mat-label>Líneas base</mat-label>
           <mat-select multiple [value]="categoriasSalidas()" (selectionChange)="categoriasSalidas.set($any($event.value))">
-            @for (c of categorias(); track c.id) {
+            @for (c of categoriasBase; track c.id) {
               <mat-option [value]="c.id">{{ c.nombre }}</mat-option>
             }
           </mat-select>
@@ -409,9 +409,118 @@
     </mat-card>
   </div>
 
+  <div class="grid reports-grid">
+    <mat-card class="panel">
+      <mat-card-content>
+        <div class="panel-title">Stock crítico</div>
+        <div class="filters">
+          <button mat-stroked-button (click)="generarStockCritico()" [disabled]="loading()"><mat-icon>play_arrow</mat-icon> Generar</button>
+          <button mat-stroked-button (click)="imprimirStockCriticoPdf()" [disabled]="!dataStockCritico()"><mat-icon>print</mat-icon> Imprimir</button>
+          <button mat-stroked-button (click)="exportarStockCriticoExcel()" [disabled]="!dataStockCritico()"><mat-icon>table_chart</mat-icon> Excel</button>
+        </div>
+        <div class="table-wrap" *ngIf="dataStockCritico() as sc">
+          <table class="data-table mobile-cards">
+            <thead><tr><th>Producto</th><th>Almacén</th><th class="right">Stock</th><th class="right">Mín.</th><th>Estado</th></tr></thead>
+            <tbody>
+              @for (r of sc.rows; track r.producto_id + r.almacen_nombre) {
+                <tr><td data-label="Producto">{{ r.producto_codigo ? (r.producto_codigo + ' - ') : '' }}{{ r.producto_nombre }}</td><td data-label="Almacén">{{ r.sucursal_nombre }} / {{ r.almacen_nombre }}</td><td class="right mono" data-label="Stock">{{ r.stock | number:'1.0-3' }}</td><td class="right mono" data-label="Mín.">{{ r.stock_minimo | number:'1.0-3' }}</td><td data-label="Estado">{{ r.estado }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-card class="panel">
+      <mat-card-content>
+        <div class="panel-title">Métodos de pago</div>
+        <div class="filters">
+          <button mat-stroked-button (click)="generarMetodosPago()" [disabled]="loading()"><mat-icon>play_arrow</mat-icon> Generar</button>
+          <button mat-stroked-button (click)="imprimirMetodosPagoPdf()" [disabled]="!dataMetodosPago()"><mat-icon>print</mat-icon> Imprimir</button>
+          <button mat-stroked-button (click)="exportarMetodosPagoExcel()" [disabled]="!dataMetodosPago()"><mat-icon>table_chart</mat-icon> Excel</button>
+        </div>
+        <div class="table-wrap" *ngIf="dataMetodosPago() as mpago">
+          <table class="data-table mobile-cards">
+            <thead><tr><th>Método</th><th class="right">Ventas</th><th class="right">Total</th><th class="right">Ticket prom.</th></tr></thead>
+            <tbody>
+              @for (r of mpago.rows; track r.metodo_pago) {
+                <tr><td data-label="Método">{{ r.metodo_pago }}</td><td class="right mono" data-label="Ventas">{{ r.ventas_count }}</td><td class="right mono" data-label="Total">{{ r.total_bs | number:'1.2-2' }}</td><td class="right mono" data-label="Ticket prom.">{{ r.ticket_promedio_bs | number:'1.2-2' }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </mat-card-content>
+    </mat-card>
+  </div>
+
+  <div class="grid reports-grid">
+    <mat-card class="panel">
+      <mat-card-content>
+        <div class="panel-title">Devoluciones</div>
+        <div class="filters">
+          <button mat-stroked-button (click)="generarDevoluciones()" [disabled]="loading()"><mat-icon>play_arrow</mat-icon> Generar</button>
+          <button mat-stroked-button (click)="imprimirDevolucionesPdf()" [disabled]="!dataDevoluciones()"><mat-icon>print</mat-icon> Imprimir</button>
+          <button mat-stroked-button (click)="exportarDevolucionesExcel()" [disabled]="!dataDevoluciones()"><mat-icon>table_chart</mat-icon> Excel</button>
+        </div>
+        <div class="table-wrap" *ngIf="dataDevoluciones() as dev">
+          <table class="data-table mobile-cards">
+            <thead><tr><th>Nota</th><th>Venta</th><th>Cliente</th><th>Motivo</th><th class="right">Total</th></tr></thead>
+            <tbody>
+              @for (r of dev.rows; track r.devolucion_id) {
+                <tr><td data-label="Nota">#{{ r.numero_nota }}</td><td data-label="Venta">#{{ r.venta_numero_nota || '-' }}</td><td data-label="Cliente">{{ r.cliente_nombre }}</td><td data-label="Motivo">{{ r.motivo }}</td><td class="right mono" data-label="Total">{{ r.total_bs | number:'1.2-2' }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </mat-card-content>
+    </mat-card>
+
+    <mat-card class="panel">
+      <mat-card-content>
+        <div class="panel-title">Delivery</div>
+        <div class="filters">
+          <button mat-stroked-button (click)="generarDelivery()" [disabled]="loading()"><mat-icon>play_arrow</mat-icon> Generar</button>
+          <button mat-stroked-button (click)="imprimirDeliveryPdf()" [disabled]="!dataDelivery()"><mat-icon>print</mat-icon> Imprimir</button>
+          <button mat-stroked-button (click)="exportarDeliveryExcel()" [disabled]="!dataDelivery()"><mat-icon>table_chart</mat-icon> Excel</button>
+        </div>
+        <div class="table-wrap" *ngIf="dataDelivery() as del">
+          <table class="data-table mobile-cards">
+            <thead><tr><th>Estado</th><th class="right">Proformas</th><th class="right">Total</th><th class="right">Cobrado</th><th class="right">Ventas</th></tr></thead>
+            <tbody>
+              @for (r of del.rows; track r.estado_delivery) {
+                <tr><td data-label="Estado">{{ r.estado_delivery }}</td><td class="right mono" data-label="Proformas">{{ r.proformas_count }}</td><td class="right mono" data-label="Total">{{ r.total_bs | number:'1.2-2' }}</td><td class="right mono" data-label="Cobrado">{{ r.monto_cobrado_bs | number:'1.2-2' }}</td><td class="right mono" data-label="Ventas">{{ r.convertidas_count }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </mat-card-content>
+    </mat-card>
+  </div>
+
   <mat-card class="panel">
     <mat-card-content>
-      <div class="panel-title">Reporte mensual: Producto por cliente (ej. Thinner)</div>
+      <div class="panel-title">Solicitudes por módulo</div>
+      <div class="filters">
+        <button mat-stroked-button (click)="generarSolicitudesReporte()" [disabled]="loading()"><mat-icon>play_arrow</mat-icon> Generar</button>
+        <button mat-stroked-button (click)="imprimirSolicitudesReportePdf()" [disabled]="!dataSolicitudes()"><mat-icon>print</mat-icon> Imprimir</button>
+        <button mat-stroked-button (click)="exportarSolicitudesReporteExcel()" [disabled]="!dataSolicitudes()"><mat-icon>table_chart</mat-icon> Excel</button>
+      </div>
+      <div class="table-wrap" *ngIf="dataSolicitudes() as sol">
+        <table class="data-table mobile-cards">
+          <thead><tr><th>Módulo</th><th>Estado</th><th>Prioridad</th><th class="right">Solicitudes</th><th class="right">Resueltas</th></tr></thead>
+          <tbody>
+            @for (r of sol.rows; track r.modulo + r.estado + r.prioridad) {
+              <tr><td data-label="Módulo">{{ r.modulo }}</td><td data-label="Estado">{{ r.estado }}</td><td data-label="Prioridad">{{ r.prioridad }}</td><td class="right mono" data-label="Solicitudes">{{ r.solicitudes_count }}</td><td class="right mono" data-label="Resueltas">{{ r.resueltas_count }}</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </mat-card-content>
+  </mat-card>
+
+  <mat-card class="panel">
+    <mat-card-content>
+      <div class="panel-title">Producto por cliente (ej. Thinner)</div>
       <div class="filters">
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
           <mat-label>Productos</mat-label>
@@ -460,7 +569,7 @@
 
   <mat-card class="panel">
     <mat-card-content>
-      <div class="panel-title">Entradas por proveedor</div>
+          <div class="panel-title">Entradas de stock por proveedor</div>
       <div class="filters">
         <button mat-stroked-button (click)="generarEntradasProveedor()" [disabled]="loading()">
           <mat-icon>play_arrow</mat-icon> Generar
@@ -518,7 +627,7 @@
       <div class="panel-title">Margen por producto (ranking)</div>
       <div class="filters">
         <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
-          <mat-label>Filtrar por categorias (opcional)</mat-label>
+          <mat-label>Filtrar por categorías (opcional)</mat-label>
           <mat-select multiple [value]="margenCategoriaIds()" (selectionChange)="margenCategoriaIds.set($any($event.value))">
             @for (c of categorias(); track c.id) {
               <mat-option [value]="c.id">{{ c.nombre }}</mat-option>

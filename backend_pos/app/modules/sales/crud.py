@@ -6,7 +6,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 
 from app.modules.sales import models, schemas
-from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem
+from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem, ProductoComponenteVenta
 
 
 def _consumir_lotes_fifo(db, producto_id: UUID, almacen_id: UUID, cantidad_requerida: Decimal, producto_id_str: str = "") -> list[dict]:
@@ -37,35 +37,28 @@ def _consumir_lotes_fifo(db, producto_id: UUID, almacen_id: UUID, cantidad_reque
         required -= tomar
 
     if required > 0:
-        producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
-        costo = producto.precio_compra if producto else Decimal("0")
-
-        lote = Lote(
-            almacen_id=almacen_id,
-            nota=f"Ajuste automático por diferencia de stock para '{producto_id_str}'",
-            esta_activo=True,
-        )
-        db.add(lote)
-        db.flush()
-
-        nuevo_item = LoteItem(
-            lote_id=lote.id,
-            producto_id=producto_id,
-            costo_unitario=costo,
-            cantidad_original=required,
-            cantidad_restante=required,
-        )
-        db.add(nuevo_item)
-        db.flush()
-
-        consumido.append({
-            "lote_item_id": nuevo_item.id,
-            "cantidad": required,
-            "costo_unitario": costo,
-        })
-        required = Decimal("0")
+        # NO se crean lotes sintéticos por diferencias de cobertura: eso generaba
+        # un "lote fantasma" por producto en cada venta (cantidad_restante 0 en la
+        # misma transacción) que solo ensuciaba la tab de lotes. La venta registra
+        # su costo real con el precio_compra del producto en el caller.
+        pass
 
     return consumido
+
+
+def _cantidad_stock_desde_venta(producto: models.Producto | None, cantidad_venta: Decimal) -> Decimal:
+    if not producto or not producto.controlar_stock:
+        return cantidad_venta
+    if producto.usa_conversion and producto.factor_conversion and producto.factor_conversion != 1:
+        return cantidad_venta / Decimal(str(producto.factor_conversion))
+    unidad = (producto.unidad or "unidad").strip().lower()
+    if unidad in ("u", "unidades", "envase", "envases", "galon", "galón", "galones", "caja", "cajas", "rollo", "rollos"):
+        unidad = "unidad"
+    if unidad == "unidad" and producto.equivalencia_litros and producto.equivalencia_litros != 1:
+        es_preparado = producto.categoria and producto.categoria.tipo_uso == 'preparado'
+        if es_preparado:
+            return cantidad_venta / Decimal(str(producto.equivalencia_litros))
+    return cantidad_venta
 
 def get_cliente(db: Session, cliente_id: UUID) -> models.Cliente | None:
     return db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
@@ -148,6 +141,49 @@ def get_ventas(db: Session, almacen_id: UUID = None, skip: int = 0, limit: int =
         query = query.filter(models.Venta.almacen_id == almacen_id)
     return query.order_by(models.Venta.numero_nota.desc()).offset(skip).limit(limit).all()
 
+
+def _expandir_componentes_venta(db: Session, detalles: list[schemas.DetalleVentaCreate]) -> list[schemas.DetalleVentaCreate]:
+    """Regenera componentes automáticos para que el descuento de stock no dependa del frontend."""
+    if any(d.es_componente_auto for d in detalles):
+        return list(detalles)
+
+    principales = [d for d in detalles if not d.es_componente_auto]
+    producto_ids = {d.producto_id for d in principales if not d.componente_desemparejado}
+    if not producto_ids:
+        return principales
+
+    reglas = db.query(ProductoComponenteVenta).filter(
+        ProductoComponenteVenta.producto_principal_id.in_(producto_ids),
+        ProductoComponenteVenta.esta_activo == True,
+    ).all()
+    reglas_por_principal: dict[UUID, list[ProductoComponenteVenta]] = {}
+    for regla in reglas:
+        reglas_por_principal.setdefault(regla.producto_principal_id, []).append(regla)
+
+    presentes = {(d.producto_id, d.producto_principal_id) for d in detalles}
+
+    expandidos = list(principales)
+    for detalle in principales:
+        if detalle.componente_desemparejado:
+            continue
+        for regla in reglas_por_principal.get(detalle.producto_id, []):
+            if (regla.producto_componente_id, detalle.producto_id) in presentes:
+                continue
+            cantidad = (Decimal(str(detalle.cantidad)) * Decimal(str(regla.cantidad_por_unidad))).quantize(Decimal("0.001"))
+            componente = db.query(models.Producto).filter(models.Producto.id == regla.producto_componente_id).first()
+            expandidos.append(schemas.DetalleVentaCreate(
+                producto_id=regla.producto_componente_id,
+                cantidad=cantidad,
+                costo_unitario=componente.precio_compra if componente else Decimal("0"),
+                precio_unitario=Decimal("0"),
+                subtotal=Decimal("0"),
+                nota_adicional="Componente incluido",
+                es_componente_auto=True,
+                producto_principal_id=detalle.producto_id,
+            ))
+            presentes.add((regla.producto_componente_id, detalle.producto_id))
+    return expandidos
+
 def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> models.Venta:
     """Crea una venta con protección contra race conditions en stock y link a caja activa."""
 
@@ -220,7 +256,7 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
     db.add(db_venta)
     db.flush()
 
-    for detalle in venta.detalles:
+    for detalle in _expandir_componentes_venta(db, venta.detalles):
         # Obtener producto para verificar si controla stock
         producto = db.query(models.Producto).filter(models.Producto.id == detalle.producto_id).first()
 
@@ -232,9 +268,7 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         lotes_consumidos = []
 
         # Convertir cantidad si el producto tiene conversión de unidades
-        cantidad_stock = Decimal(str(detalle.cantidad))
-        if producto and producto.controlar_stock and producto.usa_conversion and producto.factor_conversion and producto.factor_conversion != 1:
-            cantidad_stock = cantidad_stock / Decimal(str(producto.factor_conversion))
+        cantidad_stock = _cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
 
         if producto and producto.controlar_stock:
             stock = db.query(Stock).filter(
@@ -273,6 +307,8 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
             precio_unitario=detalle.precio_unitario,
             subtotal=detalle.subtotal,
             nota_adicional=detalle.nota_adicional,
+            es_componente_auto=bool(detalle.es_componente_auto),
+            producto_principal_id=detalle.producto_principal_id,
         )
         db.add(db_detalle)
         db.flush()
@@ -378,9 +414,7 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
         stock_antes = Decimal("0")
         stock_despues = Decimal("0")
 
-        cantidad_stock = cantidad_dev
-        if producto and producto.controlar_stock and producto.usa_conversion and producto.factor_conversion and producto.factor_conversion != 1:
-            cantidad_stock = cantidad_stock / Decimal(str(producto.factor_conversion))
+        cantidad_stock = _cantidad_stock_desde_venta(producto, cantidad_dev)
 
         if producto and producto.controlar_stock:
             stock = db.query(Stock).filter(
@@ -401,24 +435,45 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 db.add(stock)
                 stock_despues = cantidad_stock
 
-            lote = Lote(
-                almacen_id=venta.almacen_id,
-                nota=f"Devolución #{numero} — Venta #{venta.numero_nota}",
-                esta_activo=True,
-            )
-            db.add(lote)
-            db.flush()
+            # Devolver la cantidad a los LoteItems que se consumieron en la venta
+            # (reabrir el lote original en vez de crear un lote nuevo por línea).
+            tracks = db.query(models.DetalleVentaLote).filter(
+                models.DetalleVentaLote.detalle_venta_id == detalle_venta.id,
+            ).order_by(models.DetalleVentaLote.id).all()
 
-            lote_item = LoteItem(
-                lote_id=lote.id,
-                producto_id=detalle_data.producto_id,
-                costo_unitario=detalle_data.costo_unitario,
-                precio_venta=detalle_data.precio_unitario,
-                cantidad_original=cantidad_stock,
-                cantidad_restante=cantidad_stock,
-            )
-            db.add(lote_item)
-            db.flush()
+            pendiente = cantidad_stock
+            for t in tracks:
+                if pendiente <= Decimal("0"):
+                    break
+                item = db.query(LoteItem).with_for_update().filter(LoteItem.id == t.lote_item_id).first()
+                if not item:
+                    continue
+                devuelto = min(pendiente, Decimal(str(t.cantidad)))
+                if devuelto <= Decimal("0"):
+                    continue
+                item.cantidad_restante += devuelto
+                pendiente -= devuelto
+
+            if pendiente > Decimal("0"):
+                # Sin trazabilidad de lote en la venta original: crear lote de devolución
+                lote = Lote(
+                    almacen_id=venta.almacen_id,
+                    nota=f"Devolución #{numero} — Venta #{venta.numero_nota}",
+                    esta_activo=True,
+                )
+                db.add(lote)
+                db.flush()
+
+                lote_item = LoteItem(
+                    lote_id=lote.id,
+                    producto_id=detalle_data.producto_id,
+                    costo_unitario=detalle_data.costo_unitario,
+                    precio_venta=detalle_data.precio_unitario,
+                    cantidad_original=pendiente,
+                    cantidad_restante=pendiente,
+                )
+                db.add(lote_item)
+                db.flush()
 
         db_detalle_dev = models.DetalleDevolucion(
             devolucion_id=db_devolucion.id,
@@ -521,9 +576,7 @@ def anular_devolucion(db: Session, devolucion_id: UUID, usuario_id: UUID, motivo
                 detalle_venta.cantidad_devuelta = Decimal("0")
 
         producto = db.query(models.Producto).filter(models.Producto.id == detalle_dev.producto_id).first()
-        cantidad_stock = Decimal(str(detalle_dev.cantidad))
-        if producto and producto.controlar_stock and producto.usa_conversion and producto.factor_conversion and producto.factor_conversion != 1:
-            cantidad_stock = cantidad_stock / Decimal(str(producto.factor_conversion))
+        cantidad_stock = _cantidad_stock_desde_venta(producto, Decimal(str(detalle_dev.cantidad)))
 
         if producto and producto.controlar_stock:
             stock = db.query(Stock).filter(

@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_sucursal_access, is_admin, require_user_sucursal
 from app.core.timezone import local_day_to_utc_range, utc_to_local_iso
+from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Categoria, Producto
 from app.modules.prepared_orders import models, schemas
@@ -92,6 +93,17 @@ def _to_response(o: models.OrdenPreparado) -> schemas.OrdenPreparadoResponse:
     )
 
 
+def _prepared_event_payload(orden: models.OrdenPreparado, action: str) -> dict:
+    return {
+        "event_action": action,
+        "orden_id": str(orden.id),
+        "sucursal_id": str(orden.sucursal_id),
+        "estado": orden.estado,
+        "encargado_id": str(orden.encargado_id) if orden.encargado_id else None,
+        "cliente_id": str(orden.cliente_id) if orden.cliente_id else None,
+    }
+
+
 def _attach_whatsapp(db: Session, orden: models.OrdenPreparado) -> models.OrdenPreparado:
     orden._ultimo_whatsapp = ultimo_estado_preparado_listo(db, orden.id)
     return orden
@@ -160,8 +172,8 @@ def _validar_producto_preparado(db: Session, producto_id: Optional[UUID]) -> Opt
         raise HTTPException(status_code=404, detail="Color/producto general no encontrado")
     if not producto.esta_activo:
         raise HTTPException(status_code=400, detail="El color/producto general está inactivo")
-    if producto.controlar_stock:
-        raise HTTPException(status_code=400, detail="El color/producto general debe ser un producto libre de stock")
+    if not producto.categoria or producto.categoria.tipo_uso != "preparado":
+        raise HTTPException(status_code=400, detail="El color/producto general debe pertenecer a una categoría de preparados")
     return producto
 
 
@@ -171,8 +183,8 @@ def _validar_categoria_preparado(db: Session, categoria_id: Optional[UUID]) -> O
     categoria = db.query(Categoria).filter(Categoria.id == categoria_id).first()
     if not categoria:
         raise HTTPException(status_code=404, detail="Tipo de pintura no encontrado")
-    if categoria.controlar_stock_default:
-        raise HTTPException(status_code=400, detail="El tipo de pintura debe ser una subcategoría libre de stock")
+    if categoria.tipo_uso != "preparado":
+        raise HTTPException(status_code=400, detail="El tipo de pintura debe ser una categoría de preparados")
     return categoria
 
 
@@ -182,6 +194,17 @@ def _validar_tipo_y_producto(db: Session, categoria_id: Optional[UUID], producto
     if categoria and producto and producto.categoria_id != categoria.id:
         raise HTTPException(status_code=400, detail="El color/producto general no pertenece al tipo de pintura seleccionado")
     return categoria, producto
+
+
+def _descripcion_preparado(data_descripcion: Optional[str], producto: Optional[Producto], categoria: Optional[Categoria]) -> str:
+    descripcion = (data_descripcion or "").strip()
+    if descripcion:
+        return descripcion
+    if producto:
+        return producto.nombre
+    if categoria:
+        return categoria.nombre
+    return "Preparado"
 
 
 def _validar_encargado(db: Session, encargado_id: Optional[UUID], sucursal_id: UUID) -> Optional[Usuario]:
@@ -202,7 +225,8 @@ def listar_ordenes(
     estado: Optional[str] = None,
     urgencia: Optional[str] = None,
     sucursal_id: Optional[UUID] = None,
-    fecha: Optional[date] = None,
+    fecha_desde: Optional[str] = None,
+    fecha_hasta: Optional[str] = None,
     q: Optional[str] = None,
     con_saldo: bool = False,
     db: Session = Depends(get_db),
@@ -217,9 +241,12 @@ def listar_ordenes(
         query = query.filter(models.OrdenPreparado.estado == estado)
     if urgencia and urgencia != "todas":
         query = query.filter(models.OrdenPreparado.urgencia == urgencia)
-    if fecha:
-        start, end = local_day_to_utc_range(fecha)
-        query = query.filter(models.OrdenPreparado.creado_en >= start, models.OrdenPreparado.creado_en < end)
+    if fecha_desde:
+        start, _ = local_day_to_utc_range(fecha_desde)
+        query = query.filter(models.OrdenPreparado.creado_en >= start)
+    if fecha_hasta:
+        _, end = local_day_to_utc_range(fecha_hasta)
+        query = query.filter(models.OrdenPreparado.creado_en < end)
     if con_saldo:
         query = query.filter(models.OrdenPreparado.saldo > 0, models.OrdenPreparado.estado != "anulado")
     if q and q.strip():
@@ -254,7 +281,7 @@ def listar_ordenes(
 
 
 @router.post("", response_model=schemas.OrdenPreparadoResponse, status_code=status.HTTP_201_CREATED)
-def crear_orden(data: schemas.OrdenPreparadoCreate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def crear_orden(data: schemas.OrdenPreparadoCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_preparados(current_user)
     sucursal_id = _scope_sucursal(current_user, data.sucursal_id)
     if not sucursal_id:
@@ -287,7 +314,7 @@ def crear_orden(data: schemas.OrdenPreparadoCreate, db: Session = Depends(get_db
         encargado_id=data.encargado_id,
         cliente_nombre=cliente_nombre,
         cliente_telefono=cliente_telefono,
-        descripcion_preparado=data.descripcion_preparado.strip(),
+        descripcion_preparado=_descripcion_preparado(data.descripcion_preparado, producto, categoria),
         codigo_color=data.codigo_color,
         cantidad=data.cantidad,
         unidad=data.unidad,
@@ -307,6 +334,9 @@ def crear_orden(data: schemas.OrdenPreparadoCreate, db: Session = Depends(get_db
         _crear_anticipo(db, orden, current_user, orden.monto_a_cuenta, orden.metodo_pago_adelanto or "efectivo", sesion)
     db.commit()
     db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "preparado_creado", _prepared_event_payload(orden, "creado"))
+    if orden.monto_a_cuenta and orden.monto_a_cuenta > 0:
+        background_tasks.add_task(manager.broadcast, "caja_movimiento_creado", {"sucursal_id": str(orden.sucursal_id), "orden_id": str(orden.id), "tipo": "adelanto_preparado"})
     return _to_response(_attach_whatsapp(db, orden))
 
 
@@ -350,7 +380,7 @@ def listar_por_cliente(
 
 
 @router.patch("/{orden_id}", response_model=schemas.OrdenPreparadoResponse)
-def actualizar_orden(orden_id: UUID, data: schemas.OrdenPreparadoUpdate, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def actualizar_orden(orden_id: UUID, data: schemas.OrdenPreparadoUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_preparados(current_user)
     orden = _get_orden(db, current_user, orden_id)
     if orden.estado == "anulado":
@@ -383,13 +413,18 @@ def actualizar_orden(orden_id: UUID, data: schemas.OrdenPreparadoUpdate, db: Ses
         setattr(orden, key, value)
     if Decimal(str(orden.total or 0)) != before_total:
         _recalcular_pago(orden)
+    if not (orden.descripcion_preparado or "").strip():
+        producto = db.query(Producto).filter(Producto.id == orden.producto_id).first() if orden.producto_id else None
+        categoria = db.query(Categoria).filter(Categoria.id == orden.categoria_id).first() if orden.categoria_id else None
+        orden.descripcion_preparado = _descripcion_preparado(None, producto, categoria)
     db.commit()
     db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "preparado_actualizado", _prepared_event_payload(orden, "actualizado"))
     return _to_response(_attach_whatsapp(db, orden))
 
 
 @router.post("/{orden_id}/estado/{estado}", response_model=schemas.OrdenPreparadoResponse)
-def cambiar_estado(orden_id: UUID, estado: str, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def cambiar_estado(orden_id: UUID, estado: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_preparados(current_user)
     if estado not in ESTADOS or estado == "anulado":
         raise HTTPException(status_code=400, detail="Estado inválido")
@@ -411,11 +446,12 @@ def cambiar_estado(orden_id: UUID, estado: str, db: Session = Depends(get_db), c
     if estado == "listo":
         enviar_preparado_listo(db, orden, force=False)
         db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "preparado_estado_actualizado", _prepared_event_payload(orden, "estado_actualizado"))
     return _to_response(_attach_whatsapp(db, orden))
 
 
 @router.post("/{orden_id}/pago", response_model=schemas.OrdenPreparadoResponse)
-def registrar_pago(orden_id: UUID, data: schemas.PagoPreparadoRequest, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def registrar_pago(orden_id: UUID, data: schemas.PagoPreparadoRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_preparados(current_user)
     orden = _get_orden(db, current_user, orden_id)
     if orden.estado == "anulado":
@@ -432,11 +468,13 @@ def registrar_pago(orden_id: UUID, data: schemas.PagoPreparadoRequest, db: Sessi
     _recalcular_pago(orden)
     db.commit()
     db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "preparado_pago_actualizado", _prepared_event_payload(orden, "pago_actualizado"))
+    background_tasks.add_task(manager.broadcast, "caja_movimiento_creado", {"sucursal_id": str(orden.sucursal_id), "orden_id": str(orden.id), "tipo": "pago_preparado"})
     return _to_response(_attach_whatsapp(db, orden))
 
 
 @router.post("/{orden_id}/cobrado", response_model=schemas.OrdenPreparadoResponse)
-def marcar_cobrado(orden_id: UUID, data: schemas.CerrarPreparadoRequest, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def marcar_cobrado(orden_id: UUID, data: schemas.CerrarPreparadoRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_preparados(current_user)
     orden = _get_orden(db, current_user, orden_id)
     if orden.estado == "anulado":
@@ -450,11 +488,12 @@ def marcar_cobrado(orden_id: UUID, data: schemas.CerrarPreparadoRequest, db: Ses
             venta.orden_preparado_id = orden.id
     db.commit()
     db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "preparado_actualizado", _prepared_event_payload(orden, "cobrado"))
     return _to_response(_attach_whatsapp(db, orden))
 
 
 @router.post("/{orden_id}/anular", response_model=schemas.OrdenPreparadoResponse)
-def anular_orden(orden_id: UUID, data: schemas.AnularPreparadoRequest, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def anular_orden(orden_id: UUID, data: schemas.AnularPreparadoRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_preparados(current_user)
     orden = _get_orden(db, current_user, orden_id)
     if orden.estado == "anulado":
@@ -465,6 +504,7 @@ def anular_orden(orden_id: UUID, data: schemas.AnularPreparadoRequest, db: Sessi
     orden.motivo_anulacion = data.motivo
     db.commit()
     db.refresh(orden)
+    background_tasks.add_task(manager.broadcast, "preparado_anulado", _prepared_event_payload(orden, "anulado"))
     return _to_response(_attach_whatsapp(db, orden))
 
 

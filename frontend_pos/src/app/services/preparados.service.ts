@@ -92,7 +92,7 @@ export class PreparadosService {
 
   constructor(private http: HttpClient) {}
 
-  listar(params: { estado?: string; urgencia?: string; sucursal_id?: string; fecha?: string; q?: string; con_saldo?: boolean } = {}): Observable<OrdenesPreparadoResponse> {
+  listar(params: { estado?: string; urgencia?: string; sucursal_id?: string; fecha_desde?: string; fecha_hasta?: string; q?: string; con_saldo?: boolean } = {}): Observable<OrdenesPreparadoResponse> {
     let httpParams = new HttpParams();
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null && value !== '') httpParams = httpParams.set(key, String(value));

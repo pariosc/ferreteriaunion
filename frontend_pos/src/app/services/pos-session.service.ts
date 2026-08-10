@@ -13,6 +13,9 @@ export interface PosSessionItem {
   nota_adicional?: string;
   codigo_manual?: string;
   cantidad_libre_litros?: boolean;
+  es_componente_auto?: boolean;
+  producto_principal_id?: string | null;
+  componente_desemparejado?: boolean;
   line_id?: string;
 }
 
@@ -39,6 +42,9 @@ export interface PosSessionItemPayload {
   nota_adicional?: string;
   codigo_manual?: string;
   cantidad_libre_litros?: boolean;
+  es_componente_auto?: boolean;
+  producto_principal_id?: string | null;
+  componente_desemparejado?: boolean;
   line_id?: string;
 }
 

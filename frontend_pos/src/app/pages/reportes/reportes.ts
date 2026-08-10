@@ -1,4 +1,4 @@
-import { Component, inject, signal, effect } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpParams } from '@angular/common/http';
@@ -15,8 +15,8 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { InventarioService, Categoria, Producto } from '../../services/inventario.service';
 import { SucursalesService, Sucursal, Almacen } from '../../services/sucursales.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
-import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { getErrorMessage } from '../../utils/http-error';
+import { AutoSelectDirective } from '../../directives/auto-select.directive';
 
 type ComparativoLitrosResp = {
   desde: string;
@@ -104,6 +104,34 @@ type RentabilidadCategoriasResp = {
   rows: { categoria_id?: string; categoria_nombre: string; unidades_total: number; ventas_bs: number; costo_bs: number; ganancia_bs: number; margen_pct: number }[];
 };
 
+type StockCriticoResp = {
+  rows: { producto_id: string; producto_codigo?: string; producto_nombre: string; categoria_nombre?: string; almacen_nombre: string; sucursal_nombre: string; stock: number; stock_minimo: number; faltante: number; estado: string }[];
+};
+
+type DevolucionesResp = {
+  desde: string;
+  hasta: string;
+  rows: { devolucion_id: string; numero_nota: number; venta_numero_nota?: number; creado_en: string; cliente_nombre: string; usuario_nombre: string; motivo: string; tipo_reembolso?: string; total_bs: number }[];
+};
+
+type DeliveryReporteResp = {
+  desde: string;
+  hasta: string;
+  rows: { estado_delivery: string; proformas_count: number; total_bs: number; monto_a_cobrar_bs: number; monto_cobrado_bs: number; convertidas_count: number }[];
+};
+
+type SolicitudesReporteResp = {
+  desde: string;
+  hasta: string;
+  rows: { modulo: string; estado: string; prioridad: string; solicitudes_count: number; resueltas_count: number }[];
+};
+
+type MetodosPagoResp = {
+  desde: string;
+  hasta: string;
+  rows: { metodo_pago: string; ventas_count: number; total_bs: number; ticket_promedio_bs: number }[];
+};
+
 @Component({
   selector: 'app-reportes',
   standalone: true,
@@ -117,6 +145,7 @@ type RentabilidadCategoriasResp = {
     MatButtonModule,
     MatTooltipModule,
     MatSnackBarModule,
+    AutoSelectDirective,
   ],
   templateUrl: './reportes.html',
   styleUrl: './reportes.scss',
@@ -127,7 +156,6 @@ export class Reportes {
   private inv = inject(InventarioService);
   private sucSrv = inject(SucursalesService);
   private reporting = inject(ReportingService);
-  private filterPersistence = inject(FilterPersistenceService);
 
   categorias = signal<Categoria[]>([]);
   productos = signal<Producto[]>([]);
@@ -147,6 +175,11 @@ export class Reportes {
   dataVendedores = signal<VendedoresResp | null>(null);
   dataDescuentos = signal<DescuentosResp | null>(null);
   dataRentabilidadCategorias = signal<RentabilidadCategoriasResp | null>(null);
+  dataStockCritico = signal<StockCriticoResp | null>(null);
+  dataDevoluciones = signal<DevolucionesResp | null>(null);
+  dataDelivery = signal<DeliveryReporteResp | null>(null);
+  dataSolicitudes = signal<SolicitudesReporteResp | null>(null);
+  dataMetodosPago = signal<MetodosPagoResp | null>(null);
 
   // filtros
   fechaInicioModel = '';
@@ -176,8 +209,6 @@ export class Reportes {
   margenCategoriaIds = signal<string[]>([]);
 
   constructor() {
-    this.restoreFilters();
-
     const today = new Date();
     const yyyy = today.getFullYear();
     const mm = String(today.getMonth() + 1).padStart(2, '0');
@@ -190,9 +221,8 @@ export class Reportes {
         const sorted = [...(cats || [])].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
         this.categorias.set(sorted);
 
-        // Suggest defaults based on name heuristics (user can change)
-        const consumo = sorted.filter(c => /preparad|lazzudur|poliester/i.test(c.nombre)).map(c => c.id);
-        const salidas = sorted.filter(c => /base/i.test(c.nombre)).map(c => c.id);
+        const consumo = sorted.filter(c => c.tipo_uso === 'preparado').map(c => c.id);
+        const salidas = sorted.filter(c => c.tipo_uso === 'base').map(c => c.id);
         if (consumo.length) this.categoriasConsumo.set(consumo);
         if (salidas.length) this.categoriasSalidas.set(salidas);
       },
@@ -215,34 +245,6 @@ export class Reportes {
     this.sucSrv.getAlmacenes(true).subscribe({
       next: (a) => this.almacenes.set(a || []),
     });
-
-    effect(() => {
-      this.filterPersistence.save('reportes', {
-        fechaInicioModel: this.fechaInicioModel,
-        fechaFinModel: this.fechaFinModel,
-        selectedSucursal: this.selectedSucursal(),
-        selectedAlmacen: this.selectedAlmacen(),
-        categoriasConsumo: this.categoriasConsumo(),
-        categoriasSalidas: this.categoriasSalidas(),
-        topN: this.topN(),
-        productosSeleccionados: this.productosSeleccionados(),
-        margenCategoriaIds: this.margenCategoriaIds(),
-      });
-    });
-  }
-
-  private restoreFilters() {
-    const saved = this.filterPersistence.restore('reportes');
-    if (!saved) return;
-    if (saved['fechaInicioModel']) this.fechaInicioModel = saved['fechaInicioModel'];
-    if (saved['fechaFinModel']) this.fechaFinModel = saved['fechaFinModel'];
-    if (saved['selectedSucursal']) this.selectedSucursal.set(saved['selectedSucursal']);
-    if (saved['selectedAlmacen']) this.selectedAlmacen.set(saved['selectedAlmacen']);
-    if (saved['categoriasConsumo']) this.categoriasConsumo.set(saved['categoriasConsumo']);
-    if (saved['categoriasSalidas']) this.categoriasSalidas.set(saved['categoriasSalidas']);
-    if (saved['topN']) this.topN.set(saved['topN']);
-    if (saved['productosSeleccionados']) this.productosSeleccionados.set(saved['productosSeleccionados']);
-    if (saved['margenCategoriaIds']) this.margenCategoriaIds.set(saved['margenCategoriaIds']);
   }
 
   onSucursalChange(id: string) {
@@ -286,6 +288,14 @@ export class Reportes {
     const sid = this.selectedSucursal();
     if (!sid) return this.almacenes();
     return this.almacenes().filter(a => a.sucursal_id === sid);
+  }
+
+  get categoriasPreparados(): Categoria[] {
+    return this.categorias().filter(c => c.tipo_uso === 'preparado');
+  }
+
+  get categoriasBase(): Categoria[] {
+    return this.categorias().filter(c => c.tipo_uso === 'base');
   }
 
   private formatDate(d: Date): string {
@@ -892,6 +902,135 @@ export class Reportes {
     const columns = [{ key: 'categoria', header: 'Categoria' }, { key: 'unidades', header: 'Unidades' }, { key: 'ventas', header: 'Ventas' }, { key: 'costo', header: 'Costo' }, { key: 'ganancia', header: 'Ganancia' }, { key: 'margen', header: 'Margen %' }];
     const data = d.rows.map(r => ({ categoria: r.categoria_nombre, unidades: r.unidades_total, ventas: r.ventas_bs, costo: r.costo_bs, ganancia: r.ganancia_bs, margen: r.margen_pct }));
     this.reporting.generarExcel(header, columns, data, `rentabilidad_categorias_${d.desde}_${d.hasta}.xlsx`);
+  }
+
+  generarStockCritico() {
+    this.loading.set(true);
+    this.http.get<StockCriticoResp>('/reports/stock-critico', { params: this.buildScopedParams(200) })
+      .pipe(finalize(() => this.loading.set(false)))
+      .subscribe({ next: d => this.dataStockCritico.set(d), error: err => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error') });
+  }
+
+  imprimirStockCriticoPdf() {
+    const d = this.dataStockCritico();
+    if (!d) return;
+    const header: DocHeader = { title: 'STOCK CRITICO', subtitle: 'Saavedra Colors' };
+    const columns = [{ header: 'Producto', width: 72 }, { header: 'Sucursal/Almacen', width: 55 }, { header: 'Stock', width: 24 }, { header: 'Min.', width: 24 }, { header: 'Faltante', width: 24 }];
+    const data = d.rows.map(r => ({ Producto: `${r.producto_codigo ? r.producto_codigo + ' - ' : ''}${r.producto_nombre}`, 'Sucursal/Almacen': `${r.sucursal_nombre} / ${r.almacen_nombre}`, Stock: r.stock.toFixed(3), 'Min.': r.stock_minimo.toFixed(3), Faltante: r.faltante.toFixed(3) }));
+    this.reporting.imprimirPdf(header, columns, data, 'stock_critico.pdf', 'landscape');
+  }
+
+  exportarStockCriticoExcel() {
+    const d = this.dataStockCritico();
+    if (!d) return;
+    const header: DocHeader = { title: 'Stock critico', subtitle: 'Reporte' };
+    const columns = [{ key: 'codigo', header: 'Codigo' }, { key: 'producto', header: 'Producto' }, { key: 'categoria', header: 'Categoria' }, { key: 'sucursal', header: 'Sucursal' }, { key: 'almacen', header: 'Almacen' }, { key: 'stock', header: 'Stock' }, { key: 'minimo', header: 'Stock minimo' }, { key: 'faltante', header: 'Faltante' }, { key: 'estado', header: 'Estado' }];
+    const data = d.rows.map(r => ({ codigo: r.producto_codigo || '', producto: r.producto_nombre, categoria: r.categoria_nombre || '', sucursal: r.sucursal_nombre, almacen: r.almacen_nombre, stock: r.stock, minimo: r.stock_minimo, faltante: r.faltante, estado: r.estado }));
+    this.reporting.generarExcel(header, columns, data, 'stock_critico.xlsx');
+  }
+
+  generarMetodosPago() {
+    if (!this.validarFechas()) return;
+    this.loading.set(true);
+    this.http.get<MetodosPagoResp>('/reports/metodos-pago', { params: this.buildScopedParams(100) })
+      .pipe(finalize(() => this.loading.set(false)))
+      .subscribe({ next: d => this.dataMetodosPago.set(d), error: err => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error') });
+  }
+
+  imprimirMetodosPagoPdf() {
+    const d = this.dataMetodosPago();
+    if (!d) return;
+    const header: DocHeader = { title: 'METODOS DE PAGO', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ header: 'Metodo', width: 55 }, { header: 'Ventas', width: 28 }, { header: 'Total', width: 35 }, { header: 'Ticket Prom.', width: 35 }];
+    const data = d.rows.map(r => ({ Metodo: r.metodo_pago, Ventas: String(r.ventas_count), Total: r.total_bs.toFixed(2), 'Ticket Prom.': r.ticket_promedio_bs.toFixed(2) }));
+    this.reporting.imprimirPdf(header, columns, data, `metodos_pago_${d.desde}_${d.hasta}.pdf`, 'portrait');
+  }
+
+  exportarMetodosPagoExcel() {
+    const d = this.dataMetodosPago();
+    if (!d) return;
+    const header: DocHeader = { title: 'Metodos de pago', subtitle: 'Reporte', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ key: 'metodo', header: 'Metodo' }, { key: 'ventas', header: 'Ventas' }, { key: 'total', header: 'Total' }, { key: 'ticket', header: 'Ticket promedio' }];
+    const data = d.rows.map(r => ({ metodo: r.metodo_pago, ventas: r.ventas_count, total: r.total_bs, ticket: r.ticket_promedio_bs }));
+    this.reporting.generarExcel(header, columns, data, `metodos_pago_${d.desde}_${d.hasta}.xlsx`);
+  }
+
+  generarDevoluciones() {
+    if (!this.validarFechas()) return;
+    this.loading.set(true);
+    this.http.get<DevolucionesResp>('/reports/devoluciones', { params: this.buildScopedParams(200) })
+      .pipe(finalize(() => this.loading.set(false)))
+      .subscribe({ next: d => this.dataDevoluciones.set(d), error: err => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error') });
+  }
+
+  imprimirDevolucionesPdf() {
+    const d = this.dataDevoluciones();
+    if (!d) return;
+    const header: DocHeader = { title: 'DEVOLUCIONES', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ header: 'Nota', width: 18 }, { header: 'Venta', width: 18 }, { header: 'Fecha', width: 24 }, { header: 'Cliente', width: 50 }, { header: 'Motivo', width: 58 }, { header: 'Total', width: 24 }];
+    const data = d.rows.map(r => ({ Nota: String(r.numero_nota), Venta: r.venta_numero_nota ? String(r.venta_numero_nota) : '-', Fecha: r.creado_en, Cliente: r.cliente_nombre, Motivo: r.motivo, Total: r.total_bs.toFixed(2) }));
+    this.reporting.imprimirPdf(header, columns, data, `devoluciones_${d.desde}_${d.hasta}.pdf`, 'landscape');
+  }
+
+  exportarDevolucionesExcel() {
+    const d = this.dataDevoluciones();
+    if (!d) return;
+    const header: DocHeader = { title: 'Devoluciones', subtitle: 'Reporte', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ key: 'nota', header: 'Nota' }, { key: 'venta', header: 'Venta' }, { key: 'fecha', header: 'Fecha' }, { key: 'cliente', header: 'Cliente' }, { key: 'usuario', header: 'Usuario' }, { key: 'motivo', header: 'Motivo' }, { key: 'reembolso', header: 'Tipo reembolso' }, { key: 'total', header: 'Total' }];
+    const data = d.rows.map(r => ({ nota: r.numero_nota, venta: r.venta_numero_nota || '', fecha: r.creado_en, cliente: r.cliente_nombre, usuario: r.usuario_nombre, motivo: r.motivo, reembolso: r.tipo_reembolso || '', total: r.total_bs }));
+    this.reporting.generarExcel(header, columns, data, `devoluciones_${d.desde}_${d.hasta}.xlsx`);
+  }
+
+  generarDelivery() {
+    if (!this.validarFechas()) return;
+    this.loading.set(true);
+    this.http.get<DeliveryReporteResp>('/reports/delivery', { params: this.buildScopedParams(100) })
+      .pipe(finalize(() => this.loading.set(false)))
+      .subscribe({ next: d => this.dataDelivery.set(d), error: err => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error') });
+  }
+
+  imprimirDeliveryPdf() {
+    const d = this.dataDelivery();
+    if (!d) return;
+    const header: DocHeader = { title: 'DELIVERY', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ header: 'Estado', width: 45 }, { header: 'Proformas', width: 28 }, { header: 'Total', width: 32 }, { header: 'Cobrado', width: 32 }, { header: 'Ventas', width: 24 }];
+    const data = d.rows.map(r => ({ Estado: r.estado_delivery, Proformas: String(r.proformas_count), Total: r.total_bs.toFixed(2), Cobrado: r.monto_cobrado_bs.toFixed(2), Ventas: String(r.convertidas_count) }));
+    this.reporting.imprimirPdf(header, columns, data, `delivery_${d.desde}_${d.hasta}.pdf`, 'landscape');
+  }
+
+  exportarDeliveryExcel() {
+    const d = this.dataDelivery();
+    if (!d) return;
+    const header: DocHeader = { title: 'Delivery', subtitle: 'Reporte', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ key: 'estado', header: 'Estado' }, { key: 'proformas', header: 'Proformas' }, { key: 'total', header: 'Total' }, { key: 'cobrar', header: 'Monto a cobrar' }, { key: 'cobrado', header: 'Monto cobrado' }, { key: 'convertidas', header: 'Convertidas venta' }];
+    const data = d.rows.map(r => ({ estado: r.estado_delivery, proformas: r.proformas_count, total: r.total_bs, cobrar: r.monto_a_cobrar_bs, cobrado: r.monto_cobrado_bs, convertidas: r.convertidas_count }));
+    this.reporting.generarExcel(header, columns, data, `delivery_${d.desde}_${d.hasta}.xlsx`);
+  }
+
+  generarSolicitudesReporte() {
+    if (!this.validarFechas()) return;
+    this.loading.set(true);
+    this.http.get<SolicitudesReporteResp>('/reports/solicitudes', { params: this.buildScopedParams(200) })
+      .pipe(finalize(() => this.loading.set(false)))
+      .subscribe({ next: d => this.dataSolicitudes.set(d), error: err => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error') });
+  }
+
+  imprimirSolicitudesReportePdf() {
+    const d = this.dataSolicitudes();
+    if (!d) return;
+    const header: DocHeader = { title: 'SOLICITUDES POR MODULO', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ header: 'Modulo', width: 50 }, { header: 'Estado', width: 35 }, { header: 'Prioridad', width: 30 }, { header: 'Solicitudes', width: 30 }, { header: 'Resueltas', width: 30 }];
+    const data = d.rows.map(r => ({ Modulo: r.modulo, Estado: r.estado, Prioridad: r.prioridad, Solicitudes: String(r.solicitudes_count), Resueltas: String(r.resueltas_count) }));
+    this.reporting.imprimirPdf(header, columns, data, `solicitudes_${d.desde}_${d.hasta}.pdf`, 'landscape');
+  }
+
+  exportarSolicitudesReporteExcel() {
+    const d = this.dataSolicitudes();
+    if (!d) return;
+    const header: DocHeader = { title: 'Solicitudes por modulo', subtitle: 'Reporte', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const columns = [{ key: 'modulo', header: 'Modulo' }, { key: 'estado', header: 'Estado' }, { key: 'prioridad', header: 'Prioridad' }, { key: 'solicitudes', header: 'Solicitudes' }, { key: 'resueltas', header: 'Resueltas' }];
+    const data = d.rows.map(r => ({ modulo: r.modulo, estado: r.estado, prioridad: r.prioridad, solicitudes: r.solicitudes_count, resueltas: r.resueltas_count }));
+    this.reporting.generarExcel(header, columns, data, `solicitudes_${d.desde}_${d.hasta}.xlsx`);
   }
 
   imprimirPdf() {

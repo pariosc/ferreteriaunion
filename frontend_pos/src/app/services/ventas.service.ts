@@ -88,6 +88,26 @@ export interface OrdenEnEsperaResponse extends OrdenEnEsperaRequest {
   fecha: string;
 }
 
+export interface OrdenDestinatario {
+  id: string;
+  nombre_usuario: string;
+  nombre_completo?: string | null;
+  tipo: 'vendedor' | 'delivery';
+  rol_nombre?: string | null;
+  sucursal_id?: string | null;
+  sucursal_nombre?: string | null;
+}
+
+export interface EnviarOrdenRequest {
+  tipo_destino: 'vendedor' | 'delivery';
+  usuario_destino_id: string;
+  almacen_id?: string | null;
+  fecha_entrega?: string | null;
+  prioridad?: string;
+  direccion_referencia?: string | null;
+  lugar_nombre?: string | null;
+}
+
 export interface DetalleDevolucionRequest {
   detalle_venta_id: string;
   producto_id: string;
@@ -236,6 +256,14 @@ export class VentasService {
 
   deleteOrdenEnEspera(id: string): Observable<void> {
     return this.http.delete<void>(`${this.apiUrl}/ordenes-espera/${id}`).pipe(tap(() => this.invalidateOrdenesEnEspera()));
+  }
+
+  getOrdenDestinatarios(): Observable<OrdenDestinatario[]> {
+    return this.http.get<OrdenDestinatario[]>(`${this.apiUrl}/ordenes-espera/destinatarios`);
+  }
+
+  enviarOrdenEnEspera(id: string, data: EnviarOrdenRequest): Observable<{ success: boolean; tipo_destino: string; orden_id?: string; proforma_id?: string }> {
+    return this.http.post<{ success: boolean; tipo_destino: string; orden_id?: string; proforma_id?: string }>(`${this.apiUrl}/ordenes-espera/${id}/enviar`, data).pipe(tap(() => this.invalidateOrdenesEnEspera()));
   }
 
   createDevolucion(data: DevolucionRequest): Observable<any> {

@@ -28,6 +28,8 @@ PERMISOS_BASE = [
     {"codigo": "preparados", "nombre": "Preparados", "descripcion": "Acceso a órdenes de preparados"},
     {"codigo": "calculadora", "nombre": "Calculadora", "descripcion": "Acceso al control de bases"},
     {"codigo": "solicitudes", "nombre": "Solicitudes", "descripcion": "Acceso al buzón de solicitudes"},
+    {"codigo": "delivery", "nombre": "Delivery", "descripcion": "Acceso al módulo delivery"},
+    {"codigo": "delivery_proformas", "nombre": "Proformas Delivery", "descripcion": "Crear y sincronizar proformas delivery"},
     # Acciones
     {"codigo": "editar", "nombre": "Editar", "descripcion": "Permite editar productos, usuarios, roles, clientes, sucursales"},
     {"codigo": "eliminar", "nombre": "Eliminar", "descripcion": "Permite eliminar productos, usuarios, roles, clientes, sucursales"},
@@ -51,6 +53,9 @@ ROLES_BASE = [
     ]},
     {"nombre": "almacenista", "descripcion": "Encargado de bodega", "permisos": [
         "dashboard", "inventario", "operaciones", "stock_ajustar",
+    ]},
+    {"nombre": "delivery", "descripcion": "Delivery de proformas", "permisos": [
+        "delivery", "delivery_proformas",
     ]},
 ]
 
@@ -89,6 +94,8 @@ def seed_roles(db: Session):
             db_rol = Rol(nombre=r["nombre"], descripcion=r["descripcion"])
             db_rol.permisos = permisos
             db.add(db_rol)
+        elif r["nombre"] == "delivery":
+            existe.permisos = permisos
         elif r["nombre"] != "admin":
             actuales = {p.codigo for p in existe.permisos}
             faltantes = [p for p in permisos if p.codigo not in actuales]

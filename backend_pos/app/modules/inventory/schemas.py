@@ -58,8 +58,8 @@ class AlmacenConSucursal(Almacen):
 
 class CategoriaBase(BaseModel):
     nombre: str
-    padre_id: Optional[UUID] = None
     controlar_stock_default: bool = True
+    tipo_uso: Optional[str] = None
     color_pastel: Optional[str] = None
 
 class CategoriaCreate(CategoriaBase):
@@ -68,13 +68,14 @@ class CategoriaCreate(CategoriaBase):
 class Categoria(CategoriaBase):
     id: UUID
     controlar_stock_default: bool
+    tipo_uso: Optional[str] = None
     class Config:
         from_attributes = True
 
 class CategoriaUpdate(BaseModel):
     nombre: Optional[str] = None
-    padre_id: Optional[UUID] = None
     controlar_stock_default: Optional[bool] = None
+    tipo_uso: Optional[str] = None
     color_pastel: Optional[str] = None
 
 class ProveedorBase(BaseModel):
@@ -105,18 +106,40 @@ class ProductoBase(BaseModel):
     proveedor_id: Optional[UUID] = None
     precio_compra: Decimal
     precio_venta: Decimal
+    precio_venta_minimo: Optional[Decimal] = None
+    margen_minimo_porcentaje: Decimal = Decimal("0")
     unidad: str = "unidad"
     stock_minimo: Decimal = Decimal("0")
     controlar_stock: Optional[bool] = None
-    equivalencia_litros: float = 1.0
+    equivalencia_litros: Optional[float] = None
     usa_conversion: bool = False
     unidad_venta: str = "unidad"
     factor_conversion: float = 1.0
     imagen_url: Optional[str] = None
     codigo_barras: Optional[str] = None
 
-class ProductoCreate(ProductoBase):
+
+class ProductoComponenteVentaBase(BaseModel):
+    producto_componente_id: UUID
+    cantidad_por_unidad: Decimal = Decimal("1")
+    esta_activo: bool = True
+
+
+class ProductoComponenteVentaCreate(ProductoComponenteVentaBase):
     pass
+
+
+class ProductoComponenteVenta(ProductoComponenteVentaBase):
+    id: UUID
+    producto_principal_id: UUID
+    producto_componente_nombre: Optional[str] = None
+    producto_componente_codigo: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class ProductoCreate(ProductoBase):
+    componentes_venta: list[ProductoComponenteVentaCreate] = []
 
 class ProductoUpdate(BaseModel):
     codigo: Optional[str] = None
@@ -126,6 +149,8 @@ class ProductoUpdate(BaseModel):
     proveedor_id: Optional[UUID] = None
     precio_compra: Optional[Decimal] = None
     precio_venta: Optional[Decimal] = None
+    precio_venta_minimo: Optional[Decimal] = None
+    margen_minimo_porcentaje: Optional[Decimal] = None
     unidad: Optional[str] = None
     stock_minimo: Optional[Decimal] = None
     controlar_stock: Optional[bool] = None
@@ -135,18 +160,22 @@ class ProductoUpdate(BaseModel):
     factor_conversion: Optional[float] = None
     esta_activo: Optional[bool] = None
     imagen_url: Optional[str] = None
+    componentes_venta: Optional[list[ProductoComponenteVentaCreate]] = None
 
 class Producto(ProductoBase):
     id: UUID
     unidad: str
+    precio_venta_minimo: Optional[Decimal] = None
+    margen_minimo_porcentaje: Decimal
     controlar_stock: bool
-    equivalencia_litros: float
+    equivalencia_litros: Optional[float] = None
     usa_conversion: bool
     unidad_venta: str
     factor_conversion: float
     esta_activo: bool
     imagen_url: Optional[str] = None
     categoria: Optional[Categoria] = None
+    componentes_venta: list[ProductoComponenteVenta] = []
     creado_en: datetime
     class Config:
         from_attributes = True
@@ -501,5 +530,68 @@ class OperacionBorrador(OperacionBorradorBase):
     actualizado_en: datetime
     enviado_en: Optional[datetime] = None
     revisado_en: Optional[datetime] = None
+    class Config:
+        from_attributes = True
+
+
+class ActualizarPrecioItem(BaseModel):
+    producto_id: UUID
+    precio_compra: Optional[Decimal] = None
+    precio_venta: Optional[Decimal] = None
+    precio_venta_minimo: Optional[Decimal] = None
+    margen_minimo_porcentaje: Optional[Decimal] = None
+
+
+class ActualizarPreciosRequest(BaseModel):
+    items: list[ActualizarPrecioItem]
+    aplicar_porcentaje: Optional[Decimal] = None  # Porcentaje de aumento (ej: 5 para +5%, -3 para -3%)
+
+
+class ConteoFisicoCreate(BaseModel):
+    almacen_id: UUID
+    incluir_sin_stock: bool = False
+
+class ConteoFisicoDetalleUpdate(BaseModel):
+    producto_id: UUID
+    cantidad_contada: Optional[Decimal] = None
+
+class ConteoFisicoGuardarLineas(BaseModel):
+    lineas: list[ConteoFisicoDetalleUpdate]
+
+class ConteoFisicoCompletar(BaseModel):
+    nota: Optional[str] = None
+
+class ConteoFisicoDetalleItem(BaseModel):
+    id: UUID
+    producto_id: UUID
+    producto_nombre: str = ""
+    producto_codigo: str = ""
+    producto_unidad: str = ""
+    stock_sistema: Decimal
+    cantidad_contada: Optional[Decimal] = None
+    diferencia: Optional[Decimal] = None
+    class Config:
+        from_attributes = True
+
+class ConteoFisicoResponse(BaseModel):
+    id: UUID
+    almacen_id: UUID
+    almacen_nombre: str = ""
+    usuario_id: UUID
+    usuario_nombre: str = ""
+    sucursal_id: UUID
+    estado: str
+    numero: Optional[str] = None
+    nota: Optional[str] = None
+    creado_en: datetime
+    actualizado_en: datetime
+    iniciado_en: Optional[datetime] = None
+    completado_en: Optional[datetime] = None
+    anulado_en: Optional[datetime] = None
+    total_productos: int = 0
+    total_contados: int = 0
+    total_sobrantes: Decimal = Decimal("0")
+    total_faltantes: Decimal = Decimal("0")
+    detalles: list[ConteoFisicoDetalleItem] = []
     class Config:
         from_attributes = True

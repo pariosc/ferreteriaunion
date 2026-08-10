@@ -2,9 +2,29 @@
 __pycache__/
 *.py[cod]
 
+# Secrets / local environment
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Node / Angular generated files
+node_modules/
+dist/
+.angular/
+
+# Python virtual environments / tooling
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
 # Generated delivery packages
 entrega-cliente-docker-desktop/
 entrega-cliente-docker-desktop.zip
+saavedra-pos-images.tar
 
 # System files
 .DS_Store

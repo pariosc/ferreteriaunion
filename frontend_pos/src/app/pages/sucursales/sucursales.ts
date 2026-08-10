@@ -1,6 +1,7 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { forkJoin } from 'rxjs';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatButtonModule } from '@angular/material/button';
@@ -16,6 +17,8 @@ import { SucursalDialog } from './sucursal-dialog';
 import { AuthService } from '../../services/auth.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { LiveRefreshService } from '../../services/live-refresh.service';
+import { Subscription } from 'rxjs';
 
 @Component({
   selector: 'app-sucursales',
@@ -29,10 +32,12 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
   templateUrl: './sucursales.html',
   styleUrl: './sucursales.scss'
 })
-export class SucursalesPage implements OnInit {
+export class SucursalesPage implements OnInit, OnDestroy {
   selectedTab = 0;
   sucursalColumns = ['nombre', 'direccion', 'telefono', 'principal', 'estado', 'acciones'];
   almacenColumns = ['nombre', 'sucursal', 'principal', 'estado', 'acciones'];
+  private almacenesPorId = new Map<string, string>();
+  private liveSub?: Subscription;
 
   sucursalesDataSource = new MatTableDataSource<Sucursal>();
   almacenesDataSource = new MatTableDataSource<Almacen>();
@@ -41,7 +46,8 @@ export class SucursalesPage implements OnInit {
     private sucursalesService: SucursalesService,
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
-    public authService: AuthService
+    public authService: AuthService,
+    private liveRefresh: LiveRefreshService
   ) {}
 
   canCrear(): boolean { return this.authService.isAdmin(); }
@@ -56,14 +62,28 @@ export class SucursalesPage implements OnInit {
 
   ngOnInit() {
     this.loadData();
+    this.liveSub = this.liveRefresh.register({
+      events: ['sucursal_creada', 'sucursal_actualizada', 'sucursal_eliminada', 'almacen_creado', 'almacen_actualizado', 'almacen_eliminado'],
+      scopes: ['sucursales', 'almacenes'],
+      refresh: () => this.loadData(),
+    });
+  }
+
+  ngOnDestroy() {
+    this.liveSub?.unsubscribe();
   }
 
   loadData() {
-    this.sucursalesService.getSucursales().subscribe({
-      next: (data) => this.sucursalesDataSource.data = data
-    });
-    this.sucursalesService.getAlmacenes().subscribe({
-      next: (data) => this.almacenesDataSource.data = data
+    forkJoin({
+      sucursales: this.sucursalesService.getSucursales(),
+      almacenes: this.sucursalesService.getAlmacenes()
+    }).subscribe({
+      next: ({ sucursales, almacenes }) => {
+        this.almacenesPorId = new Map(almacenes.map(a => [a.id, a.nombre]));
+        this.sucursalesDataSource.data = sucursales;
+        this.almacenesDataSource.data = almacenes;
+      },
+      error: (err) => this.snackBar.open(getErrorMessage(err, 'Error al cargar sucursales y almacenes'), 'Cerrar', { duration: 3000 })
     });
   }
 
@@ -78,7 +98,7 @@ export class SucursalesPage implements OnInit {
 
   getAlmacenPrincipalNombre(sucursal: Sucursal): string {
     if (!sucursal.almacen_principal_id) return '-';
-    return this.almacenesDataSource.data.find(a => a.id === sucursal.almacen_principal_id)?.nombre || '-';
+    return this.almacenesPorId.get(sucursal.almacen_principal_id) || '-';
   }
 
   isAlmacenPrincipal(almacen: Almacen): boolean {

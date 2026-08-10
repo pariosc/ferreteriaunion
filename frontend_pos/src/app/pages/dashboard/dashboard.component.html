@@ -297,6 +297,46 @@
     </div>
   </div>
 
+  <div class="block-card accent-emerald">
+    <div class="block-card-head">
+      <div>
+        <div class="block-title"><mat-icon>people</mat-icon> Rendimiento Vendedores</div>
+        <p class="block-subtitle">Ventas, ganancia y márgenes por vendedor en el período seleccionado.</p>
+      </div>
+    </div>
+    <div class="vendedores-table" *ngIf="vendedores.length > 0; else emptyVendedores">
+      <div class="vendedores-header">
+        <span class="vh-nombre">Vendedor</span>
+        <span class="vh-num">Tickets</span>
+        <span class="vh-num">Ventas Bs</span>
+        <span class="vh-num">Ganancia Bs</span>
+        <span class="vh-num">Ticket Prom.</span>
+        <span class="vh-num">Margen</span>
+      </div>
+      <div class="vendedor-row" *ngFor="let v of vendedores">
+        <span class="vr-nombre">{{ v.vendedor_nombre }}</span>
+        <span class="vr-num">{{ v.tickets }}</span>
+        <span class="vr-num vr-ventas">Bs {{ v.ventas_bs | number:'1.2-2' }}</span>
+        <span class="vr-num vr-ganancia">Bs {{ v.ganancia_bs | number:'1.2-2' }}</span>
+        <span class="vr-num">Bs {{ v.ticket_promedio_bs | number:'1.2-2' }}</span>
+        <span class="vr-margen" [class.margen-positivo]="v.margen_pct > 0" [class.margen-negativo]="v.margen_pct <= 0">
+          {{ v.margen_pct | number:'1.1-1' }}%
+        </span>
+      </div>
+      <div class="vendedores-total" *ngIf="vendedores.length > 1">
+        <span class="vt-label">Total grupo</span>
+        <span></span>
+        <span class="vt-valor">Bs {{ vendedoresTotalVentas | number:'1.2-2' }}</span>
+        <span></span>
+        <span></span>
+        <span></span>
+      </div>
+    </div>
+    <ng-template #emptyVendedores>
+      <div class="empty-inline">Sin datos de vendedores para el período actual.</div>
+    </ng-template>
+  </div>
+
   <div class="ops-focus-grid">
     <div class="block-card accent-amber block-card--actionable" (click)="goToCriticalProducts()">
       <div class="block-card-head">

@@ -1354,3 +1354,70 @@ textarea.form-input {
 .editar-items-section { margin-top: 16px; }
 .editar-items-section .section-title { display: flex; align-items: center; gap: 8px; font-size: 0.875rem; font-weight: 700; color: var(--text); margin-bottom: 12px; }
 .agregar-producto-row { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+
+/* Inventario responsive baseline */
+.inv-page { width: 100%; }
+.page-header, .tabs-bar, .main-card, .solicitudes-panel { font-family: var(--font-sans, 'Barlow', 'Inter', sans-serif); }
+.header-icon { flex-shrink: 0; }
+.header-icon mat-icon { width: 22px; height: 22px; }
+.tabs-bar { background: var(--surface); -webkit-overflow-scrolling: touch; }
+.tabs-bar .tab-btn { flex: 0 0 auto; min-height: 46px; }
+.main-card { border: 1px solid var(--border); box-shadow: none; }
+.toolbar { align-items: center; }
+.toolbar-left { flex: 1 1 420px; min-width: 0; }
+.toolbar-right { flex: 0 1 auto; min-width: 0; }
+.search-box-wrap { flex: 1 1 360px; min-width: 240px; }
+.search-box { width: 100%; max-width: none; }
+.table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.data-table { width: 100%; table-layout: auto; }
+.data-table th, .data-table td { white-space: nowrap; }
+.data-table td:nth-child(2), .data-table th:nth-child(2) { min-width: 220px; white-space: normal; }
+.table-input { min-width: 86px; min-height: 38px; font-family: var(--font-sans, inherit); }
+
+@media (max-width: 1024px) {
+  .page-header { padding: 18px 18px 14px; }
+  .tabs-bar { padding: 0 18px; }
+  .main-card, .solicitudes-panel { margin-left: 18px; margin-right: 18px; }
+  .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .form-row .form-group, .form-row .full { min-width: 0; flex: none; }
+  .form-row .form-group[style*="grid-column"] { grid-column: 1 / -1 !important; }
+  .toolbar { align-items: stretch; }
+  .toolbar-left, .toolbar-right { flex: 1 1 100%; }
+}
+
+@media (max-width: 768px) {
+  .page-header { align-items: flex-start; padding: 14px 12px 12px; }
+  .header-left { align-items: flex-start; gap: 10px; }
+  .header-icon { width: 38px; height: 38px; border-radius: 10px; }
+  .page-title { font-size: 1.28rem; line-height: 1.1; }
+  .page-sub { font-size: 0.8rem; }
+  .tabs-bar { padding: 0 12px; gap: 4px; }
+  .tabs-bar .tab-btn { min-height: 44px; padding: 10px 12px !important; }
+  .main-card, .solicitudes-panel { margin-left: 12px; margin-right: 12px; border-radius: 12px; }
+  .form-row { grid-template-columns: 1fr; gap: 10px; }
+  .form-card, .toolbar { padding: 12px; }
+  .toolbar-left, .toolbar-right, .search-box-wrap, .search-box, .date-capsule, .tipo-filter-select { width: 100%; min-width: 0; max-width: none; }
+  .search-box { height: auto; min-height: 44px; }
+  .search-input, .form-input, textarea.form-input, .table-input { font-size: 16px; }
+  .scanner-btn, .search-box .btn-sm, .toolbar .btn-primary, .toolbar .btn-secondary, .toolbar .btn-success, .toolbar .btn-danger { min-height: 42px; }
+  .toolbar .btn-primary, .toolbar .btn-secondary, .toolbar .btn-success, .toolbar .btn-danger { width: 100%; justify-content: center; }
+  .chip, .chip-green, .chip-red, .chip-blue { width: 100%; min-height: 38px; justify-content: center; }
+  .data-table { min-width: 820px; }
+  .data-table th, .data-table td { padding: 10px 12px; }
+  .table-input { min-height: 42px; }
+  .solicitud-card { align-items: stretch; flex-direction: column; }
+  .solicitud-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .solicitud-actions .action-btn { width: 100%; }
+  .modal-footer { gap: 8px; }
+}
+
+@media (max-width: 480px) {
+  .inv-page { padding-bottom: 16px; }
+  .page-header { padding-top: 12px; }
+  .tabs-bar .tab-btn span { font-size: 0.78rem; }
+  .tabs-bar .tab-btn mat-icon { width: 18px; height: 18px; }
+  .main-card, .solicitudes-panel { margin-left: 8px; margin-right: 8px; }
+  .form-card, .toolbar { padding: 10px; }
+  .data-table, .historial-table-header, .historial-header { min-width: 760px; }
+  .solicitud-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

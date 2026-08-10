@@ -34,8 +34,8 @@ class Categoria(Base):
     __tablename__ = "categorias"
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     nombre = Column(String(100), nullable=False)
-    padre_id = Column(UUID(as_uuid=True), ForeignKey("categorias.id"))
     controlar_stock_default = Column(Boolean, default=True)
+    tipo_uso = Column(String(20), nullable=True)
     color_pastel = Column(String(20), nullable=True)
 
 
@@ -103,10 +103,12 @@ class Producto(Base):
     proveedor_id = Column(UUID(as_uuid=True), ForeignKey("proveedores.id"))
     precio_compra = Column(Numeric(12, 2), nullable=False)
     precio_venta = Column(Numeric(12, 2), nullable=False)
+    precio_venta_minimo = Column(Numeric(12, 2), nullable=True)
+    margen_minimo_porcentaje = Column(Numeric(5, 2), default=0)
     unidad = Column(String(20), default="unidad")
     stock_minimo = Column(Numeric(12, 3), default=0)
     controlar_stock = Column(Boolean, default=True)
-    equivalencia_litros = Column(Numeric(12, 3), default=1.0)
+    equivalencia_litros = Column(Numeric(12, 3), nullable=True, default=None)
     usa_conversion = Column(Boolean, default=False)
     unidad_venta = Column(String(20), default="unidad")
     factor_conversion = Column(Numeric(12, 3), default=1.0)
@@ -116,6 +118,38 @@ class Producto(Base):
     historial_precios = relationship("HistorialPrecio", back_populates="producto")
     categoria = relationship("Categoria")
     proveedor = relationship("Proveedor")
+    componentes_venta = relationship(
+        "ProductoComponenteVenta",
+        foreign_keys="ProductoComponenteVenta.producto_principal_id",
+        back_populates="producto_principal",
+        cascade="all, delete-orphan",
+    )
+
+
+class ProductoComponenteVenta(Base):
+    __tablename__ = "producto_componentes_venta"
+    __table_args__ = (
+        UniqueConstraint('producto_principal_id', 'producto_componente_id', name='uq_producto_componente_venta'),
+        Index('ix_producto_componentes_principal', 'producto_principal_id'),
+        Index('ix_producto_componentes_componente', 'producto_componente_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    producto_principal_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    producto_componente_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    cantidad_por_unidad = Column(Numeric(12, 3), nullable=False, default=1)
+    esta_activo = Column(Boolean, default=True)
+    creado_en = Column(DateTime, server_default=func.now())
+
+    producto_principal = relationship("Producto", foreign_keys=[producto_principal_id], back_populates="componentes_venta")
+    producto_componente = relationship("Producto", foreign_keys=[producto_componente_id])
+
+    @property
+    def producto_componente_nombre(self):
+        return self.producto_componente.nombre if self.producto_componente else None
+
+    @property
+    def producto_componente_codigo(self):
+        return self.producto_componente.codigo if self.producto_componente else None
 
 
 class HistorialPrecio(Base):
@@ -139,6 +173,8 @@ class Stock(Base):
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     cantidad = Column(Numeric(12, 3), nullable=False, default=0)
+    alerta_ignorada = Column(Boolean, default=False, server_default=text("false"))
+    alerta_ignorada_en = Column(DateTime, nullable=True)
     actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
     producto = relationship("Producto")
     almacen = relationship("Almacen")
@@ -235,6 +271,9 @@ class MovimientoStock(Base):
     numero_factura = Column(String(50))
     creado_en = Column(DateTime, server_default=func.now())
 
+    producto = relationship("Producto")
+    almacen = relationship("Almacen")
+
 class OperacionSecuencia(Base):
     __tablename__ = "operaciones_secuencia"
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
@@ -290,3 +329,43 @@ class ConsumoBase(Base):
 
     producto = relationship("Producto")
     almacen = relationship("Almacen")
+
+
+class ConteoFisico(Base):
+    __tablename__ = "conteos_fisicos"
+    __table_args__ = (
+        Index('ix_conteos_fisicos_almacen_creado', 'almacen_id', 'creado_en'),
+        Index('ix_conteos_fisicos_estado', 'estado'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
+    estado = Column(String(20), nullable=False, default="borrador")
+    numero = Column(String(30), nullable=True)
+    nota = Column(Text)
+    creado_en = Column(DateTime, server_default=func.now())
+    actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    iniciado_en = Column(DateTime)
+    completado_en = Column(DateTime)
+    anulado_en = Column(DateTime)
+
+    almacen = relationship("Almacen")
+    usuario = relationship("Usuario")
+    detalles = relationship("ConteoFisicoDetalle", back_populates="conteo", cascade="all, delete-orphan")
+
+
+class ConteoFisicoDetalle(Base):
+    __tablename__ = "conteos_fisicos_detalle"
+    __table_args__ = (
+        Index('ix_conteos_fisicos_detalle_conteo', 'conteo_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    conteo_id = Column(UUID(as_uuid=True), ForeignKey("conteos_fisicos.id"), nullable=False)
+    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    stock_sistema = Column(Numeric(12, 3), nullable=False, default=0)
+    cantidad_contada = Column(Numeric(12, 3), nullable=True)
+    diferencia = Column(Numeric(12, 3), nullable=True)
+
+    conteo = relationship("ConteoFisico", back_populates="detalles")
+    producto = relationship("Producto")

@@ -1,4 +1,4 @@
-import { Component, OnInit, ViewChild, ChangeDetectorRef } from '@angular/core';
+import { Component, OnDestroy, OnInit, ViewChild, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
@@ -24,6 +24,8 @@ import { ProveedorDialog } from './proveedor-dialog';
 import { AuthService } from '../../services/auth.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { LiveRefreshService } from '../../services/live-refresh.service';
+import { Subscription } from 'rxjs';
 
 @Component({
   selector: 'app-personas',
@@ -38,11 +40,12 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
   templateUrl: './personas.html',
   styleUrls: ['./personas.scss']
 })
-export class Personas implements OnInit {
+export class Personas implements OnInit, OnDestroy {
   selectedTab = 0;
   searchFocused = false;
   searchText = '';
   currentUserRole: string = '';
+  private liveSub?: Subscription;
 
   private _allUsuarios: Usuario[] = [];
   usuariosDataSource = new MatTableDataSource<Usuario>();
@@ -63,7 +66,8 @@ export class Personas implements OnInit {
     private dialog: MatDialog,
     private snackBar: MatSnackBar,
     private cdRef: ChangeDetectorRef,
-    public authService: AuthService
+    public authService: AuthService,
+    private liveRefresh: LiveRefreshService
   ) {}
 
   canEditar(): boolean { return this.authService.canModuleAction('personas', 'editar'); }
@@ -108,6 +112,30 @@ export class Personas implements OnInit {
     } else if (this.canVerProveedores()) {
       this.selectedTab = 2;
     }
+
+    this.liveSub = this.liveRefresh.register({
+      events: [
+        'usuario_creado', 'usuario_actualizado', 'usuario_eliminado',
+        'rol_creado', 'rol_actualizado', 'rol_eliminado',
+        'cliente_creado', 'cliente_actualizado', 'cliente_estado_actualizado', 'cliente_eliminado',
+        'proveedor_creado', 'proveedor_actualizado', 'proveedor_eliminado',
+      ],
+      scopes: ['usuarios', 'roles', 'clientes', 'proveedores'],
+      refresh: () => this.refreshLive(),
+    });
+  }
+
+  ngOnDestroy() {
+    this.liveSub?.unsubscribe();
+  }
+
+  private refreshLive() {
+    if (this.canVerUsuarios()) {
+      this.loadUsuarios();
+      this.loadRoles();
+    }
+    if (this.canVerClientes()) this.loadClientes();
+    if (this.canVerProveedores()) this.loadProveedores();
   }
 
   onTabChange(index: number) {

@@ -89,64 +89,121 @@
   align-items: center;
 }
 
-.kpi-row {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-  padding: 0 24px 20px;
+.solicitudes-panel {
+  margin: 0 24px 16px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
 
-  @media (max-width: 480px) {
+  @media (max-width: 768px) {
+    margin: 0 12px 16px;
+  }
+}
+
+.solicitudes-toggle {
+  width: 100%;
+  border: 0;
+  padding: 12px 14px;
+  background: linear-gradient(90deg, #111827, #374151);
+  color: var(--white);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.solicitudes-list {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  background: var(--surface);
+}
+
+.solicitud-card {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  padding: 12px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+
+  @media (max-width: 760px) {
     grid-template-columns: 1fr;
   }
 }
 
-.kpi-card {
-  background: var(--white);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 14px 16px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
+.solicitud-main {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
 
-.kpi-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #F0FDF4;
-  mat-icon {
-    color: #16A34A;
-    font-size: 20px;
+  p {
+    margin: 0;
+    color: var(--text2);
+    font-size: 0.84rem;
   }
 }
 
-.kpi-body {
-  min-width: 0;
+.solicitud-topline,
+.solicitud-meta,
+.solicitud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.kpi-label {
-  font-size: 0.72rem;
+.solicitud-actions {
+  justify-content: flex-end;
+  align-content: start;
+}
+
+.solicitud-meta {
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 0.78rem;
+
+  span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  mat-icon {
+    width: 16px;
+    height: 16px;
+    font-size: 16px;
+  }
 }
 
-.kpi-value {
-  font-size: 1.3rem;
-  font-weight: 700;
-  color: var(--text);
-  line-height: 1.2;
-}
-
-.kpi-sub {
+.solicitud-tipo,
+.solicitud-estado {
+  padding: 4px 8px;
+  border-radius: 999px;
   font-size: 0.7rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.solicitud-tipo {
+  background: #E0E7FF;
+  color: #3730A3;
+}
+
+.solicitud-estado {
+  background: var(--bg);
   color: var(--muted);
 }
+
+.estado-pendiente { background: #FEF3C7; color: #92400E; }
+.estado-en_revision { background: #DBEAFE; color: #1D4ED8; }
+.estado-aprobada,
+.estado-ejecutada { background: #D1FAE5; color: #065F46; }
+.estado-rechazada,
+.estado-cancelada { background: #FEE2E2; color: #991B1B; }
 
 .main-card {
   background: var(--white);
@@ -657,7 +714,6 @@
 
 @media (max-width: 900px) {
   .page-header { padding: 18px 12px 14px; }
-  .kpi-row { padding: 0 12px 16px; }
   .toolbar-left,
   .toolbar-right,
   .w-48,
@@ -1167,6 +1223,35 @@
   .solicitud-actions button {
     flex: 1 1 100%;
     justify-content: center;
+  }
+}
+
+.solicitud-revision-nota {
+  padding: 12px;
+  border: 1px solid var(--border, #E5E7EB);
+  border-radius: 10px;
+  margin-bottom: 14px;
+
+  small {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted, #6B7280);
+    font-weight: 700;
+  }
+
+  p {
+    margin: 6px 0 0;
+    font-size: 0.92rem;
+    color: var(--text1, #111827);
+    white-space: pre-wrap;
+    line-height: 1.5;
+  }
+
+  .solicitud-revision-respuesta {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border, #E5E7EB);
   }
 }
 }
