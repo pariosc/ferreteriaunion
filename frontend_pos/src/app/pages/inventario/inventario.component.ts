@@ -1516,12 +1516,23 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.productoForm.equivalencia_litros = value;
   }
 
+  private escapeHtml(value: unknown): string {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   imprimirEtiqueta() {
     const codigo = this.productoForm.codigo_barras;
     if (!codigo) return;
 
     const nombre = this.productoForm.nombre || this.productoForm.codigo || '';
     const nombreCorto = nombre.length > 30 ? nombre.substring(0, 28) + '…' : nombre;
+    const nombreCortoSeguro = this.escapeHtml(nombreCorto);
+    const codigoSeguro = this.escapeHtml(codigo);
 
     const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     try {
@@ -1545,7 +1556,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }
 
     w.document.write(`
-      <html><head><title>Etiqueta - ${nombreCorto}</title>
+      <html><head><title>Etiqueta - ${nombreCortoSeguro}</title>
       <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -1588,9 +1599,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
       <div class="page">
         ${Array(18).fill(null).map(() => `
           <div class="etiqueta">
-            <div class="nombre">${nombreCorto}</div>
+            <div class="nombre">${nombreCortoSeguro}</div>
             ${barcodeSvg}
-            <div class="codigo">${codigo}</div>
+            <div class="codigo">${codigoSeguro}</div>
           </div>
         `).join('')}
       </div>
@@ -1605,6 +1616,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
     const input = event.target as HTMLInputElement;
     if (input.files && input.files[0]) {
       const file = input.files[0];
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        this.toast('Solo se permiten imágenes JPG, PNG o WebP', 'error');
+        input.value = '';
+        return;
+      }
       if (file.size > 5 * 1024 * 1024) {
         this.toast('La imagen no debe superar 5 MB', 'error');
         input.value = '';

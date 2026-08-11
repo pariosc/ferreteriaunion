@@ -140,8 +140,6 @@ export class Operaciones implements OnDestroy {
     if (saved['historialBusqueda']) this.historialBusqueda.set(saved['historialBusqueda']);
     if (saved['historialOrdenar']) this.historialOrdenar.set(saved['historialOrdenar']);
     if (saved['historialOrdenDir']) this.historialOrdenDir.set(saved['historialOrdenDir']);
-    if (saved['historialFechaInicio']) this.historialFechaInicio.set(new Date(saved['historialFechaInicio']));
-    if (saved['historialFechaFin']) this.historialFechaFin.set(new Date(saved['historialFechaFin']));
   }
 
   productos = signal<Producto[]>([]);

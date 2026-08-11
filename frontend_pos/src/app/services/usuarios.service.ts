@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { map } from 'rxjs/operators';
 
 export interface Permiso {
   id: string;
@@ -101,7 +102,9 @@ export class UsuariosService {
   }
 
   getRoles(): Observable<Rol[]> {
-    return this.http.get<Rol[]>(`${this.apiUrl}/roles`);
+    return this.http.get<Rol[]>(`${this.apiUrl}/roles`).pipe(
+      map(roles => (roles || []).filter(rol => (rol.nombre || '').toLowerCase() !== 'almacenista'))
+    );
   }
 
   createRol(rol: { nombre: string; descripcion?: string; permisos: string[] }): Observable<Rol> {

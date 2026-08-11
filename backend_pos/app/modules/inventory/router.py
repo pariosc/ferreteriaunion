@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 from decimal import Decimal
 from datetime import datetime, time as dt_time, timedelta
 import os
-import shutil
 
 from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_to_local_iso as to_local_iso
 
@@ -24,6 +23,23 @@ from app.modules.auth.models import Usuario
 from app.modules.notifications.helpers import notificar_admins, enviar_notificacion_ws
 
 router = APIRouter(prefix="/inventory", tags=["Inventory"])
+
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+
+
+def _detect_image_extension(header: bytes, content_type: str | None) -> str | None:
+    if header.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "webp"
+    return None
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
@@ -984,17 +1000,32 @@ def subir_imagen_producto(
     if not producto:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
     
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Solo se permiten archivos de imagen")
-    
-    ext = file.filename.split(".")[-1] if "." in file.filename else "jpg"
+    if file.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Solo se permiten imágenes JPG, PNG o WebP")
+
+    header = file.file.read(32)
+    file.file.seek(0)
+    ext = _detect_image_extension(header, file.content_type)
+    if ext not in ALLOWED_IMAGE_TYPES.values():
+        raise HTTPException(status_code=400, detail="El archivo no parece ser una imagen válida")
+
     filename = f"{producto_id}.{ext}"
     static_dir = os.path.join(os.path.dirname(__file__), "..", "..", "static", "productos")
     os.makedirs(static_dir, exist_ok=True)
     filepath = os.path.join(static_dir, filename)
-    
-    with open(filepath, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+
+    bytes_written = 0
+    try:
+        with open(filepath, "wb") as f:
+            while chunk := file.file.read(1024 * 1024):
+                bytes_written += len(chunk)
+                if bytes_written > IMAGE_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="La imagen es demasiado grande (máx. 5 MB)")
+                f.write(chunk)
+    except Exception:
+        if os.path.exists(filepath):
+            os.remove(filepath)
+        raise
     
     imagen_url = f"/static/productos/{filename}"
     producto.imagen_url = imagen_url

@@ -5875,7 +5875,7 @@ return {
     const atendido = (this.authService.getUser()?.nombreCompleto || this.authService.getUser()?.username || '').trim();
 
     const html = `<!DOCTYPE html><html><head>
-<title>Proforma ${cliente?.nombre_completo || 'Consumidor Final'}</title>
+<title>Proforma ${this.escapeHtml(cliente?.nombre_completo || 'Consumidor Final')}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   @media print {
@@ -5923,14 +5923,14 @@ return {
 <div class="sin-valor">Documento sin valor fiscal</div>
 <div class="meta-grid">
   <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(orden.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-  <div class="meta-box"><label>Atendido por</label><span>${atendido || '—'}</span></div>
+  <div class="meta-box"><label>Atendido por</label><span>${this.escapeHtml(atendido || '—')}</span></div>
   <div class="meta-box"><label>Cant. Items</label><span>${items.length}</span></div>
 </div>
 ${cliente ? `
 <div class="meta-grid">
-  <div class="meta-box"><label>Cliente</label><span>${cliente.nombre_completo}</span></div>
-  ${cliente.nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${cliente.nit}</span></div>` : `<div class="meta-box"></div>`}
-  ${cliente.telefono ? `<div class="meta-box"><label>Teléfono</label><span>${cliente.telefono}</span></div>` : `<div class="meta-box"></div>`}
+  <div class="meta-box"><label>Cliente</label><span>${this.escapeHtml(cliente.nombre_completo)}</span></div>
+  ${cliente.nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${this.escapeHtml(cliente.nit)}</span></div>` : `<div class="meta-box"></div>`}
+  ${cliente.telefono ? `<div class="meta-box"><label>Teléfono</label><span>${this.escapeHtml(cliente.telefono)}</span></div>` : `<div class="meta-box"></div>`}
 </div>` : ''}
 <table>
   <thead><tr>
@@ -5939,7 +5939,7 @@ ${cliente ? `
   <tbody>
     ${items.map((i: any, idx: number) => `<tr>
       <td>${idx + 1}</td>
-      <td>${i.producto?.nombre || 'Producto'}${i.nota_adicional ? `<br><small style="color:#555">${i.nota_adicional}</small>` : ''}</td>
+      <td>${this.escapeHtml(i.producto?.nombre || 'Producto')}${i.nota_adicional ? `<br><small style="color:#555">${this.escapeHtml(i.nota_adicional)}</small>` : ''}</td>
       <td>${this.formatearCantidadTicket(i.producto || null, i.cantidad)}</td>
       <td>Bs ${Number(i.precioUnitario).toFixed(2)}</td>
       <td class="text-right">Bs ${Number(i.subtotal).toFixed(2)}</td>
@@ -5980,7 +5980,7 @@ ${cliente ? `
     const atendido = (this.authService.getUser()?.nombreCompleto || this.authService.getUser()?.username || '').trim();
 
     const html = `<!DOCTYPE html><html><head>
-<title>Proforma ${cliente?.nombre_completo || 'Consumidor Final'}</title>
+<title>Proforma ${this.escapeHtml(cliente?.nombre_completo || 'Consumidor Final')}</title>
 <style>
   @media print {
     @page { size: 80mm auto; margin: 3mm; }
@@ -6012,15 +6012,15 @@ ${cliente ? `
   </div>
   <div class="line"></div>
   <div>Fecha: ${new Date(orden.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
-  <div>Atendido: ${atendido || '-'}</div>
-  <div>Cliente: ${cliente?.nombre_completo || 'Consumidor Final'}</div>
-  ${cliente?.nit ? `<div>NIT/CI: ${cliente.nit}</div>` : ''}
-  ${cliente?.telefono ? `<div>Tel: ${cliente.telefono}</div>` : ''}
+  <div>Atendido: ${this.escapeHtml(atendido || '-')}</div>
+  <div>Cliente: ${this.escapeHtml(cliente?.nombre_completo || 'Consumidor Final')}</div>
+  ${cliente?.nit ? `<div>NIT/CI: ${this.escapeHtml(cliente.nit)}</div>` : ''}
+  ${cliente?.telefono ? `<div>Tel: ${this.escapeHtml(cliente.telefono)}</div>` : ''}
   <div class="line"></div>
   ${items.map((i: any, idx: number) => `<div class="item">
-    <div class="item-name">${idx + 1}. ${i.producto?.nombre || 'Producto'}</div>
+    <div class="item-name">${idx + 1}. ${this.escapeHtml(i.producto?.nombre || 'Producto')}</div>
     <div class="row"><span>${this.formatearCantidadTicket(i.producto || null, i.cantidad)} x Bs ${Number(i.precioUnitario).toFixed(2)}</span><span class="right">Bs ${Number(i.subtotal).toFixed(2)}</span></div>
-    ${i.nota_adicional ? `<div class="item-note">Nota: ${i.nota_adicional}</div>` : ''}
+    ${i.nota_adicional ? `<div class="item-note">Nota: ${this.escapeHtml(i.nota_adicional)}</div>` : ''}
   </div>`).join('')}
   <div class="line"></div>
   <div class="row"><span>Subtotal:</span><span class="right">Bs ${subtotal.toFixed(2)}</span></div>
@@ -6285,12 +6285,21 @@ ${cliente ? `
     return this.formatCantidad(qty);
   }
 
+  private escapeHtml(value: unknown): string {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   imprimirRecibo() {
     const clienteNombre = this.getClienteNombre();
     const filas = this.carrito.map(i => {
       const nota = this.getNotaVentaItem(i);
-      const notaLine = nota ? `<div class="row nota-row"><span>Nota: ${nota}</span></div>` : '';
-      return `<div class="row"><span>${this.formatearCantidadTicket(i.producto, i.cantidad)} ${i.producto.nombre}</span><span>Bs ${Number(i.subtotal).toFixed(2)}</span></div>${notaLine}`;
+      const notaLine = nota ? `<div class="row nota-row"><span>Nota: ${this.escapeHtml(nota)}</span></div>` : '';
+      return `<div class="row"><span>${this.formatearCantidadTicket(i.producto, i.cantidad)} ${this.escapeHtml(i.producto.nombre)}</span><span>Bs ${Number(i.subtotal).toFixed(2)}</span></div>${notaLine}`;
     }).join('');
 
     const html = `
@@ -6307,7 +6316,7 @@ ${cliente ? `
   <div class="line"></div>
   <div>N° Orden: ${this.numeroOrden}</div>
   <div>Fecha: ${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
-  <div>Cliente: ${clienteNombre}</div>
+  <div>Cliente: ${this.escapeHtml(clienteNombre)}</div>
   <div class="line"></div>
   ${filas}
   <div class="line"></div>
@@ -6317,7 +6326,7 @@ ${cliente ? `
   <div class="line"></div>
   <div class="row total"><span>TOTAL A COBRAR:</span><span>Bs ${this.total.toFixed(2)}</span></div>
   <div class="line"></div>
-  <div class="row"><span>Método:</span><span>${this.metodoPago.toUpperCase()}</span></div>
+  <div class="row"><span>Método:</span><span>${this.escapeHtml(this.metodoPago.toUpperCase())}</span></div>
   <div class="row"><span>Recibido:</span><span>Bs ${Number(this.montoRecibido ?? 0).toFixed(2)}</span></div>
   <div class="row"><span>Cambio:</span><span>Bs ${this.cambioCalc().toFixed(2)}</span></div>
   <div class="line"></div>
@@ -6543,7 +6552,7 @@ imprimirTicketVenta(detalle: any) {
     const acuentaAplicado = Number(detalle.acuenta_aplicado || 0);
     const totalCobrado = Number(detalle.total || 0);
     const html = `<!DOCTYPE html><html><head>
-<title>Ticket ${detalle.numero_nota}</title>
+<title>Ticket ${this.escapeHtml(detalle.numero_nota)}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   @media print {
@@ -6575,16 +6584,16 @@ imprimirTicketVenta(detalle: any) {
   <p>Matizado de Pinturas Automotrices</p>
 </div>
 <div class="fiscal-label">Recibo sin valor fiscal</div>
-<div class="nota-label">— ${detalle.numero_nota} —</div>
+<div class="nota-label">— ${this.escapeHtml(detalle.numero_nota)} —</div>
 <div class="info-row"><strong>Fecha:</strong><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-<div class="info-row"><strong>Atendido:</strong><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || '-'}</span></div>
-${detalle.cliente_nombre ? `<div class="info-row"><strong>Cliente:</strong><span>${detalle.cliente_nombre}</span></div>` : ''}
-${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${detalle.cliente_nit}</span></div>` : ''}
+<div class="info-row"><strong>Atendido:</strong><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || '-')}</span></div>
+${detalle.cliente_nombre ? `<div class="info-row"><strong>Cliente:</strong><span>${this.escapeHtml(detalle.cliente_nombre)}</span></div>` : ''}
+${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${this.escapeHtml(detalle.cliente_nit)}</span></div>` : ''}
 <div class="divider"></div>
 <div class="item-row"><strong>DESCRIPCION</strong><strong class="item-price">IMPORTE</strong></div>
 ${items.map((i: any) => `
 <div class="item-row">
-  <span class="item-name">${this.formatearCantidadTicket(this.productos().find(p => p.id === i.producto_id) || null, i.cantidad)} ${(i.producto_nombre || i.producto_id).substring(0, 22)}</span>
+  <span class="item-name">${this.formatearCantidadTicket(this.productos().find(p => p.id === i.producto_id) || null, i.cantidad)} ${this.escapeHtml((i.producto_nombre || i.producto_id).substring(0, 22))}</span>
   <span class="item-price">Bs ${Number(i.subtotal).toFixed(2)}</span>
 </div>`).join('')}
 <div class="divider"></div>
@@ -6596,7 +6605,7 @@ ${items.map((i: any) => `
   <div class="total-row grand-total"><span>TOTAL COBRADO:</span><span>Bs ${totalCobrado.toFixed(2)}</span></div>
 </div>
 <div class="divider"></div>
-<div class="info-row"><strong>Metodo:</strong><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
+<div class="info-row"><strong>Metodo:</strong><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
 <div class="footer">
   <p>Gracias por su compra!</p>
   <p><strong>Recibo sin valor fiscal</strong></p>
@@ -6624,7 +6633,7 @@ ${items.map((i: any) => `
     const acuentaAplicado = Number(detalle.acuenta_aplicado || 0);
     const totalCobrado = Number(detalle.total || 0);
 const html = `<!DOCTYPE html><html><head>
-<title>Nota de Venta ${detalle.numero_nota}</title>
+<title>Nota de Venta ${this.escapeHtml(detalle.numero_nota)}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   @media print {
@@ -6666,16 +6675,16 @@ const html = `<!DOCTYPE html><html><head>
   </div>
 </div>
 <div class="doc-title">NOTA DE VENTA</div>
-<div class="doc-subtitle">N. ${detalle.numero_nota}${detalle.anulada ? ' — ANULADA' : ''}</div>
+<div class="doc-subtitle">N. ${this.escapeHtml(detalle.numero_nota)}${detalle.anulada ? ' — ANULADA' : ''}</div>
 <div class="meta-grid">
   <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-  <div class="meta-box"><label>Atendido por</label><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema'}</span></div>
-  <div class="meta-box"><label>Metodo de Pago</label><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
+  <div class="meta-box"><label>Atendido por</label><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema')}</span></div>
+  <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
 </div>
 ${detalle.cliente_nombre ? `
 <div class="meta-grid">
-  <div class="meta-box"><label>Cliente</label><span>${detalle.cliente_nombre}</span></div>
-  ${detalle.cliente_nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${detalle.cliente_nit}</span></div>` : '<div class="meta-box"></div>'}
+  <div class="meta-box"><label>Cliente</label><span>${this.escapeHtml(detalle.cliente_nombre)}</span></div>
+  ${detalle.cliente_nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${this.escapeHtml(detalle.cliente_nit)}</span></div>` : '<div class="meta-box"></div>'}
   <div class="meta-box"><label>Cant. Items</label><span>${items.length}</span></div>
 </div>` : ''}
 <table>
@@ -6685,7 +6694,7 @@ ${detalle.cliente_nombre ? `
   <tbody>
     ${items.map((i: any, idx: number) => `<tr>
       <td>${idx + 1}</td>
-      <td>${i.producto_nombre || i.producto_id}${i.nota_adicional ? `<br><small style="color:#555">${i.nota_adicional}</small>` : ''}</td>
+      <td>${this.escapeHtml(i.producto_nombre || i.producto_id)}${i.nota_adicional ? `<br><small style="color:#555">${this.escapeHtml(i.nota_adicional)}</small>` : ''}</td>
       <td>${this.formatearCantidadTicket(this.productos().find(p => p.id === i.producto_id) || null, i.cantidad)}</td>
       <td>Bs ${Number(i.precio_unitario).toFixed(2)}</td>
       <td class="text-right">Bs ${Number(i.subtotal).toFixed(2)}</td>

@@ -243,6 +243,12 @@ Usar helpers de `app.core.scope`:
 - El paquete de cliente vive en `entrega-cliente/`; `build-images.sh` construye imágenes, `export-images.sh` genera `saavedra-pos-images.tar` y `docker-compose.prod.yml` consume esas imágenes importadas.
 - Scripts Linux de entrega deben calcular `BASE_DIR` desde su ubicación, no depender de `/opt/saavedra-pos` salvo en los `.bat` de Windows.
 - En `.bat` de entrega editar solo variables iniciales `WSL_DISTRO`, `WSL_USER` y `POS_DIR` si el cliente usa valores distintos.
+- Producción para pocos usuarios internos debe preferir Tailscale/MagicDNS: `FRONTEND_HTTP_BIND=127.0.0.1:8080`, `ALLOWED_ORIGINS=https://NOMBRE-MAQUINA.TAILNET.ts.net` y `tailscale serve --https=443 http://127.0.0.1:8080`.
+- En producción el backend debe quedar interno (`expose: 8000`), no publicado con `ports`.
+- Restore de BD debe quedar apagado por defecto con `ENABLE_DB_RESTORE=false`; activarlo solo durante una restauración controlada y volver a apagarlo.
+- Backups automáticos/manuales deben permanecer dentro de raíces permitidas por `BACKUP_ALLOWED_ROOTS`. Modo simple USB Windows/WSL: `BACKUP_ALLOWED_ROOTS=/app/backups,/mnt`, `BACKUP_HOST_MOUNT_PATH=/mnt`, y en la app pegar rutas como `/mnt/e/RespaldosPOS`.
+- Alternativa USB más cerrada: montar `BACKUP_USB_HOST_PATH=/mnt/e/RespaldosPOS` y usar `/app/backups/usb` en la app.
+- La checklist operativa final vive en `DEPLOYMENT_CHECKLIST.md`; usarla antes de entregar una instalación.
 
 ## Migraciones E Índices
 
@@ -286,6 +292,13 @@ Usar helpers de `app.core.scope`:
 - Se removió el buscador del navbar.
 - Se ajustó Docker Compose para que backend use `db:5432` dentro del contenedor.
 - Se agregó volumen Docker persistente `product_images_pos` para imágenes de productos en compose base y compose de entrega cliente.
+- Se agregó CORS configurable por entorno con `ALLOWED_ORIGINS` y headers de seguridad en `frontend_pos/nginx.conf`.
+- Se endureció creación/reset de usuarios para generar contraseñas temporales aleatorias, no basadas en nombre de usuario.
+- Se agregó guía Tailscale/MagicDNS (`backend_pos/deploy/TAILSCALE.md`) y checklist de seguridad/despliegue (`SECURITY_DEPLOYMENT.md`, `DEPLOYMENT_CHECKLIST.md`).
+- Se protegió restore de base de datos con `ENABLE_DB_RESTORE=false` por defecto.
+- Se restringieron rutas de backup con `BACKUP_ALLOWED_ROOTS`; para USB Windows/WSL se permite modo simple pegando rutas `/mnt/...` si `BACKUP_HOST_MOUNT_PATH=/mnt`.
+- Se endureció subida de imágenes de productos: solo JPG/PNG/WebP reales por firma de archivo, máximo 5 MB, con limpieza de archivos parciales.
+- Se escapó HTML dinámico en tickets, notas, proformas, comprobantes de preparados y etiquetas para evitar inyección al usar `document.write`.
 
 ### Entregas y despliegue
 - Se actualizó paquete `entrega-cliente` para Windows 10 Pro + WSL2 con scripts portables, variables `.bat` editables y ZIP regenerado con imágenes Docker exportadas.

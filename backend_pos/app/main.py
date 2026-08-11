@@ -34,6 +34,7 @@ from app.modules.delivery.router import router as delivery_router
 from app.core.audit import setup_audit, reset_current_user
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
+from app.core.config import settings
 
 # Metadata de la API
 app = FastAPI(
@@ -65,12 +66,7 @@ async def cleanup_audit_context(request: Request, call_next):
 # ── MIDDLEWARE CORS OFICIAL ────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:4200",
-        "http://127.0.0.1:4200",
-        "https://localhost:4200",
-        "https://127.0.0.1:4200",
-    ],
+    allow_origins=settings.allowed_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

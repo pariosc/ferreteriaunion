@@ -731,6 +731,15 @@ imprimirTicket(venta: any) {
     });
   }
 
+  private escapeHtml(value: unknown): string {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   private generarTicketHtml(detalle: any) {
     const items = detalle.detalles || [];
     const subtotal = Number(detalle.subtotal || (detalle.total + (detalle.descuento || 0)));
@@ -738,7 +747,7 @@ imprimirTicket(venta: any) {
       ? subtotal * Number(detalle.descuento) / 100
       : Number(detalle.descuento || 0);
     const html = `<!DOCTYPE html><html><head>
-<title>Ticket ${detalle.numero_nota}</title>
+<title>Ticket ${this.escapeHtml(detalle.numero_nota)}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   @media print {
@@ -769,16 +778,16 @@ imprimirTicket(venta: any) {
   <p>Matizado de Pinturas Automotrices</p>
 </div>
 <div class="fiscal-label">Recibo sin valor fiscal</div>
-<div class="nota-label">— ${detalle.numero_nota} —</div>
+<div class="nota-label">— ${this.escapeHtml(detalle.numero_nota)} —</div>
 <div class="info-row"><strong>Fecha:</strong><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-<div class="info-row"><strong>Atendido:</strong><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || '-'}</span></div>
-${detalle.cliente_nombre ? `<div class="info-row"><strong>Cliente:</strong><span>${detalle.cliente_nombre}</span></div>` : ''}
-${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${detalle.cliente_nit}</span></div>` : ''}
+<div class="info-row"><strong>Atendido:</strong><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || '-')}</span></div>
+${detalle.cliente_nombre ? `<div class="info-row"><strong>Cliente:</strong><span>${this.escapeHtml(detalle.cliente_nombre)}</span></div>` : ''}
+${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${this.escapeHtml(detalle.cliente_nit)}</span></div>` : ''}
 <div class="divider"></div>
 <div class="item-row"><strong>DESCRIPCION</strong><strong class="item-price">IMPORTE</strong></div>
 ${items.map((i: any) => `
 <div class="item-row">
-  <span class="item-name">${i.cantidad} x ${(i.producto_nombre || i.producto_id || '').substring(0, 22)}</span>
+  <span class="item-name">${this.escapeHtml(i.cantidad)} x ${this.escapeHtml((i.producto_nombre || i.producto_id || '').substring(0, 22))}</span>
   <span class="item-price">Bs ${Number(i.subtotal || 0).toFixed(2)}</span>
 </div>`).join('')}
 <div class="divider"></div>
@@ -788,7 +797,7 @@ ${items.map((i: any) => `
   <div class="total-row grand-total"><span>TOTAL:</span><span>Bs ${Number(detalle.total || 0).toFixed(2)}</span></div>
 </div>
 <div class="divider"></div>
-<div class="info-row"><strong>Metodo:</strong><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
+<div class="info-row"><strong>Metodo:</strong><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
 <div class="footer">
   <p>Gracias por su compra!</p>
   <p><strong>Recibo sin valor fiscal</strong></p>
@@ -806,7 +815,7 @@ ${items.map((i: any) => `
       ? subtotal * Number(detalle.descuento) / 100
       : Number(detalle.descuento || 0);
     const html = `<!DOCTYPE html><html><head>
-<title>Nota de Venta ${detalle.numero_nota}</title>
+<title>Nota de Venta ${this.escapeHtml(detalle.numero_nota)}</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   @media print {
@@ -848,16 +857,16 @@ ${items.map((i: any) => `
   </div>
 </div>
 <div class="doc-title">NOTA DE VENTA</div>
-<div class="doc-subtitle">N. ${detalle.numero_nota}${detalle.anulada ? ' — ANULADA' : ''}</div>
+<div class="doc-subtitle">N. ${this.escapeHtml(detalle.numero_nota)}${detalle.anulada ? ' — ANULADA' : ''}</div>
 <div class="meta-grid">
   <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-  <div class="meta-box"><label>Atendido por</label><span>${detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema'}</span></div>
-  <div class="meta-box"><label>Metodo de Pago</label><span>${(detalle.metodo_pago || 'efectivo').toUpperCase()}</span></div>
+  <div class="meta-box"><label>Atendido por</label><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema')}</span></div>
+  <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
 </div>
 ${detalle.cliente_nombre ? `
 <div class="meta-grid">
-  <div class="meta-box"><label>Cliente</label><span>${detalle.cliente_nombre}</span></div>
-  ${detalle.cliente_nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${detalle.cliente_nit}</span></div>` : '<div class="meta-box"></div>'}
+  <div class="meta-box"><label>Cliente</label><span>${this.escapeHtml(detalle.cliente_nombre)}</span></div>
+  ${detalle.cliente_nit ? `<div class="meta-box"><label>NIT / C.I.</label><span>${this.escapeHtml(detalle.cliente_nit)}</span></div>` : '<div class="meta-box"></div>'}
   <div class="meta-box"><label>Cant. Items</label><span>${items.length}</span></div>
 </div>` : ''}
 <table>
@@ -867,8 +876,8 @@ ${detalle.cliente_nombre ? `
   <tbody>
     ${items.map((i: any, idx: number) => `<tr>
       <td>${idx + 1}</td>
-      <td>${i.producto_nombre || i.producto_id || ''}${i.nota_adicional ? `<br><small style="color:#555">${i.nota_adicional}</small>` : ''}</td>
-      <td>${i.cantidad}</td>
+      <td>${this.escapeHtml(i.producto_nombre || i.producto_id || '')}${i.nota_adicional ? `<br><small style="color:#555">${this.escapeHtml(i.nota_adicional)}</small>` : ''}</td>
+      <td>${this.escapeHtml(i.cantidad)}</td>
       <td>Bs ${Number(i.precio_unitario || 0).toFixed(2)}</td>
       <td class="text-right">Bs ${Number(i.subtotal || 0).toFixed(2)}</td>
     </tr>`).join('')}

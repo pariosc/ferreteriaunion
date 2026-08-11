@@ -37,6 +37,24 @@ BACKUP_CONFIG_KEYS = {
 }
 
 
+def _resolve_backup_path(path: str) -> Path:
+    try:
+        return Path(path).expanduser().resolve(strict=False)
+    except RuntimeError:
+        raise HTTPException(status_code=400, detail="Ruta de respaldo inválida")
+
+
+def _validate_backup_directory(directory: str) -> str:
+    target = _resolve_backup_path(directory)
+    allowed_roots = [_resolve_backup_path(root) for root in settings.backup_allowed_roots_list]
+    if not allowed_roots:
+        raise HTTPException(status_code=500, detail="No hay rutas permitidas para respaldos")
+    if not any(target == root or root in target.parents for root in allowed_roots):
+        allowed = ", ".join(str(root) for root in allowed_roots)
+        raise HTTPException(status_code=400, detail=f"La ruta de respaldo debe estar dentro de: {allowed}")
+    return str(target)
+
+
 class AdminPasswordRequest(BaseModel):
     password: str
 
@@ -245,7 +263,7 @@ def _validate_backup_settings(data: BackupSettingsRequest) -> BackupSettingsRequ
     days = sorted(set(int(d) for d in data.days))
     if not days or any(d < 0 or d > 6 for d in days):
         raise HTTPException(status_code=400, detail="Seleccione al menos un día válido")
-    data.directory = data.directory.strip()
+    data.directory = _validate_backup_directory(data.directory.strip())
     data.time = f"{hour:02d}:{minute:02d}"
     data.days = days
     return data
@@ -280,7 +298,7 @@ def _generate_backup_file(directory: str) -> tuple[str, int]:
     if not db_url:
         raise HTTPException(500, detail="DATABASE_URL no está configurada en el entorno")
 
-    target_dir = Path(directory).expanduser()
+    target_dir = Path(_validate_backup_directory(directory))
     target_dir.mkdir(parents=True, exist_ok=True)
     if not target_dir.is_dir():
         raise HTTPException(500, detail="La ruta configurada no es un directorio")
@@ -428,6 +446,8 @@ async def restaurar_backup(
     current_user: Usuario = Depends(get_current_user),
 ): 
     _require_admin(current_user, "Solo el administrador puede restaurar respaldos")
+    if not settings.ENABLE_DB_RESTORE:
+        raise HTTPException(status_code=403, detail="Restauración deshabilitada en este servidor")
     if not verify_password(password, str(current_user.password_hash)):
         raise HTTPException(status_code=403, detail="Contraseña de administrador incorrecta")
     admin_id = str(current_user.id)

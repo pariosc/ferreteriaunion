@@ -545,6 +545,15 @@ export class PreparadosPage implements OnDestroy {
     this.router.navigate([this.getBaseRoute() + '/ventas']);
   }
 
+  private escapeHtml(value: unknown): string {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   imprimirComprobantePreparado(o: OrdenPreparado) {
     const total = Number(o.total || 0);
     const anticipo = Number(o.monto_a_cuenta || 0);
@@ -552,7 +561,7 @@ export class PreparadosPage implements OnDestroy {
     const fecha = o.creado_en ? new Date(o.creado_en) : new Date();
     const metodo = (o.metodo_pago_adelanto || '-').toUpperCase();
     const html = `<!DOCTYPE html><html><head>
-<title>Comprobante Preparado #${o.numero_preparado}</title>
+<title>Comprobante Preparado #${this.escapeHtml(o.numero_preparado)}</title>
 <style>
   @media print { @page { size: 80mm auto; margin: 3mm; } body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
   * { box-sizing: border-box; }
@@ -579,27 +588,27 @@ export class PreparadosPage implements OnDestroy {
   <div class="line"></div>
   <div class="row"><span>Nro:</span><span class="right">#${String(o.numero_preparado).padStart(3, '0')}</span></div>
   <div class="row"><span>Fecha:</span><span class="right">${fecha.toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-  <div class="row"><span>Estado:</span><span class="right">${this.estadoLabel(o.estado)}</span></div>
+  <div class="row"><span>Estado:</span><span class="right">${this.escapeHtml(this.estadoLabel(o.estado))}</span></div>
   <div class="line"></div>
-  <div><span class="label">Cliente:</span> ${o.cliente_nombre}</div>
-  ${o.cliente_telefono ? `<div><span class="label">Tel:</span> ${o.cliente_telefono}</div>` : ''}
+  <div><span class="label">Cliente:</span> ${this.escapeHtml(o.cliente_nombre)}</div>
+  ${o.cliente_telefono ? `<div><span class="label">Tel:</span> ${this.escapeHtml(o.cliente_telefono)}</div>` : ''}
   <div class="line"></div>
   <div><span class="label">Preparado:</span></div>
-  <div>${o.descripcion_preparado}</div>
-  ${o.categoria_nombre ? `<div>Tipo: ${o.categoria_nombre}</div>` : ''}
-  ${o.producto_nombre ? `<div>Color general: ${o.producto_nombre}${o.producto_codigo ? ' - ' + o.producto_codigo : ''}</div>` : ''}
-  ${o.codigo_color ? `<div>Codigo: ${o.codigo_color}</div>` : ''}
+  <div>${this.escapeHtml(o.descripcion_preparado)}</div>
+  ${o.categoria_nombre ? `<div>Tipo: ${this.escapeHtml(o.categoria_nombre)}</div>` : ''}
+  ${o.producto_nombre ? `<div>Color general: ${this.escapeHtml(o.producto_nombre)}${o.producto_codigo ? ' - ' + this.escapeHtml(o.producto_codigo) : ''}</div>` : ''}
+  ${o.codigo_color ? `<div>Codigo: ${this.escapeHtml(o.codigo_color)}</div>` : ''}
   <div class="row"><span>Cantidad:</span><span class="right">${Number(o.cantidad || 0).toFixed(3).replace(/\.?0+$/, '')} L</span></div>
-  <div class="row"><span>Medida:</span><span class="right">${o.unidad || '-'}</span></div>
+  <div class="row"><span>Medida:</span><span class="right">${this.escapeHtml(o.unidad || '-')}</span></div>
   <div class="line"></div>
   <div class="row"><span>Total preparado:</span><span class="right">Bs ${total.toFixed(2)}</span></div>
   <div class="row"><span>Anticipo recibido:</span><span class="right">Bs ${anticipo.toFixed(2)}</span></div>
-  ${anticipo > 0 ? `<div class="row"><span>Metodo anticipo:</span><span class="right">${metodo}</span></div>` : ''}
+  ${anticipo > 0 ? `<div class="row"><span>Metodo anticipo:</span><span class="right">${this.escapeHtml(metodo)}</span></div>` : ''}
   <div class="row total"><span>Saldo pendiente:</span><span class="right">Bs ${saldo.toFixed(2)}</span></div>
   <div class="line"></div>
   ${o.hora_recogida_estimada ? `<div><span class="label">Recojo estimado:</span> ${new Date(o.hora_recogida_estimada).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>` : ''}
-  ${o.encargado_nombre ? `<div><span class="label">Encargado:</span> ${o.encargado_nombre}</div>` : ''}
-  ${o.nota ? `<div class="note"><span class="label">Nota:</span> ${o.nota}</div>` : ''}
+  ${o.encargado_nombre ? `<div><span class="label">Encargado:</span> ${this.escapeHtml(o.encargado_nombre)}</div>` : ''}
+  ${o.nota ? `<div class="note"><span class="label">Nota:</span> ${this.escapeHtml(o.nota)}</div>` : ''}
   <div class="footer">Conserve este comprobante para retirar su preparado.</div>
 </body></html>`;
     const w = window.open('', '_blank');

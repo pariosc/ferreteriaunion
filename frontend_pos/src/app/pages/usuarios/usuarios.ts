@@ -18,6 +18,7 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { Usuario, UsuariosService } from '../../services/usuarios.service';
 import { UsuarioDialog } from './usuario-dialog';
 import { RolesManagerDialog } from './roles-manager-dialog';
+import { TempPasswordDialog } from './temp-password-dialog';
 import { AuthService } from '../../services/auth.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
@@ -206,7 +207,6 @@ import { Subscription } from 'rxjs';
 
     .rol-admin { background: rgba(232, 0, 14, 0.1); color: #E8000E; }
     .rol-vendedor { background: rgba(100, 100, 100, 0.15); color: #B0B0B0; }
-    .rol-almacenista { background: rgba(100, 100, 100, 0.15); color: #B0B0B0; }
   `]
 })
 export class Usuarios implements OnInit, OnDestroy {
@@ -262,6 +262,14 @@ export class Usuarios implements OnInit, OnDestroy {
     });
   }
 
+  private openTempPasswordDialog(title: string, username: string | undefined, password: string) {
+    this.dialog.open(TempPasswordDialog, {
+      width: '460px',
+      disableClose: true,
+      data: { title, username, password }
+    });
+  }
+
   applyFilter(event: Event) {
     const filterValue = (event.target as HTMLInputElement).value;
     this.dataSource.filter = filterValue.trim().toLowerCase();
@@ -296,7 +304,7 @@ export class Usuarios implements OnInit, OnDestroy {
         } else {
           this.usuariosService.createUsuario(result).subscribe((usuarioCreado) => {
             this.loadUsuarios();
-            this.snackBar.open(`Usuario creado. Contraseña temporal: ${usuarioCreado.temp_password}. Debe cambiarla al ingresar.`, 'Cerrar', { duration: 12000 });
+            this.openTempPasswordDialog('Usuario creado', usuarioCreado.nombre_usuario, usuarioCreado.temp_password);
           });
         }
       }
@@ -324,7 +332,7 @@ export class Usuarios implements OnInit, OnDestroy {
       if (!confirmed) return;
       this.usuariosService.resetPassword(usuario.id).subscribe({
         next: (res) => {
-          this.snackBar.open(`Contraseña reseteada. Temporal: ${res.temp_password}. Debe cambiarla al ingresar.`, 'Cerrar', { duration: 12000 });
+          this.openTempPasswordDialog('Contraseña reseteada', usuario.nombre_usuario, res.temp_password);
         },
         error: (err) => this.snackBar.open(getErrorMessage(err, 'Error al resetear la contraseña'), 'Cerrar', { duration: 4000 })
       });

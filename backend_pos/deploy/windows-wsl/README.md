@@ -58,6 +58,12 @@ Editar valores reales.
 bash start.sh
 ```
 
+Antes de entregar en produccion, seguir tambien la checklist:
+
+```text
+DEPLOYMENT_CHECKLIST.md
+```
+
 ## 4. Aplicar migraciones
 
 ```bash
@@ -68,6 +74,21 @@ bash migrate.sh
 
 - En la PC del cliente: `http://localhost`
 - En otro dispositivo de la red: `http://IP_DE_LA_PC`
+
+### Acceso por Tailscale
+
+Para pocos usuarios internos y sin dominio publico, usar Tailscale. Ver guia completa en:
+
+```text
+backend_pos/deploy/TAILSCALE.md
+```
+
+En ese modo se recomienda configurar en `.env`:
+
+```env
+FRONTEND_HTTP_BIND=127.0.0.1:8080
+ALLOWED_ORIGINS=https://NOMBRE-MAQUINA.TAILNET.ts.net
+```
 
 ## 6. Comandos de soporte
 
@@ -102,6 +123,58 @@ docker compose -f docker-compose.prod.yml logs -f
 ```
 
 ## 7. Respaldo automatico
+
+### Respaldo desde la app a un flash USB
+
+Modo simple recomendado para Windows/WSL: copiar la ruta del USB visible desde WSL y pegarla en la app.
+
+Si el flash aparece en Windows como unidad `E:`, desde WSL normalmente sera:
+
+```text
+/mnt/e
+```
+
+Entonces puedes crear una carpeta en el flash, por ejemplo `RespaldosPOS`, y en la app usar:
+
+```text
+/mnt/e/RespaldosPOS
+```
+
+Para este modo, `.env` debe tener:
+
+```env
+BACKUP_ALLOWED_ROOTS=/app/backups,/mnt
+BACKUP_HOST_MOUNT_PATH=/mnt
+```
+
+Antes de levantar Docker, verificar que la ruta exista y corresponda al flash. Si la ruta no existe, Docker podria crear una carpeta local con ese nombre y el respaldo no quedaria en el USB.
+
+Alternativa mas cerrada: montar solo una carpeta especifica del USB:
+
+```env
+BACKUP_USB_HOST_PATH=/mnt/e/RespaldosPOS
+BACKUP_ALLOWED_ROOTS=/app/backups
+```
+
+Y en la app usar:
+
+```text
+/app/backups/usb
+```
+
+Ejemplos utiles:
+
+- Linux/WSL con USB montado manualmente: `/mnt/usb-pos`
+- USB visible en Windows como unidad E: `/mnt/e/RespaldosPOS`
+- Carpeta local de Windows accesible desde WSL: `/mnt/c/RespaldosPOS`
+
+La restauracion de base de datos queda apagada por seguridad:
+
+```env
+ENABLE_DB_RESTORE=false
+```
+
+Para restaurar, cambiar temporalmente a `true`, reiniciar el backend, restaurar, y volver a dejarlo en `false`.
 
 ### Script Linux dentro de WSL
 

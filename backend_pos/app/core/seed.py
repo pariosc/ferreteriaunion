@@ -51,9 +51,6 @@ ROLES_BASE = [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "caja_abrir", "caja_cerrar",
         "operaciones", "stock_ajustar", "preparados", "calculadora", "solicitudes",
     ]},
-    {"nombre": "almacenista", "descripcion": "Encargado de bodega", "permisos": [
-        "dashboard", "inventario", "operaciones", "stock_ajustar",
-    ]},
     {"nombre": "delivery", "descripcion": "Delivery de proformas", "permisos": [
         "delivery", "delivery_proformas",
     ]},
@@ -86,6 +83,13 @@ def seed_permisos(db: Session):
 
 def seed_roles(db: Session):
     seed_permisos(db)
+
+    legacy_almacenista = get_rol_by_nombre(db, "almacenista")
+    if legacy_almacenista:
+        usuarios_asignados = db.query(Usuario).filter(Usuario.rol_id == legacy_almacenista.id).first()
+        if not usuarios_asignados:
+            db.delete(legacy_almacenista)
+            db.flush()
 
     for r in ROLES_BASE:
         existe = get_rol_by_nombre(db, r["nombre"])

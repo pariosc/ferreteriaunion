@@ -171,7 +171,7 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
     if existente:
         raise HTTPException(status_code=400, detail="Usuario o correo ya existe")
     
-    temp_password = usuario.nombre_usuario
+    temp_password = generate_temporary_password()
 
     # El usuario debe cambiarla en su primer ingreso.
     debe_cambiar = True
@@ -347,7 +347,7 @@ def toggle_activo(usuario_id: UUID, background_tasks: BackgroundTasks, db: Sessi
 def listar_roles(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_perm(current_user, "personas", "No autorizado: roles")
     from sqlalchemy.orm import selectinload
-    return db.query(models.Rol).options(selectinload(models.Rol.permisos)).all()
+    return db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.nombre != "almacenista").all()
 
 @router.post("/roles", response_model=schemas.Rol, status_code=status.HTTP_201_CREATED)
 def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
@@ -437,7 +437,7 @@ def reset_password(usuario_id: UUID, db: Session = Depends(get_db), current_user
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     
-    temp_password = usuario.nombre_usuario
+    temp_password = generate_temporary_password()
     usuario.password_hash = get_password_hash(temp_password)
     usuario.debe_cambiar_password = True
     db.commit()

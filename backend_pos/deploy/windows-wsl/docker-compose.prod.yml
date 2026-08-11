@@ -29,6 +29,9 @@ services:
     environment:
       DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
       SECRET_KEY: ${SECRET_KEY}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      ENABLE_DB_RESTORE: ${ENABLE_DB_RESTORE:-false}
+      BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
       WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-false}
       WHATSAPP_MODE: ${WHATSAPP_MODE:-manual}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
@@ -37,11 +40,13 @@ services:
       WHATSAPP_TEMPLATE_PREPARADO_LISTO: ${WHATSAPP_TEMPLATE_PREPARADO_LISTO:-preparado_listo}
       WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-es}
       WHATSAPP_DEFAULT_COUNTRY_CODE: ${WHATSAPP_DEFAULT_COUNTRY_CODE:-591}
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     volumes:
       - product_images_pos:/app/app/static/productos
       - backups_pos:/app/backups
+      - ${BACKUP_USB_HOST_PATH:-backups_usb_disabled}:/app/backups/usb
+      - ${BACKUP_HOST_MOUNT_PATH:-backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
     depends_on:
       db:
         condition: service_healthy
@@ -53,7 +58,7 @@ services:
     container_name: pos_frontend
     restart: always
     ports:
-      - "80:80"
+      - "${FRONTEND_HTTP_BIND:-80}:80"
     depends_on:
       - backend
     networks:
@@ -63,6 +68,8 @@ volumes:
   postgres_data_pos:
   product_images_pos:
   backups_pos:
+  backups_usb_disabled:
+  backups_host_disabled:
 
 networks:
   pos_network:

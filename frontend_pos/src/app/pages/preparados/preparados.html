@@ -187,6 +187,7 @@
       <div class="card-top">
         <div>
           <span class="order-num">#{{ o.numero_preparado | number:'3.0-0' }}</span>
+          <p class="created-at" *ngIf="o.creado_en"><mat-icon>schedule</mat-icon> {{ o.creado_en | date:'dd/MM/yyyy HH:mm' }}</p>
           <h3>{{ o.cliente_nombre }}</h3>
           <p class="phone">{{ o.cliente_telefono || 'Sin teléfono' }}</p>
         </div>
