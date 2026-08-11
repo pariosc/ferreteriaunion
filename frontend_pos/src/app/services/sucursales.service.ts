@@ -97,6 +97,7 @@ export class SucursalesService {
 
   invalidateAlmacenes(): void {
     this.almacenesCache.clear();
-    this.cacheInvalidation.invalidateMany(['almacenes', 'stock']);
+    this.sucursalesCache.clear();
+    this.cacheInvalidation.invalidateMany(['almacenes', 'sucursales', 'stock']);
   }
 }

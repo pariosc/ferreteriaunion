@@ -228,6 +228,14 @@ def _validar_almacen_principal(db: Session, sucursal_id: UUID, almacen_id: UUID 
         raise HTTPException(status_code=400, detail="El almacén principal debe pertenecer a la sucursal y estar activo")
 
 
+def _limpiar_almacen_principal_si_corresponde(db: Session, almacen_id: UUID) -> models.Sucursal | None:
+    sucursal = db.query(models.Sucursal).filter(models.Sucursal.almacen_principal_id == almacen_id).first()
+    if not sucursal:
+        return None
+    sucursal.almacen_principal_id = None
+    return sucursal
+
+
 def _operacion_borrador_to_dict(db: Session, borrador: models.OperacionBorrador):
     usuarios = db.query(Usuario).filter(Usuario.id.in_([uid for uid in [borrador.usuario_id, borrador.revisado_por] if uid])).all()
     nombres = {u.id: (u.nombre_completo or u.nombre_usuario) for u in usuarios}
@@ -423,9 +431,11 @@ def desactivar_almacen(almacen_id: UUID, background_tasks: BackgroundTasks, db: 
         models.Sucursal.almacen_principal_id == almacen_id,
     ).first()
     if principal:
-        raise HTTPException(status_code=400, detail="No se puede desactivar el almacén principal. Seleccione otro almacén principal primero.")
+        principal.almacen_principal_id = None
     db_almacen.esta_activo = False
     db.commit()
+    if principal:
+        background_tasks.add_task(manager.broadcast, "sucursal_actualizada", {"sucursal_id": str(principal.id), "usuario_id": str(current_user.id)})
     background_tasks.add_task(manager.broadcast, "almacen_eliminado", {"almacen_id": str(almacen_id), "sucursal_id": str(db_almacen.sucursal_id), "usuario_id": str(current_user.id)})
     return None
 
@@ -438,14 +448,8 @@ def actualizar_almacen(almacen_id: UUID, almacen: schemas.AlmacenUpdate, backgro
     assert_almacen_access(db, current_user, almacen_id)
 
     data = almacen.model_dump(exclude_unset=True)
-    principal = db.query(models.Sucursal).filter(
-        models.Sucursal.id == db_almacen.sucursal_id,
-        models.Sucursal.almacen_principal_id == almacen_id,
-    ).first()
-    if principal and data.get('esta_activo') is False:
-        raise HTTPException(status_code=400, detail="No se puede desactivar el almacén principal. Seleccione otro almacén principal primero.")
-    if principal and data.get('sucursal_id') and data['sucursal_id'] != db_almacen.sucursal_id:
-        raise HTTPException(status_code=400, detail="No se puede mover el almacén principal a otra sucursal. Seleccione otro almacén principal primero.")
+    limpiar_principal = data.get('esta_activo') is False or (data.get('sucursal_id') and data['sucursal_id'] != db_almacen.sucursal_id)
+    principal_actualizada = _limpiar_almacen_principal_si_corresponde(db, almacen_id) if limpiar_principal else None
     
     # Si se está actualizando la sucursal, validar que esté activa
     if almacen.sucursal_id is not None:
@@ -462,6 +466,8 @@ def actualizar_almacen(almacen_id: UUID, almacen: schemas.AlmacenUpdate, backgro
         setattr(db_almacen, key, value)
     db.commit()
     db.refresh(db_almacen)
+    if principal_actualizada:
+        background_tasks.add_task(manager.broadcast, "sucursal_actualizada", {"sucursal_id": str(principal_actualizada.id), "usuario_id": str(current_user.id)})
     background_tasks.add_task(manager.broadcast, "almacen_actualizado", {"almacen_id": str(db_almacen.id), "sucursal_id": str(db_almacen.sucursal_id), "usuario_id": str(current_user.id)})
     return db_almacen
 
