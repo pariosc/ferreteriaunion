@@ -24,7 +24,7 @@ class Rol(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     nombre = Column(String(50), unique=True, nullable=False)
     descripcion = Column(Text)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
     
     permisos = relationship("Permiso", secondary=rol_permisos)
     usuarios = relationship("Usuario", back_populates="rol")
@@ -42,8 +42,8 @@ class Usuario(Base):
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"))
     esta_activo = Column(Boolean, default=True)
     debe_cambiar_password = Column(Boolean, default=False)
-    creado_en = Column(DateTime, server_default=func.now())
-    actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     rol = relationship("Rol", back_populates="usuarios")
     sucursal = relationship("Sucursal")

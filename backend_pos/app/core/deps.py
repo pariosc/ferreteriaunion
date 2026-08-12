@@ -25,6 +25,8 @@ def _decode_user_from_token(token: str, db: Session) -> Usuario:
 
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("type", "access") != "access":
+            raise credentials_exception
         usuario_id = payload.get("sub")
         if usuario_id is None:
             raise credentials_exception

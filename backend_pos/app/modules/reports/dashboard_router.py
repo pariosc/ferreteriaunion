@@ -9,7 +9,7 @@ import json
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import require_user_sucursal
-from app.core.timezone import TZ, local_day_to_utc_range
+from app.core.timezone import TZ, local_day_to_utc_range, utc_now
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
 from app.modules.inventory.models import Stock, Producto, Almacen, Categoria
@@ -51,7 +51,7 @@ def _get_period_range(period: str) -> tuple[datetime, datetime]:
     else:
         start_date = today.replace(day=1)
     start, _ = local_day_to_utc_range(start_date)
-    return start, datetime.utcnow()
+    return start, utc_now()
 
 
 def _get_prev_period_range(period: str) -> tuple[datetime, datetime]:
@@ -373,7 +373,7 @@ def get_dashboard(
     # NOTE: evitamos retornar cache aqui porque el dashboard incluye valores editables
     # (meta/penalizacion) y el UI espera reflejar cambios inmediatamente.
 
-    now = datetime.utcnow()
+    now = utc_now()
     six_month_month = now.month - 5
     six_month_year = now.year
     while six_month_month < 1:

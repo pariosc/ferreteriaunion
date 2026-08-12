@@ -943,8 +943,10 @@ export interface OrdenEnEspera {
           <div class="desc-input-wrap">
             <button class="desc-toggle" [class.active]="descuentoTipo === 'bs'" (click)="setDescuentoTipo('bs')" [disabled]="!canVender()">Bs</button>
             <button class="desc-toggle" [class.active]="descuentoTipo === '%'" (click)="toggleDescuentoTipo()" [disabled]="!canVender()">%</button>
-            <input type="number" [ngModel]="descuento ?? ''"
+            <input type="text" inputmode="decimal" [ngModel]="descuentoInput"
               (ngModelChange)="onDescuentoChange($event)"
+              (focus)="descuentoInputFocused = true"
+              (blur)="onDescuentoBlur()"
               class="desc-input" placeholder="0" min="0" [disabled]="!canVender()"
               [max]="descuentoTipo === '%' ? (descuentoMaximoPorcentaje > 0 ? descuentoMaximoPorcentaje : 100) : (descuentoMaximoPorcentaje > 0 ? subtotal * descuentoMaximoPorcentaje / 100 : subtotal)">
             <span class="desc-preview" *ngIf="descuento && descuentoTipo === '%'">
@@ -4085,6 +4087,7 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
         this.descuento = +(this.subtotal * this.descuentoMaximoPorcentaje / 100).toFixed(2);
       }
     }
+    this.sincronizarDescuentoInput();
     this.actualizarMetaPosSession();
   }
 
@@ -4095,11 +4098,16 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     if (tipo === 'bs' && this.descuentoMaximoPorcentaje > 0 && this.descuento && this.descuento > (this.subtotal * this.descuentoMaximoPorcentaje / 100)) {
       this.descuento = +(this.subtotal * this.descuentoMaximoPorcentaje / 100).toFixed(2);
     }
+    this.sincronizarDescuentoInput();
     this.actualizarMetaPosSession();
   }
 
   onDescuentoChange(value: any) {
-    const num = value ? +value : null;
+    const raw = String(value ?? '');
+    this.descuentoInput = raw;
+    const normalized = raw.replace(',', '.').trim();
+    const num = normalized === '' ? null : Number(normalized);
+    if (num !== null && !Number.isFinite(num)) return;
     if (num !== null && this.descuentoMaximoPorcentaje > 0 && !this.authService.isAdmin()) {
       if (this.descuentoTipo === '%') {
         this.descuento = Math.min(num, this.descuentoMaximoPorcentaje);
@@ -4110,7 +4118,25 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     } else {
       this.descuento = num;
     }
+    this.programarActualizarMetaPosSession();
+  }
+
+  onDescuentoBlur() {
+    this.descuentoInputFocused = false;
+    this.sincronizarDescuentoInput();
     this.actualizarMetaPosSession();
+  }
+
+  private sincronizarDescuentoInput() {
+    this.descuentoInput = this.descuento == null ? '' : String(Number(this.descuento));
+  }
+
+  private programarActualizarMetaPosSession() {
+    if (this.descuentoMetaTimer) clearTimeout(this.descuentoMetaTimer);
+    this.descuentoMetaTimer = setTimeout(() => {
+      this.descuentoMetaTimer = null;
+      this.actualizarMetaPosSession();
+    }, 350);
   }
 
   @ViewChild('searchInput') searchInput!: ElementRef<HTMLInputElement>;
@@ -4122,6 +4148,9 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   categoriaSeleccionada = 'todos';
   metodoPago = 'efectivo';
  descuento: number | null = null;
+  descuentoInput = '';
+  descuentoInputFocused = false;
+  private descuentoMetaTimer: ReturnType<typeof setTimeout> | null = null;
   descuentoTipo: 'bs' | '%' = 'bs';
   descuentoMaximoPorcentaje = 0;
   margenMinimoGlobalPorcentaje = 0;
@@ -4280,6 +4309,7 @@ productos = signal<Producto[]>([]);
     this.clienteSearchSub?.unsubscribe();
     if (this.liquidFocusTimer) clearTimeout(this.liquidFocusTimer);
     if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
+    if (this.descuentoMetaTimer) clearTimeout(this.descuentoMetaTimer);
     if (this._scannerRemoteTimer) clearInterval(this._scannerRemoteTimer);
     if (this.toastTimer) clearTimeout(this.toastTimer);
     if (this.toastShowTimer) clearTimeout(this.toastShowTimer);
@@ -4427,6 +4457,7 @@ productos = signal<Producto[]>([]);
       if (data.descuento !== null && data.descuento !== undefined) {
         this.descuento = data.descuento;
         this.descuentoTipo = data.descuentoTipo || 'bs';
+        this.sincronizarDescuentoInput();
       }
       this.metodoPago = data.metodoPago || 'efectivo';
 
@@ -4517,6 +4548,7 @@ productos = signal<Producto[]>([]);
     if (saved.descuento !== null && saved.descuento !== undefined) {
       this.descuento = saved.descuento;
       this.descuentoTipo = (saved.descuentoTipo || 'bs') as 'bs' | '%';
+      this.sincronizarDescuentoInput();
     }
     this.metodoPago = saved.metodoPago || 'efectivo';
     this.deliveryNombreReferencial = saved.deliveryNombreReferencial || '';
@@ -4640,6 +4672,7 @@ return {
     this.posSession = session;
     this.metodoPago = session.metodo_pago || 'efectivo';
     this.descuento = session.descuento ?? null;
+    if (!this.descuentoInputFocused) this.sincronizarDescuentoInput();
     this.descuentoTipo = (session.descuento_tipo || 'bs') as 'bs' | '%';
 
     const tieneItems = (session.items || []).length > 0;
@@ -5848,6 +5881,7 @@ return {
     if (orden.descuento !== null) {
       this.descuento = orden.descuento;
       this.descuentoTipo = orden.descuentoTipo;
+      this.sincronizarDescuentoInput();
     }
     this.metodoPago = orden.metodoPago;
     this.showOrdenesModal = false;
@@ -6191,6 +6225,12 @@ ${cliente ? `
     const sessionToCancel = cancelRemote ? this.posSession : null;
     this.carrito = [];
     this.descuento = null;
+    this.descuentoInput = '';
+    this.descuentoInputFocused = false;
+    if (this.descuentoMetaTimer) {
+      clearTimeout(this.descuentoMetaTimer);
+      this.descuentoMetaTimer = null;
+    }
     this.descuentoTipo = 'bs';
     this.montoRecibido = null;
     this.clienteSeleccionado = null;
@@ -6533,6 +6573,12 @@ ${cliente ? `
   private limpiarCaja() {
     this.carrito = [];
     this.descuento = null;
+    this.descuentoInput = '';
+    this.descuentoInputFocused = false;
+    if (this.descuentoMetaTimer) {
+      clearTimeout(this.descuentoMetaTimer);
+      this.descuentoMetaTimer = null;
+    }
     this.descuentoTipo = 'bs';
     this.montoRecibido = null;
     this.clienteSeleccionado = null;

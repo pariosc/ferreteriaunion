@@ -2,7 +2,8 @@ import asyncio
 import json
 from typing import Set
 from fastapi import WebSocket
-from datetime import datetime
+
+from app.core.timezone import utc_now
 
 
 class WebSocketManager:
@@ -32,7 +33,7 @@ class WebSocketManager:
                     'sucursal_id': sucursal_id,
                     'permisos': permisos or [],
                     'is_admin': is_admin,
-                    'connected_at': datetime.utcnow().isoformat()
+                    'connected_at': utc_now().isoformat()
                 })
 
     async def disconnect(self, websocket: WebSocket):

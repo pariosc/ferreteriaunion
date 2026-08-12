@@ -14,7 +14,7 @@ from app.core.scope import (
     assert_almacen_access, get_allowed_almacen_ids, is_admin, require_user_sucursal,
     assert_sucursal_access
 )
-from app.core.timezone import local_day_to_utc_range as _local_day_to_utc_range, TZ
+from app.core.timezone import local_day_to_utc_range as _local_day_to_utc_range, TZ, utc_now
 from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import (
@@ -69,7 +69,7 @@ def _cantidad_producto(cantidad_ingresada: Decimal, unidad_ingreso: str, equival
 
 def _to_local_dt(utc_dt: datetime | None) -> datetime:
     if utc_dt is None:
-        utc_dt = datetime.utcnow()
+        utc_dt = utc_now()
     if utc_dt.tzinfo is None:
         utc_dt = utc_dt.replace(tzinfo=timezone.utc)
     return utc_dt.astimezone(TZ)
@@ -95,7 +95,7 @@ def registrar_consumo_maquina(
     mensajes = []
     detalles_resp = []
 
-    consumo_fecha = data.fecha or date.today()
+    consumo_fecha = data.fecha or utc_now().astimezone(TZ).date()
 
     try:
         for item in data.items:
@@ -351,7 +351,7 @@ def anular_consumo_maquina(
             if movimiento.anulado:
                 raise HTTPException(status_code=400, detail="El movimiento de stock asociado ya está anulado")
             movimiento.anulado = True
-            movimiento.anulado_en = datetime.utcnow()
+            movimiento.anulado_en = utc_now()
             movimiento.anulado_por = current_user.id
             movimiento.anulado_motivo = motivo
 
@@ -363,7 +363,7 @@ def anular_consumo_maquina(
                 stock_reg.cantidad += consumo.cantidad
 
     consumo.anulado = True
-    consumo.anulado_en = datetime.utcnow()
+    consumo.anulado_en = utc_now()
     consumo.anulado_por = current_user.id
     consumo.anulado_motivo = motivo
 

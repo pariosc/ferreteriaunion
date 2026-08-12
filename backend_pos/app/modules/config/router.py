@@ -12,6 +12,7 @@ from cachetools import TTLCache
 from app.core.deps import get_current_user
 from app.core.config import settings
 from app.core.security import verify_password
+from app.core.timezone import utc_now
 from app.modules.auth.models import Usuario
 from sqlalchemy.orm import Session
 from app.core.database import get_db, SessionLocal
@@ -334,6 +335,16 @@ def _generate_backup_file(directory: str) -> tuple[str, int]:
     return str(filepath), filepath.stat().st_size
 
 
+def _append_bytes(path: str, content: bytes) -> None:
+    with open(path, "ab") as f:
+        f.write(content)
+
+
+def _remove_file(path: str) -> None:
+    if os.path.exists(path):
+        os.remove(path)
+
+
 def parse_postgres_dsn(db_url: str) -> tuple[list[str], dict[str, str]]:
     parsed = urlparse(db_url)
     if parsed.scheme not in {"postgresql", "postgres"}:
@@ -359,6 +370,7 @@ def parse_postgres_dsn(db_url: str) -> tuple[list[str], dict[str, str]]:
 def descargar_backup(
     request: Request,
     body: AdminPasswordRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ): 
@@ -373,6 +385,7 @@ def descargar_backup(
     filepath, _ = _generate_backup_file(tempfile.gettempdir())
 
     BACKUP_COOLDOWN[admin_id] = True
+    background_tasks.add_task(_remove_file, filepath)
 
     return FileResponse(
         filepath,
@@ -473,19 +486,22 @@ async def restaurar_backup(
     conn_args, env = parse_postgres_dsn(db_url)
 
     temp_dir = tempfile.gettempdir()
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = utc_now().strftime("%Y%m%d_%H%M%S")
     temp_file = os.path.join(temp_dir, f"restore_{timestamp}.dump")
 
     try:
-        content = await file.read()
-        with open(temp_file, "wb") as f:
-            f.write(content)
+        bytes_written = 0
+        while chunk := await file.read(1024 * 1024):
+            bytes_written += len(chunk)
+            if bytes_written > 100 * 1024 * 1024:
+                raise HTTPException(413, detail="El archivo es demasiado grande (máx. 100 MB)")
+            await asyncio.to_thread(_append_bytes, temp_file, chunk)
     except Exception as e:
         raise HTTPException(500, detail=f"Error al guardar archivo temporal: {str(e)}")
 
     try:
         probe_cmd = [get_psql_path(), "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();"] + conn_args
-        subprocess.run(probe_cmd, capture_output=True, text=True, timeout=60, env=env)
+        await asyncio.to_thread(subprocess.run, probe_cmd, capture_output=True, text=True, timeout=60, env=env)
 
         # Reuse conn_args but remove -d flag for pg_restore
         restore_conn_args = []
@@ -508,7 +524,8 @@ async def restaurar_backup(
             temp_file,
         ] + restore_conn_args
 
-        result = subprocess.run(
+        result = await asyncio.to_thread(
+            subprocess.run,
             restore_cmd,
             capture_output=True,
             text=True,
@@ -533,7 +550,7 @@ async def restaurar_backup(
         "status": "ok",
         "message": "Base de datos restaurada correctamente",
         "filename": file.filename,
-        "restored_at": datetime.now().isoformat(),
+        "restored_at": utc_now().isoformat(),
     }
 
 
@@ -559,7 +576,7 @@ async def backup_scheduler_loop():
             if cfg.get("last_auto_run_date") == today:
                 continue
             try:
-                filepath, size = _generate_backup_file(cfg["directory"])
+                filepath, size = await asyncio.to_thread(_generate_backup_file, cfg["directory"])
                 _set_config(db, BACKUP_CONFIG_KEYS["last_run_date"], today)
                 _set_config(db, BACKUP_CONFIG_KEYS["last_auto_run_date"], today)
                 _set_config(db, BACKUP_CONFIG_KEYS["last_run_at"], now.isoformat())

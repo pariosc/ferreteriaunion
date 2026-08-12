@@ -21,5 +21,5 @@ class MensajeWhatsApp(Base):
     estado = Column(String(20), nullable=False, default="pendiente")
     provider_message_id = Column(String(120), nullable=True)
     error = Column(Text, nullable=True)
-    creado_en = Column(DateTime, nullable=False, server_default=func.now())
-    enviado_en = Column(DateTime, nullable=True)
+    creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    enviado_en = Column(DateTime(timezone=True), nullable=True)

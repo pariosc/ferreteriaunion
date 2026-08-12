@@ -12,4 +12,4 @@ class ConfiguracionSistema(Base):
     clave = Column(String(100), unique=True, nullable=False)
     valor = Column(Text, nullable=True)
     descripcion = Column(String(250), nullable=True)
-    actualizado_en = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+    actualizado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())

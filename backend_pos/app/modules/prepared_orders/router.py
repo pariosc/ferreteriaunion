@@ -1,4 +1,3 @@
-from datetime import datetime, date
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
@@ -10,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_sucursal_access, is_admin, require_user_sucursal
-from app.core.timezone import local_day_to_utc_range, utc_to_local_iso
+from app.core.timezone import TZ, local_day_to_utc_range, utc_now, utc_to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Categoria, Producto
@@ -263,7 +262,7 @@ def listar_ordenes(
         models.OrdenPreparado.numero_preparado.desc(),
     ).limit(500).all()
 
-    today_start, today_end = local_day_to_utc_range(date.today())
+    today_start, today_end = local_day_to_utc_range(utc_now().astimezone(TZ).date())
     base = db.query(models.OrdenPreparado)
     if scoped_sucursal:
         base = base.filter(models.OrdenPreparado.sucursal_id == scoped_sucursal)
@@ -431,7 +430,7 @@ def cambiar_estado(orden_id: UUID, estado: str, background_tasks: BackgroundTask
     orden = _get_orden(db, current_user, orden_id)
     if orden.estado == "anulado":
         raise HTTPException(status_code=400, detail="No se puede cambiar una orden anulada")
-    now = datetime.utcnow()
+    now = utc_now()
     orden.estado = estado
     if estado == "en_preparacion":
         orden.preparado_por = current_user.id
@@ -480,7 +479,7 @@ def marcar_cobrado(orden_id: UUID, data: schemas.CerrarPreparadoRequest, backgro
     if orden.estado == "anulado":
         raise HTTPException(status_code=400, detail="No se puede cobrar una orden anulada")
     orden.cobrado = True
-    orden.cobrado_en = orden.cobrado_en or datetime.utcnow()
+    orden.cobrado_en = orden.cobrado_en or utc_now()
     if data.venta_id:
         venta = db.query(Venta).filter(Venta.id == data.venta_id).first()
         if venta:
@@ -499,7 +498,7 @@ def anular_orden(orden_id: UUID, data: schemas.AnularPreparadoRequest, backgroun
     if orden.estado == "anulado":
         return _to_response(_attach_whatsapp(db, orden))
     orden.estado = "anulado"
-    orden.anulado_en = datetime.utcnow()
+    orden.anulado_en = utc_now()
     orden.anulado_por = current_user.id
     orden.motivo_anulacion = data.motivo
     db.commit()

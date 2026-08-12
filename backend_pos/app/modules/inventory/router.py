@@ -10,7 +10,7 @@ from decimal import Decimal
 from datetime import datetime, time as dt_time, timedelta
 import os
 
-from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_to_local_iso as to_local_iso
+from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_now, utc_to_local_iso as to_local_iso
 
 import io
 from app.core.database import get_db
@@ -25,6 +25,7 @@ from app.modules.notifications.helpers import notificar_admins, enviar_notificac
 router = APIRouter(prefix="/inventory", tags=["Inventory"])
 
 IMAGE_MAX_BYTES = 5 * 1024 * 1024
+EXCEL_MAX_BYTES = 10 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": "jpg",
     "image/png": "png",
@@ -652,9 +653,13 @@ def importar_productos_excel(
     
     if not file.filename.endswith('.xlsx'):
         raise HTTPException(status_code=400, detail="El archivo debe ser .xlsx")
+    if file.size and file.size > EXCEL_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="El Excel es demasiado grande (máx. 10 MB)")
     
     try:
         contents = file.file.read()
+        if len(contents) > EXCEL_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="El Excel es demasiado grande (máx. 10 MB)")
         workbook = load_workbook(io.BytesIO(contents))
         sheet = workbook.active
         
@@ -1346,7 +1351,7 @@ def ignorar_alerta_stock(stock_id: UUID, background_tasks: BackgroundTasks, db: 
         raise HTTPException(status_code=404, detail="Stock no encontrado")
     assert_almacen_access(db, current_user, db_stock.almacen_id)
     db_stock.alerta_ignorada = True
-    db_stock.alerta_ignorada_en = datetime.utcnow()
+    db_stock.alerta_ignorada_en = utc_now()
     db.commit()
     background_tasks.add_task(manager.broadcast, "stock_actualizado", {"stock_id": str(db_stock.id)})
     return {"ignorada": True, "stock_id": str(db_stock.id)}
@@ -2060,7 +2065,6 @@ def anular_grupo_movimientos(
     for mov in movimientos:
         assert_almacen_access(db, current_user, mov.almacen_id)
     
-    from datetime import datetime
     anulados = []
     for mov in movimientos:
         result = crud.anular_movimiento(db, mov.id, current_user.id, body.motivo)
@@ -2107,7 +2111,7 @@ def editar_operacion(
             if stock:
                 stock.cantidad = Decimal(str(float(stock.cantidad) - float(m.cantidad)))
             m.anulado = True
-            m.anulado_en = datetime.utcnow()
+            m.anulado_en = utc_now()
             m.anulado_por = current_user.id
             m.anulado_motivo = f"Editado - original"
     elif tipo_op in ('salida', 'transferencia_out'):
@@ -2119,7 +2123,7 @@ def editar_operacion(
             if stock:
                 stock.cantidad = Decimal(str(float(stock.cantidad) + float(m.cantidad)))
             m.anulado = True
-            m.anulado_en = datetime.utcnow()
+            m.anulado_en = utc_now()
             m.anulado_por = current_user.id
             m.anulado_motivo = f"Editado - original"
     
@@ -2156,7 +2160,7 @@ def editar_operacion(
                         stock_antes=0,
                         stock_despues=0,
                         anulado=False,
-                        creado_en=datetime.utcnow()
+                        creado_en=utc_now()
                     )
                     db.add(nuevo_mov)
                     db.flush()
@@ -2194,7 +2198,7 @@ def editar_operacion(
                     stock_antes=0,
                     stock_despues=0,
                     anulado=False,
-                    creado_en=datetime.utcnow()
+                    creado_en=utc_now()
                 )
                 db.add(nuevo_mov)
                 db.flush()
@@ -2693,7 +2697,7 @@ def crear_operacion_borrador(
         estado=estado,
         titulo=data.titulo[:160],
         payload=data.payload,
-        enviado_en=datetime.utcnow() if estado == "enviado" else None,
+        enviado_en=utc_now() if estado == "enviado" else None,
     )
     db.add(borrador)
     db.commit()
@@ -2789,7 +2793,7 @@ def enviar_operacion_borrador(
     if borrador.estado not in ["borrador", "enviado"]:
         raise HTTPException(status_code=400, detail="La solicitud ya fue cerrada")
     borrador.estado = "enviado"
-    borrador.enviado_en = datetime.utcnow()
+    borrador.enviado_en = utc_now()
     db.commit()
     db.refresh(borrador)
     for n in notificar_admins(
@@ -2821,7 +2825,7 @@ def aprobar_operacion_borrador(
     borrador.estado = "aprobado"
     borrador.respuesta = data.respuesta
     borrador.revisado_por = current_user.id
-    borrador.revisado_en = datetime.utcnow()
+    borrador.revisado_en = utc_now()
     db.commit()
     db.refresh(borrador)
     return _operacion_borrador_to_dict(db, borrador)
@@ -2844,7 +2848,7 @@ def rechazar_operacion_borrador(
     borrador.estado = "rechazado"
     borrador.respuesta = data.respuesta
     borrador.revisado_por = current_user.id
-    borrador.revisado_en = datetime.utcnow()
+    borrador.revisado_en = utc_now()
     db.commit()
     db.refresh(borrador)
     return _operacion_borrador_to_dict(db, borrador)
@@ -3110,7 +3114,7 @@ def anular_transferencia(
 
     for mov in movimientos:
         mov.anulado = True
-        mov.anulado_en = datetime.utcnow()
+        mov.anulado_en = utc_now()
         mov.anulado_por = current_user.id
         mov.anulado_motivo = body.motivo
 
@@ -3524,7 +3528,7 @@ def iniciar_conteo(
     ))
     conteo.numero = conteo_numero
     conteo.estado = "en_progreso"
-    conteo.iniciado_en = datetime.utcnow()
+    conteo.iniciado_en = utc_now()
 
     db.commit()
     db.refresh(conteo)
@@ -3556,7 +3560,7 @@ def guardar_lineas_conteo(
         else:
             detalle.diferencia = None
 
-    conteo.actualizado_en = datetime.utcnow()
+    conteo.actualizado_en = utc_now()
     db.commit()
     db.refresh(conteo)
     return _conteo_to_response(conteo, incluir_detalles=True)
@@ -3620,7 +3624,7 @@ def completar_conteo(
         ajustes_aplicados += 1
 
     conteo.estado = "completado"
-    conteo.completado_en = datetime.utcnow()
+    conteo.completado_en = utc_now()
     db.commit()
     db.refresh(conteo)
 
@@ -3650,7 +3654,7 @@ def anular_conteo(
         raise HTTPException(status_code=400, detail=f"No se puede anular un conteo en estado '{conteo.estado}'")
 
     conteo.estado = "anulado"
-    conteo.anulado_en = datetime.utcnow()
+    conteo.anulado_en = utc_now()
     db.commit()
     db.refresh(conteo)
     return _conteo_to_response(conteo, incluir_detalles=True)

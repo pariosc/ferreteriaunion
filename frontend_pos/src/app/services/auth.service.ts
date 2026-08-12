@@ -119,6 +119,9 @@ export class AuthService {
       tap((res: any) => {
         const previousSucursalId = localStorage.getItem('sucursal_id') || '';
         sessionStorage.setItem('access_token', res.access_token);
+        if (res.refresh_token) {
+          sessionStorage.setItem('refresh_token', res.refresh_token);
+        }
         sessionStorage.setItem('token_type', res.token_type);
         localStorage.setItem('debe_cambiar_password', res.debe_cambiar_password ? 'true' : 'false');
         if (res.userRole) {
@@ -208,8 +211,10 @@ export class AuthService {
 
   logout() {
     sessionStorage.removeItem('access_token');
+    sessionStorage.removeItem('refresh_token');
     sessionStorage.removeItem('token_type');
     localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
     localStorage.removeItem('token_type');
     localStorage.removeItem('user_role');
     localStorage.removeItem('debe_cambiar_password');
@@ -222,6 +227,23 @@ export class AuthService {
 
   getToken(): string | null {
     return sessionStorage.getItem('access_token') || localStorage.getItem('access_token');
+  }
+
+  getRefreshToken(): string | null {
+    return sessionStorage.getItem('refresh_token') || localStorage.getItem('refresh_token');
+  }
+
+  refreshAccessToken(): Observable<any> {
+    const refreshToken = this.getRefreshToken();
+    if (!refreshToken) {
+      throw new Error('No hay refresh token');
+    }
+    return this.http.post(`${this.apiUrl}/refresh`, { refresh_token: refreshToken }).pipe(
+      tap((res: any) => {
+        sessionStorage.setItem('access_token', res.access_token);
+        sessionStorage.setItem('token_type', res.token_type || 'bearer');
+      })
+    );
   }
 
   isLoggedIn(): boolean {

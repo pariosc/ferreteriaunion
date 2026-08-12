@@ -1,4 +1,3 @@
-from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
@@ -9,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_almacen_access, assert_sucursal_access, is_admin, require_user_sucursal
-from app.core.timezone import utc_to_local_iso
+from app.core.timezone import utc_now, utc_to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.delivery import models, schemas
@@ -198,13 +197,13 @@ def sincronizar_proformas(
             direccion_referencia=item.direccion_referencia,
             lugar_nombre=item.lugar_nombre,
             monto_a_cobrar=item.monto_a_cobrar,
-            creado_en=item.creado_en or datetime.utcnow(),
+            creado_en=item.creado_en or utc_now(),
         )
         if item.ubicacion:
             proforma.latitud = item.ubicacion.latitud
             proforma.longitud = item.ubicacion.longitud
             proforma.accuracy = item.ubicacion.accuracy
-            proforma.ubicacion_registrada_en = item.ubicacion.registrada_en or datetime.utcnow()
+            proforma.ubicacion_registrada_en = item.ubicacion.registrada_en or utc_now()
             proforma.nota_ubicacion = item.ubicacion.nota
         db.add(proforma)
         db.flush()
@@ -359,7 +358,7 @@ def actualizar_estado_delivery(
     estados_validos = {"asignada", "en_ruta", "visitada", "entregada", "cobrada", "fallida", "cancelada"}
     if data.estado_delivery not in estados_validos:
         raise HTTPException(status_code=400, detail="Estado delivery inválido")
-    now = datetime.utcnow()
+    now = utc_now()
     proforma.estado_delivery = data.estado_delivery
     proforma.resultado_visita = data.resultado_visita
     if data.monto_cobrado is not None:
@@ -429,7 +428,7 @@ def sincronizar_ubicaciones(
             latitud=item.latitud,
             longitud=item.longitud,
             accuracy=item.accuracy,
-            registrada_en=item.registrada_en or datetime.utcnow(),
+            registrada_en=item.registrada_en or utc_now(),
             lugar_nombre=(item.lugar_nombre or None),
             tipo_visita=(item.tipo_visita or None),
             resultado=(item.resultado or None),
@@ -469,8 +468,9 @@ def listar_ubicaciones(
 
 
 @router.post("/ubicaciones/live", response_model=schemas.DeliveryUbicacionResponse, status_code=status.HTTP_201_CREATED)
-async def registrar_ubicacion_live(
+def registrar_ubicacion_live(
     data: schemas.DeliveryUbicacion,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
@@ -479,13 +479,13 @@ async def registrar_ubicacion_live(
     if not sucursal_id:
         raise HTTPException(status_code=403, detail="El usuario no tiene sucursal asignada")
     ubicacion = models.DeliveryUbicacionRegistro(
-        offline_id=f"live-{current_user.id}-{int(datetime.utcnow().timestamp() * 1000)}",
+        offline_id=f"live-{current_user.id}-{int(utc_now().timestamp() * 1000)}",
         usuario_id=current_user.id,
         sucursal_id=sucursal_id,
         latitud=data.latitud,
         longitud=data.longitud,
         accuracy=data.accuracy,
-        registrada_en=data.registrada_en or datetime.utcnow(),
+        registrada_en=data.registrada_en or utc_now(),
         lugar_nombre=(data.lugar_nombre or None),
         tipo_visita=(data.tipo_visita or None),
         resultado=(data.resultado or None),
@@ -498,7 +498,8 @@ async def registrar_ubicacion_live(
         selectinload(models.DeliveryUbicacionRegistro.sucursal),
     ).filter(models.DeliveryUbicacionRegistro.id == ubicacion.id).first()
     payload = _serialize_ubicacion(ubicacion)
-    await manager.broadcast_delivery_update(
+    background_tasks.add_task(
+        manager.broadcast_delivery_update,
         "delivery_ubicacion_live",
         payload,
         str(sucursal_id),
@@ -522,7 +523,7 @@ def registrar_ubicacion(
     proforma.latitud = data.latitud
     proforma.longitud = data.longitud
     proforma.accuracy = data.accuracy
-    proforma.ubicacion_registrada_en = data.registrada_en or datetime.utcnow()
+    proforma.ubicacion_registrada_en = data.registrada_en or utc_now()
     proforma.nota_ubicacion = data.nota
     db.commit()
     proforma = _get_proforma(db, proforma_id, current_user)
@@ -576,7 +577,7 @@ def convertir_a_venta(
     proforma.estado = "convertida"
     proforma.venta_id = venta.id
     proforma.convertido_por = current_user.id
-    proforma.convertido_en = datetime.utcnow()
+    proforma.convertido_en = utc_now()
     db.commit()
     db.refresh(venta)
     background_tasks.add_task(

@@ -5,6 +5,10 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("America/La_Paz")
 
 
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def local_day_to_utc_range(value: str | date) -> tuple[datetime, datetime]:
     if isinstance(value, str):
         local_date = datetime.strptime(value, "%Y-%m-%d").date()

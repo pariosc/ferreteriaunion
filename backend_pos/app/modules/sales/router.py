@@ -9,7 +9,7 @@ import json
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_almacen_access, assert_sesion_caja_access, assert_sucursal_access, assert_venta_access, is_admin, require_user_sucursal
-from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_to_local_date, utc_to_local_iso as to_local_iso
+from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_now, utc_to_local_date, utc_to_local_iso as to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.sales import models, schemas
 from app.modules.sales.crud import (
@@ -27,6 +27,10 @@ from app.modules.requests.models import Solicitud
 from app.modules.config.models import ConfiguracionSistema
 
 router = APIRouter(prefix="/sales", tags=["Sales"])
+
+
+def _clamp_limit(limit: int, max_limit: int = 500) -> int:
+    return max(1, min(limit, max_limit))
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
@@ -84,7 +88,7 @@ def _mark_request_executed(solicitud: Optional[Solicitud], current_user: Usuario
         return None
     solicitud.estado = "ejecutada"
     solicitud.resuelto_por = current_user.id
-    solicitud.resuelto_en = datetime.utcnow()
+    solicitud.resuelto_en = utc_now()
     if background_tasks:
         background_tasks.add_task(
             manager.broadcast,
@@ -127,7 +131,7 @@ def _check_pos_version(session: models.PosSession, version: Optional[int]):
 
 def _touch_pos_session(session: models.PosSession):
     session.version = (session.version or 0) + 1
-    session.actualizado_en = datetime.utcnow()
+    session.actualizado_en = utc_now()
 
 
 def _get_precio_minimo_efectivo(producto: inv_models.Producto, db: Session) -> Decimal:
@@ -307,7 +311,7 @@ def actualizar_pos_session_item(
             _validar_precio_minimo_item(producto, values["precio_unitario"], db)
     for key, value in values.items():
         setattr(item, key, value)
-    item.actualizado_en = datetime.utcnow()
+    item.actualizado_en = utc_now()
     _touch_pos_session(session)
     db.commit()
     db.refresh(session)
@@ -613,7 +617,7 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
         ordenes = db.query(OrdenPreparado).filter(OrdenPreparado.id.in_(orden_ids)).all()
         for orden in ordenes:
             orden.cobrado = True
-            orden.cobrado_en = datetime.utcnow()
+            orden.cobrado_en = utc_now()
             orden.venta_id = venta.id
             orden.monto_a_cuenta = orden.total
             orden.saldo = Decimal("0")
@@ -828,7 +832,7 @@ def enviar_orden_espera(
         lugar_nombre=data.lugar_nombre or data.direccion_referencia,
         estado_delivery="asignada",
         monto_a_cobrar=orden.total,
-        creado_en=datetime.utcnow(),
+        creado_en=utc_now(),
     )
     db.add(proforma)
     db.flush()
@@ -878,7 +882,7 @@ def eliminar_orden_espera(orden_id: UUID, background_tasks: BackgroundTasks, db:
 @router.get("/ventas")
 def listar_ventas(
     skip: int = 0, 
-    limit: int = 100000, 
+    limit: int = 100,
     sucursal_id: Optional[UUID] = None,
     fecha_inicio: str = None,
     fecha_fin: str = None,
@@ -918,6 +922,7 @@ def listar_ventas(
         query = query.outerjoin(models.Cliente)
     
     total = query.count()
+    limit = _clamp_limit(limit)
     ventas_raw = query.order_by(models.Venta.numero_nota.desc()).offset(skip).limit(limit).all()
     
     result_ventas = []
@@ -1024,7 +1029,7 @@ def anular_venta(
         stock = db.query(inv_models.Stock).filter(
             inv_models.Stock.producto_id == detalle.producto_id,
             inv_models.Stock.almacen_id == venta.almacen_id
-        ).first()
+        ).with_for_update().first()
 
         stock_antes = float(stock.cantidad) if stock else 0
 
@@ -1060,7 +1065,7 @@ def anular_venta(
     
     # Marcar venta como anulada
     venta.anulada = True
-    venta.anulada_en = datetime.utcnow()
+    venta.anulada_en = utc_now()
     venta.anulada_por = current_user.id
     venta.anulada_motivo = body.motivo
     _mark_request_executed(solicitud, current_user, background_tasks)
@@ -1685,7 +1690,7 @@ def obtener_reporte_ventas_diarias(
     return response
 
 @router.get("/historial-caja", response_model=List[schemas.SesionCajaCompleta])
-def historial_cajas(skip: int = 0, limit: int = 100000, sucursal_id: Optional[UUID] = None,
+def historial_cajas(skip: int = 0, limit: int = 100, sucursal_id: Optional[UUID] = None,
     fecha_desde: str = None, fecha_hasta: str = None,
     db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     from app.modules.inventory.models import Sucursal
@@ -1708,6 +1713,7 @@ def historial_cajas(skip: int = 0, limit: int = 100000, sucursal_id: Optional[UU
         _, e = local_to_utc_range(fecha_hasta)
         query = query.filter(models.SesionCaja.apertura_en < e)
     
+    limit = _clamp_limit(limit)
     sesiones = query.order_by(models.SesionCaja.apertura_en.desc()).offset(skip).limit(limit).all()
     
     resultado = []
@@ -1771,7 +1777,7 @@ def crear_devolucion(data: schemas.DevolucionCreate, background_tasks: Backgroun
 @router.get("/devoluciones")
 def listar_devoluciones(
     skip: int = 0,
-    limit: int = 100000,
+    limit: int = 100,
     sucursal_id: Optional[UUID] = None,
     fecha_inicio: str = None,
     fecha_fin: str = None,
@@ -1786,6 +1792,7 @@ def listar_devoluciones(
             raise HTTPException(status_code=403, detail="Solo puede consultar devoluciones de su sucursal asignada")
         sucursal_id = require_user_sucursal(current_user)
 
+    limit = _clamp_limit(limit)
     devoluciones = crud.get_devoluciones(
         db,
         sucursal_id=sucursal_id,

@@ -4,9 +4,12 @@ from sqlalchemy.orm import Session
 from typing import List
 from uuid import UUID
 from cachetools import TTLCache
+from jose import JWTError, jwt
+from jose.exceptions import ExpiredSignatureError
 
 from app.core.database import get_db
-from app.core.security import verify_password, create_access_token, generate_temporary_password
+from app.core.config import settings
+from app.core.security import verify_password, create_access_token, create_refresh_token, generate_temporary_password
 from app.core.deps import get_current_user
 from app.core.seed import seed_permisos
 from app.core.websocket_manager import manager
@@ -122,9 +125,12 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
         if suc:
             sucursal_nombre = suc.nombre
     
-    access_token = create_access_token(data={"sub": str(user.id)})
+    token_data = {"sub": str(user.id)}
+    access_token = create_access_token(data=token_data)
+    refresh_token = create_refresh_token(data=token_data)
     return {
         "access_token": access_token,
+        "refresh_token": refresh_token,
         "token_type": "bearer",
         "user": {
             "id": str(user.id),
@@ -137,6 +143,33 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
         "userPermissions": user_permissions,
         "sucursal_id": str(sucursal_id) if sucursal_id else None,
         "sucursal_nombre": sucursal_nombre
+    }
+
+
+@router.post("/refresh")
+def refresh_token(body: dict, db: Session = Depends(get_db)):
+    token = body.get("refresh_token")
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token requerido")
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("type") != "refresh":
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido")
+        usuario_id = payload.get("sub")
+        if not usuario_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido")
+    except ExpiredSignatureError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token expirado")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido")
+
+    user = db.query(models.Usuario).filter(models.Usuario.id == UUID(usuario_id)).first()
+    if not user or not user.esta_activo:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Usuario inválido")
+
+    return {
+        "access_token": create_access_token(data={"sub": str(user.id)}),
+        "token_type": "bearer",
     }
 
 @router.get("/me", response_model=schemas.Usuario)
@@ -351,7 +384,8 @@ def listar_roles(db: Session = Depends(get_db), current_user: models.Usuario = D
 
 @router.post("/roles", response_model=schemas.Rol, status_code=status.HTTP_201_CREATED)
 def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    _require_module_action(current_user, ["personas"], "editar", "No autorizado: crear roles")
+    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede crear roles")
     existente = db.query(models.Rol).filter(models.Rol.nombre == rol.nombre).first()
     if existente:
         raise HTTPException(status_code=400, detail="Rol ya existe")
@@ -369,7 +403,8 @@ def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Ses
 
 @router.delete("/roles/{rol_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_rol(rol_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    _require_module_action(current_user, ["personas"], "eliminar", "No autorizado: eliminar")
+    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede eliminar roles")
     db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
     if not db_rol:
         raise HTTPException(status_code=404, detail="Rol no encontrado")
@@ -386,7 +421,8 @@ def eliminar_rol(rol_id: UUID, background_tasks: BackgroundTasks, db: Session = 
 
 @router.put("/roles/{rol_id}", response_model=schemas.Rol)
 def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    _require_module_action(current_user, ["personas"], "editar", "No autorizado: editar")
+    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede editar roles")
     db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
     if not db_rol:
         raise HTTPException(status_code=404, detail="Rol no encontrado")
@@ -414,7 +450,8 @@ def listar_permisos(db: Session = Depends(get_db), current_user: models.Usuario 
 
 @router.post("/permisos", response_model=schemas.Permiso, status_code=status.HTTP_201_CREATED)
 def crear_permiso(permiso: schemas.PermisoCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    _require_module_action(current_user, ["personas"], "editar", "No autorizado: crear permisos")
+    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede crear permisos")
     
     # Verificar si ya existe
     existe = db.query(models.Permiso).filter(models.Permiso.codigo == permiso.codigo).first()

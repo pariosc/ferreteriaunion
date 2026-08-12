@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
@@ -8,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import is_admin
-from app.core.timezone import utc_to_local_iso
+from app.core.timezone import utc_now, utc_to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
@@ -138,7 +137,7 @@ def actualizar_estado(solicitud_id: UUID, data: schemas.SolicitudStatusUpdate, b
         solicitud.respuesta = data.respuesta
     if is_admin(current_user) or data.estado in {"cancelada", "aprobada", "rechazada", "ejecutada"}:
         solicitud.resuelto_por = current_user.id
-        solicitud.resuelto_en = datetime.utcnow()
+        solicitud.resuelto_en = utc_now()
     db.commit()
     db.refresh(solicitud)
     background_tasks.add_task(manager.broadcast, "solicitud_actualizada", {"solicitud_id": str(solicitud.id), "solicitante_id": str(solicitud.solicitante_id), "sucursal_id": str(solicitud.sucursal_id) if solicitud.sucursal_id else None, "estado": solicitud.estado})

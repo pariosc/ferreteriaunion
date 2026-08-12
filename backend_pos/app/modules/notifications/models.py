@@ -18,4 +18,4 @@ class Notificacion(Base):
     referencia_tipo = Column(String(50), nullable=True)
     referencia_id = Column(UUID(as_uuid=True), nullable=True)
     leida = Column(Boolean, default=False)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())

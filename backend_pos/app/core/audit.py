@@ -43,7 +43,7 @@ class LogAuditoria(Base):
     registro_id = Column(String(50), nullable=False)
     datos_anteriores = Column(JSONB, nullable=True)
     datos_nuevos = Column(JSONB, nullable=True)
-    fecha = Column(DateTime, server_default=func.now())
+    fecha = Column(DateTime(timezone=True), server_default=func.now())
     ip_origen = Column(String(45), nullable=True)
     
     def __repr__(self):

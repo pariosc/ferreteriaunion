@@ -170,7 +170,7 @@ def get_movimiento_stock(db: Session, movimiento_id: UUID):
     return db.query(models.MovimientoStock).filter(models.MovimientoStock.id == movimiento_id).first()
 
 from decimal import Decimal
-from datetime import datetime
+from app.core.timezone import utc_now
 
 def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo: str):
     mov = get_movimiento_stock(db, movimiento_id)
@@ -209,7 +209,7 @@ def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo
         db.add(stock)
     
     mov.anulado = True
-    mov.anulado_en = datetime.utcnow()
+    mov.anulado_en = utc_now()
     mov.anulado_por = usuario_id
     mov.anulado_motivo = motivo
     

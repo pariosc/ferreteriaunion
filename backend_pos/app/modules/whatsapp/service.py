@@ -1,4 +1,3 @@
-from datetime import datetime
 from decimal import Decimal
 import json
 import re
@@ -8,6 +7,7 @@ from urllib import request, error
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.timezone import utc_now
 from app.modules.config.models import ConfiguracionSistema
 from app.modules.prepared_orders.models import OrdenPreparado
 from app.modules.whatsapp.models import MensajeWhatsApp
@@ -162,7 +162,7 @@ def enviar_preparado_listo(db: Session, orden: OrdenPreparado, force: bool = Fal
             body = json.loads(response.read().decode("utf-8"))
         msg.estado = "enviado"
         msg.provider_message_id = (body.get("messages") or [{}])[0].get("id")
-        msg.enviado_en = datetime.utcnow()
+        msg.enviado_en = utc_now()
     except error.HTTPError as exc:
         msg.estado = "fallido"
         msg.error = exc.read().decode("utf-8")[:1000]
@@ -185,7 +185,7 @@ def registrar_manual_abierto(db: Session, orden: OrdenPreparado) -> MensajeWhats
         mensaje_preview=preview_preparado_listo(orden),
         estado="manual_abierto" if telefono else "fallido",
         error=None if telefono else "Cliente sin teléfono válido",
-        enviado_en=datetime.utcnow() if telefono else None,
+        enviado_en=utc_now() if telefono else None,
     )
     db.add(msg)
     db.commit()

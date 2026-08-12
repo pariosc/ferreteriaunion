@@ -17,7 +17,7 @@ class Sucursal(Base):
     # % de penalizacion para estimar ganancia de preparados (0-100)
     penalizacion_preparados_pct = Column(Numeric(5, 2), nullable=True, default=None)
     esta_activo = Column(Boolean, default=True)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class Almacen(Base):
@@ -26,7 +26,7 @@ class Almacen(Base):
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
     nombre = Column(String(100), nullable=False)
     esta_activo = Column(Boolean, default=True)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
 
 
@@ -61,7 +61,7 @@ class Lote(Base):
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
     nota = Column(Text, nullable=True)
     esta_activo = Column(Boolean, default=True)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
     almacen = relationship("Almacen")
     items = relationship("LoteItem", back_populates="lote", cascade="all, delete-orphan")
@@ -81,7 +81,7 @@ class LoteItem(Base):
     cantidad_original = Column(Numeric(12, 3), nullable=False)
     cantidad_restante = Column(Numeric(12, 3), nullable=False)
     compra_id = Column(UUID(as_uuid=True), ForeignKey("compras.id"), nullable=True)
-    fecha_vencimiento = Column(DateTime, nullable=True)
+    fecha_vencimiento = Column(DateTime(timezone=True), nullable=True)
 
     lote = relationship("Lote", back_populates="items")
     producto = relationship("Producto")
@@ -114,7 +114,7 @@ class Producto(Base):
     factor_conversion = Column(Numeric(12, 3), default=1.0)
     imagen_url = Column(String(500), nullable=True)
     esta_activo = Column(Boolean, default=True)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
     historial_precios = relationship("HistorialPrecio", back_populates="producto")
     categoria = relationship("Categoria")
     proveedor = relationship("Proveedor")
@@ -138,7 +138,7 @@ class ProductoComponenteVenta(Base):
     producto_componente_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     cantidad_por_unidad = Column(Numeric(12, 3), nullable=False, default=1)
     esta_activo = Column(Boolean, default=True)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
     producto_principal = relationship("Producto", foreign_keys=[producto_principal_id], back_populates="componentes_venta")
     producto_componente = relationship("Producto", foreign_keys=[producto_componente_id])
@@ -159,7 +159,7 @@ class HistorialPrecio(Base):
     precio_venta = Column(Numeric(12, 2), nullable=False)
     precio_compra = Column(Numeric(12, 2), nullable=False)
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"))
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
     producto = relationship("Producto", back_populates="historial_precios")
 
 
@@ -174,8 +174,8 @@ class Stock(Base):
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     cantidad = Column(Numeric(12, 3), nullable=False, default=0)
     alerta_ignorada = Column(Boolean, default=False, server_default=text("false"))
-    alerta_ignorada_en = Column(DateTime, nullable=True)
-    actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    alerta_ignorada_en = Column(DateTime(timezone=True), nullable=True)
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     producto = relationship("Producto")
     almacen = relationship("Almacen")
 class DetalleCompra(Base):
@@ -207,7 +207,7 @@ class Compra(Base):
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     numero_factura = Column(String(50))
     total = Column(Numeric(12, 2), nullable=False)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
     detalles = relationship("DetalleCompra", back_populates="compra", cascade="all, delete-orphan")
 
 class Transferencia(Base):
@@ -224,8 +224,8 @@ class Transferencia(Base):
     estado = Column(String(20), default="pendiente")
     nota = Column(Text)
     numero_operacion = Column(String(20))
-    creado_en = Column(DateTime, server_default=func.now())
-    completado_en = Column(DateTime)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    completado_en = Column(DateTime(timezone=True))
 
 class DetalleTransferencia(Base):
     __tablename__ = "detalle_transferencias"
@@ -263,13 +263,13 @@ class MovimientoStock(Base):
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"))
     nota = Column(Text)
     anulado = Column(Boolean, default=False)
-    anulado_en = Column(DateTime)
+    anulado_en = Column(DateTime(timezone=True))
     anulado_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"))
     anulado_motivo = Column(Text)
     numero_operacion = Column(String(20))
     proveedor_id = Column(UUID(as_uuid=True), ForeignKey("proveedores.id"))
     numero_factura = Column(String(50))
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
     producto = relationship("Producto")
     almacen = relationship("Almacen")
@@ -280,7 +280,7 @@ class OperacionSecuencia(Base):
     operacion_id = Column(UUID(as_uuid=True), nullable=False)
     tipo = Column(String(20), nullable=False)
     numero = Column(String(20), nullable=False)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class OperacionBorrador(Base):
@@ -298,10 +298,10 @@ class OperacionBorrador(Base):
     titulo = Column(String(160), nullable=False)
     payload = Column(JSONB, nullable=False)
     respuesta = Column(Text, nullable=True)
-    creado_en = Column(DateTime, server_default=func.now())
-    actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
-    enviado_en = Column(DateTime, nullable=True)
-    revisado_en = Column(DateTime, nullable=True)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    enviado_en = Column(DateTime(timezone=True), nullable=True)
+    revisado_en = Column(DateTime(timezone=True), nullable=True)
 
 
 class ConsumoBase(Base):
@@ -321,9 +321,9 @@ class ConsumoBase(Base):
     cantidad_ingresada = Column(Numeric(12, 3), nullable=False)
     equivalencia_litros = Column(Numeric(12, 3), nullable=False, default=1.0)
     nota = Column(Text)
-    creado_en = Column(DateTime, server_default=func.now())
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
     anulado = Column(Boolean, default=False)
-    anulado_en = Column(DateTime)
+    anulado_en = Column(DateTime(timezone=True))
     anulado_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"))
     anulado_motivo = Column(Text)
 
@@ -344,11 +344,11 @@ class ConteoFisico(Base):
     estado = Column(String(20), nullable=False, default="borrador")
     numero = Column(String(30), nullable=True)
     nota = Column(Text)
-    creado_en = Column(DateTime, server_default=func.now())
-    actualizado_en = Column(DateTime, server_default=func.now(), onupdate=func.now())
-    iniciado_en = Column(DateTime)
-    completado_en = Column(DateTime)
-    anulado_en = Column(DateTime)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    iniciado_en = Column(DateTime(timezone=True))
+    completado_en = Column(DateTime(timezone=True))
+    anulado_en = Column(DateTime(timezone=True))
 
     almacen = relationship("Almacen")
     usuario = relationship("Usuario")

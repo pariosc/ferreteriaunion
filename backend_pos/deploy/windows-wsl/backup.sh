@@ -3,6 +3,10 @@ set -euo pipefail
 
 cd /opt/saavedra-pos
 
+set -a
+source .env
+set +a
+
 BACKUP_DIR="/opt/saavedra-pos/backups"
 mkdir -p "$BACKUP_DIR"
 
