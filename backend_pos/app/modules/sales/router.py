@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
-from sqlalchemy.orm import Session, selectinload, aliased
+from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional
 from uuid import UUID
 from decimal import Decimal
@@ -17,12 +17,10 @@ from app.modules.sales.crud import (
 )
 from app.modules.auth.models import Rol, Usuario
 from app.modules.sales import models, schemas, crud
-from app.modules.delivery import models as delivery_models
 from app.modules.inventory import models as inv_models
 from app.modules.inventory.models import Lote, LoteItem
 from app.modules.inventory import crud as inventory_crud
 from app.modules.notifications.helpers import notificar_admins, enviar_notificacion_ws
-from app.modules.prepared_orders.models import OrdenPreparado, AnticipoPreparado, AplicacionAnticipoPreparado
 from app.modules.requests.models import Solicitud
 from app.modules.config.models import ConfiguracionSistema
 
@@ -597,60 +595,7 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
         assert_sucursal_access(current_user, data.sucursal_id)
     if data.almacen_id:
         assert_almacen_access(db, current_user, data.almacen_id)
-    orden_ids_pre = data.orden_preparado_ids or ([data.orden_preparado_id] if data.orden_preparado_id else [])
-    acuenta_pre = Decimal(str(data.acuenta_aplicado or 0)).quantize(Decimal("0.01"))
-    if orden_ids_pre and acuenta_pre > 0:
-        if not data.cliente_id:
-            raise HTTPException(status_code=400, detail="Para aplicar a cuenta debes seleccionar el cliente")
-        disponible_pre = db.query(AnticipoPreparado).filter(
-            AnticipoPreparado.cliente_id == data.cliente_id,
-            AnticipoPreparado.sucursal_id == data.sucursal_id,
-            AnticipoPreparado.monto_disponible > 0,
-            AnticipoPreparado.estado.in_(["disponible", "parcial"]),
-        ).all()
-        total_disponible = sum((a.monto_disponible or Decimal("0")) for a in disponible_pre)
-        if total_disponible < acuenta_pre:
-            raise HTTPException(status_code=400, detail="El a cuenta aplicado supera el saldo disponible del cliente")
     venta = crud.crear_venta(db, data, current_user.id)
-    orden_ids = data.orden_preparado_ids or ([data.orden_preparado_id] if data.orden_preparado_id else [])
-    if orden_ids:
-        ordenes = db.query(OrdenPreparado).filter(OrdenPreparado.id.in_(orden_ids)).all()
-        for orden in ordenes:
-            orden.cobrado = True
-            orden.cobrado_en = utc_now()
-            orden.venta_id = venta.id
-            orden.monto_a_cuenta = orden.total
-            orden.saldo = Decimal("0")
-            orden.pagado = True
-
-        restante = Decimal(str(data.acuenta_aplicado or 0)).quantize(Decimal("0.01"))
-        if restante > 0:
-            if not data.cliente_id:
-                raise HTTPException(status_code=400, detail="Para aplicar a cuenta debes seleccionar el cliente")
-            anticipos = db.query(AnticipoPreparado).filter(
-                AnticipoPreparado.cliente_id == data.cliente_id,
-                AnticipoPreparado.sucursal_id == data.sucursal_id,
-                AnticipoPreparado.monto_disponible > 0,
-                AnticipoPreparado.estado.in_(["disponible", "parcial"]),
-            ).order_by(AnticipoPreparado.creado_en.asc()).with_for_update().all()
-            disponible = sum((a.monto_disponible or Decimal("0")) for a in anticipos)
-            if disponible < restante:
-                raise HTTPException(status_code=400, detail="El a cuenta aplicado supera el saldo disponible del cliente")
-            for anticipo in anticipos:
-                if restante <= 0:
-                    break
-                tomar = min(Decimal(str(anticipo.monto_disponible)), restante).quantize(Decimal("0.01"))
-                anticipo.monto_disponible = (Decimal(str(anticipo.monto_disponible)) - tomar).quantize(Decimal("0.01"))
-                anticipo.estado = "aplicado" if anticipo.monto_disponible <= 0 else "parcial"
-                db.add(AplicacionAnticipoPreparado(
-                    anticipo_id=anticipo.id,
-                    venta_id=venta.id,
-                    orden_preparado_id=anticipo.orden_preparado_id,
-                    monto_aplicado=tomar,
-                ))
-                restante -= tomar
-        db.commit()
-        db.refresh(venta)
     background_tasks.add_task(manager.broadcast, "venta_creada", {"venta_id": str(venta.id)})
     for n in notificar_admins(
         db=db,
@@ -668,8 +613,7 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
         'almacen_id': str(venta.almacen_id) if venta.almacen_id else None,
         'usuario_id': str(venta.usuario_id),
         'sesion_caja_id': str(venta.sesion_caja_id) if venta.sesion_caja_id else None,
-        'orden_preparado_id': str(venta.orden_preparado_id) if venta.orden_preparado_id else None,
-        'acuenta_aplicado': float(venta.acuenta_aplicado or 0),
+        'acuenta_aplicado': 0,
         'total_bruto': float(venta.total_bruto or venta.total),
         'total': float(venta.total),
         'descuento': float(venta.descuento) if venta.descuento else 0,
@@ -748,10 +692,7 @@ def listar_destinatarios_orden_espera(db: Session = Depends(get_db), current_use
     for usuario in query.order_by(Usuario.nombre_completo.asc().nullslast(), Usuario.nombre_usuario.asc()).all():
         rol_nombre = (usuario.rol.nombre if usuario.rol else "").lower()
         tipos = []
-        if rol_nombre == "delivery":
-            if _has_any_perm(usuario, ["delivery", "delivery_proformas"]):
-                tipos.append("delivery")
-        elif rol_nombre == "admin" or rol_nombre == "vendedor" or _has_any_perm(usuario, ["ventas"]):
+        if rol_nombre == "admin" or rol_nombre == "vendedor" or _has_any_perm(usuario, ["ventas"]):
             tipos.append("vendedor")
         for tipo in tipos:
             destinatarios.append({
@@ -797,70 +738,7 @@ def enviar_orden_espera(
         db.commit()
         background_tasks.add_task(manager.broadcast, "orden_espera_enviada", {"orden_id": str(orden.id), "usuario_origen_id": str(current_user.id), "usuario_destino_id": str(destino.id), "tipo_destino": "vendedor", "sucursal_id": str(orden.sucursal_id) if orden.sucursal_id else None})
         return {"success": True, "tipo_destino": "vendedor", "orden_id": str(orden.id)}
-    if tipo != "delivery":
-        raise HTTPException(status_code=400, detail="Destino inválido")
-    if not _has_any_perm(destino, ["delivery", "delivery_proformas"]):
-        raise HTTPException(status_code=400, detail="El usuario destino no tiene permiso de delivery")
-    if not data.almacen_id:
-        raise HTTPException(status_code=400, detail="Seleccione almacén para enviar a delivery")
-    assert_almacen_access(db, current_user, data.almacen_id)
-    items = json.loads(orden.items_payload)
-    if not items:
-        raise HTTPException(status_code=400, detail="La proforma no tiene items")
-    cliente = json.loads(orden.cliente_payload) if orden.cliente_payload else None
-    nombre = (cliente or {}).get("nombre_completo") or "Consumidor Final"
-    cliente_id = (cliente or {}).get("id") or None
-    proforma = delivery_models.DeliveryProforma(
-        offline_id=f"pos-{orden.id}",
-        usuario_id=current_user.id,
-        sucursal_id=orden.sucursal_id or current_user.sucursal_id or destino.sucursal_id,
-        almacen_id=data.almacen_id,
-        nombre_referencial=nombre,
-        cliente_id=cliente_id,
-        cliente_nombre=(cliente or {}).get("nombre_completo"),
-        cliente_telefono=(cliente or {}).get("telefono"),
-        total_bruto=orden.total,
-        descuento=orden.descuento or Decimal("0"),
-        descuento_tipo=orden.descuento_tipo or "bs",
-        total=orden.total,
-        metodo_pago=orden.metodo_pago or "efectivo",
-        estado="sincronizada",
-        delivery_asignado_id=destino.id,
-        fecha_entrega=data.fecha_entrega,
-        prioridad=data.prioridad or "normal",
-        direccion_referencia=data.direccion_referencia,
-        lugar_nombre=data.lugar_nombre or data.direccion_referencia,
-        estado_delivery="asignada",
-        monto_a_cobrar=orden.total,
-        creado_en=utc_now(),
-    )
-    db.add(proforma)
-    db.flush()
-    for item in items:
-        producto = item.get("producto") or {}
-        db.add(delivery_models.DeliveryProformaDetalle(
-            proforma_id=proforma.id,
-            producto_id=producto.get("id"),
-            cantidad=item.get("cantidad") or Decimal("0"),
-            costo_unitario=item.get("costoUnitario") or producto.get("costo") or producto.get("precio_compra") or Decimal("0"),
-            precio_unitario=item.get("precioUnitario") or Decimal("0"),
-            subtotal=item.get("subtotal") or Decimal("0"),
-            nota_adicional=item.get("nota_adicional") or item.get("codigo_manual"),
-            es_componente_auto=item.get("esComponenteAuto") or False,
-            producto_principal_id=item.get("productoPrincipalId"),
-            componente_desemparejado=item.get("componenteDesemparejado") or False,
-        ))
-    db.delete(orden)
-    db.commit()
-    background_tasks.add_task(manager.broadcast, "orden_espera_enviada", {"orden_id": str(orden_id), "proforma_id": str(proforma.id), "usuario_origen_id": str(current_user.id), "usuario_destino_id": str(destino.id), "tipo_destino": "delivery", "sucursal_id": str(proforma.sucursal_id)})
-    background_tasks.add_task(
-        manager.broadcast_delivery_update,
-        "delivery_proforma_asignada",
-        {"event_action": "asignada", "proforma_id": str(proforma.id), "sucursal_id": str(proforma.sucursal_id), "usuario_id": str(current_user.id), "delivery_asignado_id": str(destino.id), "estado": proforma.estado, "estado_delivery": proforma.estado_delivery},
-        str(proforma.sucursal_id),
-        [str(current_user.id), str(destino.id)],
-    )
-    return {"success": True, "tipo_destino": "delivery", "proforma_id": str(proforma.id)}
+    raise HTTPException(status_code=400, detail="Destino inválido")
 
 
 @router.delete("/ordenes-espera/{orden_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1278,137 +1156,6 @@ def listar_movimientos(sesion_id: UUID, db: Session = Depends(get_db), current_u
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.desc()).all()
 
-
-@router.get("/caja/preparados", response_model=schemas.CajaPreparadosResponse)
-def caja_preparados(
-    sucursal_id: UUID,
-    fecha_desde: Optional[date] = None,
-    fecha_hasta: Optional[date] = None,
-    sesion_caja_id: Optional[UUID] = None,
-    estado_anticipo: Optional[str] = None,
-    estado_preparado: Optional[str] = None,
-    q: Optional[str] = None,
-    db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user),
-):
-    _require_any_perm(current_user, ["caja"], "No autorizado: caja")
-    assert_sucursal_access(current_user, sucursal_id)
-
-    Registrador = aliased(Usuario)
-    Receptor = aliased(Usuario)
-
-    query = db.query(AnticipoPreparado, OrdenPreparado, models.SesionCaja, Receptor, Registrador).join(
-        models.SesionCaja, models.SesionCaja.id == AnticipoPreparado.sesion_caja_id
-    ).outerjoin(
-        OrdenPreparado, OrdenPreparado.id == AnticipoPreparado.orden_preparado_id
-    ).join(
-        Receptor, Receptor.id == AnticipoPreparado.usuario_id
-    ).outerjoin(
-        Registrador, Registrador.id == OrdenPreparado.creado_por
-    ).filter(
-        AnticipoPreparado.sucursal_id == sucursal_id
-    )
-
-    if fecha_desde:
-        start, _ = local_to_utc_range(fecha_desde)
-        query = query.filter(AnticipoPreparado.creado_en >= start)
-    if fecha_hasta:
-        _, end = local_to_utc_range(fecha_hasta)
-        query = query.filter(AnticipoPreparado.creado_en <= end)
-    if sesion_caja_id:
-        query = query.filter(AnticipoPreparado.sesion_caja_id == sesion_caja_id)
-    if estado_anticipo:
-        query = query.filter(AnticipoPreparado.estado == estado_anticipo)
-    if estado_preparado:
-        query = query.filter(OrdenPreparado.estado == estado_preparado)
-    if q:
-        term = f"%{q.strip()}%"
-        query = query.filter(
-            (OrdenPreparado.cliente_nombre.ilike(term)) |
-            (OrdenPreparado.descripcion_preparado.ilike(term)) |
-            (OrdenPreparado.codigo_color.ilike(term))
-        )
-
-    rows = query.order_by(AnticipoPreparado.creado_en.desc()).limit(500).all()
-    anticipo_ids = [anticipo.id for anticipo, *_ in rows]
-    aplicado_por_anticipo: dict[UUID, Decimal] = {}
-    venta_por_anticipo: dict[UUID, UUID] = {}
-    if anticipo_ids:
-        aplicaciones = db.query(AplicacionAnticipoPreparado).filter(
-            AplicacionAnticipoPreparado.anticipo_id.in_(anticipo_ids)
-        ).all()
-        for app in aplicaciones:
-            aplicado_por_anticipo[app.anticipo_id] = (
-                aplicado_por_anticipo.get(app.anticipo_id, Decimal("0")) + Decimal(str(app.monto_aplicado or 0))
-            ).quantize(Decimal("0.01"))
-            if app.venta_id and app.anticipo_id not in venta_por_anticipo:
-                venta_por_anticipo[app.anticipo_id] = app.venta_id
-
-    items = []
-    ordenes_con_saldo: set[UUID] = set()
-    ordenes_cobradas: set[UUID] = set()
-    monto_recibido = Decimal("0")
-    monto_disponible = Decimal("0")
-    monto_aplicado = Decimal("0")
-
-    for anticipo, orden, sesion, receptor, registrador in rows:
-        original = Decimal(str(anticipo.monto_original or 0))
-        disponible = Decimal(str(anticipo.monto_disponible or 0))
-        aplicado = aplicado_por_anticipo.get(anticipo.id, max(Decimal("0"), original - disponible))
-        monto_recibido += original
-        monto_disponible += disponible
-        monto_aplicado += aplicado
-
-        if orden and Decimal(str(orden.saldo or 0)) > 0:
-            ordenes_con_saldo.add(orden.id)
-        if orden and orden.cobrado:
-            ordenes_cobradas.add(orden.id)
-
-        registrado_por_id = getattr(orden, "creado_por", None) if orden else None
-        recibido_por_otro = bool(registrado_por_id and registrado_por_id != anticipo.usuario_id)
-        venta_id = venta_por_anticipo.get(anticipo.id) or (orden.venta_id if orden else None)
-
-        items.append(schemas.CajaPreparadoAnticipoItem(
-            anticipo_id=anticipo.id,
-            orden_preparado_id=orden.id if orden else anticipo.orden_preparado_id,
-            numero_preparado=orden.numero_preparado if orden else None,
-            cliente_id=anticipo.cliente_id,
-            cliente_nombre=(orden.cliente_nombre if orden else (anticipo.cliente.nombre_completo if anticipo.cliente else "Cliente")),
-            descripcion_preparado=orden.descripcion_preparado if orden else None,
-            total_preparado=float(orden.total or 0) if orden else 0.0,
-            monto_a_cuenta=float(orden.monto_a_cuenta or 0) if orden else 0.0,
-            saldo_preparado=float(orden.saldo or 0) if orden else 0.0,
-            monto_original=float(original),
-            monto_disponible=float(disponible),
-            monto_aplicado=float(aplicado),
-            metodo_pago=anticipo.metodo_pago,
-            estado_anticipo=anticipo.estado,
-            estado_preparado=orden.estado if orden else None,
-            cobrado=bool(orden.cobrado) if orden else False,
-            venta_id=venta_id,
-            sesion_caja_id=anticipo.sesion_caja_id,
-            caja_estado=sesion.estado,
-            caja_abierta_en=to_local_iso(sesion.apertura_en),
-            caja_cerrada_en=to_local_iso(sesion.cierre_en),
-            recibido_por_id=anticipo.usuario_id,
-            recibido_por=getattr(receptor, "nombre_completo", None) or receptor.nombre_usuario,
-            registrado_por_id=registrado_por_id,
-            registrado_por=(getattr(registrador, "nombre_completo", None) or registrador.nombre_usuario) if registrador else None,
-            recibido_por_otro_usuario=recibido_por_otro,
-            creado_en=to_local_iso(anticipo.creado_en),
-        ))
-
-    return schemas.CajaPreparadosResponse(
-        resumen=schemas.CajaPreparadosResumen(
-            total_anticipos=len(items),
-            monto_recibido=float(monto_recibido),
-            monto_disponible=float(monto_disponible),
-            monto_aplicado=float(monto_aplicado),
-            preparados_con_saldo=len(ordenes_con_saldo),
-            preparados_cobrados=len(ordenes_cobradas),
-        ),
-        items=items,
-    )
 
 # === REPORTE Z / CIERRE DE CAJA ===
 @router.get("/sesiones-caja/{sesion_id}/reporte-z", response_model=schemas.ReporteZResponse)

@@ -25,11 +25,7 @@ PERMISOS_BASE = [
     {"codigo": "operaciones", "nombre": "Operaciones", "descripcion": "Acceso a Operaciones"},
     {"codigo": "configuracion", "nombre": "Configuración", "descripcion": "Acceso a Configuración"},
     {"codigo": "reportes", "nombre": "Reportes", "descripcion": "Acceso a Reportes"},
-    {"codigo": "preparados", "nombre": "Preparados", "descripcion": "Acceso a órdenes de preparados"},
-    {"codigo": "calculadora", "nombre": "Calculadora", "descripcion": "Acceso al control de bases"},
     {"codigo": "solicitudes", "nombre": "Solicitudes", "descripcion": "Acceso al buzón de solicitudes"},
-    {"codigo": "delivery", "nombre": "Delivery", "descripcion": "Acceso al módulo delivery"},
-    {"codigo": "delivery_proformas", "nombre": "Proformas Delivery", "descripcion": "Crear y sincronizar proformas delivery"},
     # Acciones
     {"codigo": "editar", "nombre": "Editar", "descripcion": "Permite editar productos, usuarios, roles, clientes, sucursales"},
     {"codigo": "eliminar", "nombre": "Eliminar", "descripcion": "Permite eliminar productos, usuarios, roles, clientes, sucursales"},
@@ -43,16 +39,12 @@ PERMISOS_BASE = [
 ROLES_BASE = [
     {"nombre": "admin", "descripcion": "Administrador del sistema", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
-        "caja", "operaciones", "configuracion", "reportes", "preparados",
-        "calculadora", "solicitudes",
+        "caja", "operaciones", "configuracion", "reportes", "solicitudes",
         "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular", "ventas_devolucion",
     ]},
     {"nombre": "vendedor", "descripcion": "Vendedor de piso", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "caja_abrir", "caja_cerrar",
-        "operaciones", "stock_ajustar", "preparados", "calculadora", "solicitudes",
-    ]},
-    {"nombre": "delivery", "descripcion": "Delivery de proformas", "permisos": [
-        "delivery", "delivery_proformas",
+        "operaciones", "stock_ajustar", "solicitudes",
     ]},
 ]
 
@@ -98,8 +90,6 @@ def seed_roles(db: Session):
             db_rol = Rol(nombre=r["nombre"], descripcion=r["descripcion"])
             db_rol.permisos = permisos
             db.add(db_rol)
-        elif r["nombre"] == "delivery":
-            existe.permisos = permisos
         elif r["nombre"] != "admin":
             actuales = {p.codigo for p in existe.permisos}
             faltantes = [p for p in permisos if p.codigo not in actuales]

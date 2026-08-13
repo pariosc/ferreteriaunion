@@ -331,7 +331,7 @@ def crear_sucursal(sucursal: schemas.SucursalCreate, background_tasks: Backgroun
 
 @router.get("/sucursales", response_model=List[schemas.Sucursal])
 def listar_sucursales(incluir_inactivos: bool = False, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["sucursales", "inventario", "ventas", "delivery"], "No autorizado: sucursales")
+    _require_any_perm(current_user, ["sucursales", "inventario", "ventas"], "No autorizado: sucursales")
     query = db.query(models.Sucursal)
     if not is_admin(current_user):
         query = query.filter(models.Sucursal.id == require_user_sucursal(current_user))
@@ -403,7 +403,7 @@ def crear_almacen(almacen: schemas.AlmacenCreate, background_tasks: BackgroundTa
 
 @router.get("/almacenes", response_model=List[schemas.AlmacenConSucursal])
 def listar_almacenes(incluir_inactivos: bool = False, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["sucursales", "inventario", "ventas", "delivery"], "No autorizado: sucursales")
+    _require_any_perm(current_user, ["sucursales", "inventario", "ventas"], "No autorizado: sucursales")
     query = db.query(models.Almacen)
     if not is_admin(current_user):
         query = query.filter(models.Almacen.sucursal_id == require_user_sucursal(current_user))
@@ -504,7 +504,7 @@ def eliminar_categoria(categoria_id: UUID, background_tasks: BackgroundTasks, db
 
 @router.get("/categorias", response_model=List[schemas.Categoria])
 def listar_categorias(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario", "ventas", "delivery"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     return db.query(models.Categoria).all()
 
 @router.get("/categorias/{categoria_id}", response_model=schemas.Categoria)
@@ -926,7 +926,7 @@ def generar_codigo_barras(producto_id: UUID, background_tasks: BackgroundTasks, 
 
 @router.get("/productos/exportar")
 def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario", "ventas", "delivery"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
 
     wb = Workbook()
     ws = wb.active
@@ -980,7 +980,7 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
 
 @router.get("/productos", response_model=List[schemas.Producto])
 def listar_productos(skip: int = 0, limit: int = 500, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario", "ventas", "delivery"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     return db.query(models.Producto).options(
         joinedload(models.Producto.categoria),
         joinedload(models.Producto.componentes_venta).joinedload(models.ProductoComponenteVenta.producto_componente),
@@ -1200,7 +1200,7 @@ def listar_stock(almacen_id: UUID = None, db: Session = Depends(get_db), current
 
 @router.get("/stock/detallado")
 def listar_stock_detallado(almacen_id: UUID = None, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario", "ventas", "delivery"], "No autorizado: inventario")
+    _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     q = (
         db.query(models.Stock, models.Producto, models.Almacen, models.Sucursal, models.Categoria)
         .join(models.Producto, models.Producto.id == models.Stock.producto_id)

@@ -51,10 +51,7 @@ class VentaBase(BaseModel):
     sucursal_id: UUID
     almacen_id: Optional[UUID] = None
     cliente_id: Optional[UUID] = None
-    orden_preparado_id: Optional[UUID] = None
-    orden_preparado_ids: Optional[List[UUID]] = None
     total_bruto: Optional[Decimal] = None
-    acuenta_aplicado: Optional[Decimal] = Decimal("0")
     total: Decimal
     descuento: Optional[Decimal] = Decimal("0")
     descuento_tipo: Optional[str] = "bs"
@@ -157,50 +154,6 @@ class SesionCajaCompleta(BaseModel):
 
 class SesionCajaConResumen(SesionCajaSchema):
     resumen: Optional[ResumenCaja] = None
-
-
-class CajaPreparadoAnticipoItem(BaseModel):
-    anticipo_id: UUID
-    orden_preparado_id: Optional[UUID] = None
-    numero_preparado: Optional[int] = None
-    cliente_id: Optional[UUID] = None
-    cliente_nombre: str
-    descripcion_preparado: Optional[str] = None
-    total_preparado: float = 0.0
-    monto_a_cuenta: float = 0.0
-    saldo_preparado: float = 0.0
-    monto_original: float = 0.0
-    monto_disponible: float = 0.0
-    monto_aplicado: float = 0.0
-    metodo_pago: str
-    estado_anticipo: str
-    estado_preparado: Optional[str] = None
-    cobrado: bool = False
-    venta_id: Optional[UUID] = None
-    sesion_caja_id: UUID
-    caja_estado: str
-    caja_abierta_en: Optional[str] = None
-    caja_cerrada_en: Optional[str] = None
-    recibido_por_id: UUID
-    recibido_por: str
-    registrado_por_id: Optional[UUID] = None
-    registrado_por: Optional[str] = None
-    recibido_por_otro_usuario: bool = False
-    creado_en: str
-
-
-class CajaPreparadosResumen(BaseModel):
-    total_anticipos: int = 0
-    monto_recibido: float = 0.0
-    monto_disponible: float = 0.0
-    monto_aplicado: float = 0.0
-    preparados_con_saldo: int = 0
-    preparados_cobrados: int = 0
-
-
-class CajaPreparadosResponse(BaseModel):
-    resumen: CajaPreparadosResumen
-    items: List[CajaPreparadoAnticipoItem] = []
 
 
 # === REPORTE Z / CIERRE DE CAJA ===

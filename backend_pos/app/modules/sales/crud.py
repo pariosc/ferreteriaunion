@@ -194,16 +194,12 @@ def _get_descuento_maximo(db: Session) -> Decimal:
     return Decimal("0")
 
 
-def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVentaCreate], descuento: Decimal, descuento_tipo: str, acuenta: Decimal) -> tuple[Decimal, Decimal]:
+def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVentaCreate], descuento: Decimal, descuento_tipo: str) -> tuple[Decimal, Decimal]:
     if not detalles:
         raise HTTPException(status_code=400, detail="La venta debe tener al menos un producto")
 
     if descuento_tipo not in ("bs", "%"):
         raise HTTPException(status_code=400, detail="Tipo de descuento inválido")
-
-    acuenta = Decimal(str(acuenta or 0)).quantize(Decimal("0.01"))
-    if acuenta < 0:
-        raise HTTPException(status_code=400, detail="El a cuenta aplicado no puede ser negativo")
 
     total_bruto = Decimal("0")
     productos = {
@@ -242,7 +238,7 @@ def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVent
     descuento_bs = Decimal("0")
     if descuento > 0:
         descuento_bs = (total_bruto * descuento / Decimal("100")) if descuento_tipo == "%" else descuento
-    total = total_bruto - descuento_bs.quantize(Decimal("0.01")) - acuenta
+    total = total_bruto - descuento_bs.quantize(Decimal("0.01"))
     if total < 0:
         total = Decimal("0")
     return total_bruto.quantize(Decimal("0.01")), total.quantize(Decimal("0.01"))
@@ -302,7 +298,6 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         detalles_autoritativos,
         venta.descuento or Decimal("0"),
         venta.descuento_tipo or "bs",
-        venta.acuenta_aplicado or Decimal("0"),
     )
 
     result = db.execute(text("SELECT nextval('venta_numero_seq')"))
@@ -314,10 +309,9 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         sucursal_id=venta.sucursal_id,
         almacen_id=almacen_id,
         cliente_id=venta.cliente_id,
-        orden_preparado_id=venta.orden_preparado_id,
         sesion_caja_id=sesion.id,
         total_bruto=total_bruto,
-        acuenta_aplicado=venta.acuenta_aplicado or Decimal("0"),
+        acuenta_aplicado=Decimal("0"),
         total=total,
         descuento=venta.descuento or Decimal("0"),
         descuento_tipo=venta.descuento_tipo or "bs",

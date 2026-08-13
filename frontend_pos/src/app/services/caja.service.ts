@@ -100,50 +100,6 @@ export interface ResumenCaja {
   total_ventas: number;
 }
 
-export interface CajaPreparadoAnticipoItem {
-  anticipo_id: string;
-  orden_preparado_id?: string;
-  numero_preparado?: number;
-  cliente_id?: string;
-  cliente_nombre: string;
-  descripcion_preparado?: string;
-  total_preparado: number;
-  monto_a_cuenta: number;
-  saldo_preparado: number;
-  monto_original: number;
-  monto_disponible: number;
-  monto_aplicado: number;
-  metodo_pago: string;
-  estado_anticipo: string;
-  estado_preparado?: string;
-  cobrado: boolean;
-  venta_id?: string;
-  sesion_caja_id: string;
-  caja_estado: string;
-  caja_abierta_en?: string;
-  caja_cerrada_en?: string;
-  recibido_por_id: string;
-  recibido_por: string;
-  registrado_por_id?: string;
-  registrado_por?: string;
-  recibido_por_otro_usuario: boolean;
-  creado_en: string;
-}
-
-export interface CajaPreparadosResumen {
-  total_anticipos: number;
-  monto_recibido: number;
-  monto_disponible: number;
-  monto_aplicado: number;
-  preparados_con_saldo: number;
-  preparados_cobrados: number;
-}
-
-export interface CajaPreparadosResponse {
-  resumen: CajaPreparadosResumen;
-  items: CajaPreparadoAnticipoItem[];
-}
-
 export interface MovimientoCreate {
   sesion_caja_id: string;
   tipo: 'ingreso' | 'egreso';
@@ -216,21 +172,6 @@ export class CajaService {
     if (params?.fecha_hasta) parts.push(`fecha_hasta=${params.fecha_hasta}`);
     if (parts.length > 0) url += '?' + parts.join('&');
     return this.http.get<SesionCaja[]>(url);
-  }
-
-  getPreparadosCaja(params: {
-    sucursal_id: string;
-    fecha_desde?: string;
-    fecha_hasta?: string;
-    sesion_caja_id?: string;
-    estado_anticipo?: string;
-    estado_preparado?: string;
-    q?: string;
-  }): Observable<CajaPreparadosResponse> {
-    const parts = Object.entries(params)
-      .filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
-      .map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`);
-    return this.http.get<CajaPreparadosResponse>(`${this.apiUrl}/caja/preparados?${parts.join('&')}`);
   }
 
   getSucursales(): Observable<any[]> {

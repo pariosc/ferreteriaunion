@@ -1,6 +1,7 @@
 from uuid import UUID
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.exc import ProgrammingError
 from app.modules.notifications import models
 from app.modules.auth.models import Usuario, Rol
 from app.core.websocket_manager import manager
@@ -23,10 +24,14 @@ def crear_notificacion(
         referencia_tipo=referencia_tipo,
         referencia_id=referencia_id,
     )
-    db.add(n)
-    db.commit()
-    db.refresh(n)
-    return n
+    try:
+        db.add(n)
+        db.commit()
+        db.refresh(n)
+        return n
+    except ProgrammingError:
+        db.rollback()
+        return None
 
 
 def notificar_admins(
@@ -55,7 +60,8 @@ def notificar_admins(
             referencia_tipo=referencia_tipo,
             referencia_id=referencia_id,
         )
-        creadas.append(n)
+        if n:
+            creadas.append(n)
     return creadas
 
 

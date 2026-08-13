@@ -692,7 +692,7 @@ export interface OrdenEnEspera {
       <div class="hero-copy">
         <span>PROFORMAS EN ESPERA</span>
         <h3>Cargar o enviar notas guardadas</h3>
-        <p>Recupera una venta pendiente o mándala directo a otro vendedor o delivery.</p>
+        <p>Recupera una venta pendiente o mándala directo a otro vendedor.</p>
       </div>
       <button class="load-close" type="button" (click)="cerrarOrdenesModal()"><mat-icon>close</mat-icon></button>
     </header>
@@ -751,7 +751,7 @@ export interface OrdenEnEspera {
             <div class="load-actions">
               <button class="load-action-primary" type="button" (click)="recuperarOrden(o)"><mat-icon>restore</mat-icon>Cargar al POS</button>
               <button class="load-action-print" type="button" (click)="imprimirProforma(o)"><mat-icon>print</mat-icon>Imprimir</button>
-              <button class="load-action-send" type="button" (click)="abrirEnviarOrden(o)"><mat-icon>send</mat-icon>Enviar a...</button>
+              <button class="load-action-send" type="button" (click)="abrirEnviarOrden(o)"><mat-icon>send</mat-icon>Enviar a vendedor</button>
               <button class="load-action-danger" type="button" (click)="eliminarOrden(o)" matTooltip="Eliminar proforma"><mat-icon>delete_outline</mat-icon></button>
             </div>
           </div>
@@ -772,44 +772,18 @@ export interface OrdenEnEspera {
       <p *ngIf="ordenParaEnviar" class="send-summary">
         {{ ordenParaEnviar.cliente?.nombre_completo || 'Consumidor Final' }} · {{ ordenParaEnviar.items.length }} item(s) · Bs {{ ordenParaEnviar.total | number:'1.2-2' }}
       </p>
-      <div class="send-type">
-        <button type="button" [class.active]="enviarTipo === 'vendedor'" (click)="enviarTipo = 'vendedor'; enviarUsuarioId = ''">
-          <mat-icon>person</mat-icon> Vendedor
-        </button>
-        <button type="button" [class.active]="enviarTipo === 'delivery'" (click)="enviarTipo = 'delivery'; enviarUsuarioId = ''">
-          <mat-icon>two_wheeler</mat-icon> Delivery
-        </button>
-      </div>
       <div class="form-group">
         <label>Destino</label>
         <select class="form-input" [(ngModel)]="enviarUsuarioId">
-          <option value="">Seleccionar {{ enviarTipo === 'delivery' ? 'delivery' : 'vendedor' }}</option>
+          <option value="">Seleccionar vendedor</option>
           <option *ngFor="let u of destinatariosFiltrados()" [value]="u.id">
             {{ destinatarioLabel(u) }}
           </option>
         </select>
         <span class="field-hint" *ngIf="destinatariosFiltrados().length === 0">
-          No hay {{ enviarTipo === 'delivery' ? 'deliveries' : 'vendedores/admins' }} activos disponibles.
+          No hay vendedores/admins activos disponibles.
         </span>
       </div>
-      <ng-container *ngIf="enviarTipo === 'delivery'">
-        <div class="form-group">
-          <label>Fecha entrega</label>
-          <input class="form-input" type="datetime-local" [(ngModel)]="enviarFecha">
-        </div>
-        <div class="form-group">
-          <label>Prioridad</label>
-          <select class="form-input" [(ngModel)]="enviarPrioridad">
-            <option value="normal">Normal</option>
-            <option value="alta">Alta</option>
-            <option value="urgente">Urgente</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>Dirección / referencia</label>
-          <input class="form-input" [(ngModel)]="enviarDireccion" placeholder="Zona, calle, referencia">
-        </div>
-      </ng-container>
     </div>
     <div class="modal-footer">
       <button class="btn-cancel" (click)="cerrarEnviarOrden()">Cancelar</button>
@@ -918,10 +892,6 @@ export interface OrdenEnEspera {
               = {{ (descuento / subtotal * 100).toFixed(1) }}%
             </span>
           </div>
-        </div>
-        <div class="cobrar-total-row acuenta" *ngIf="acuentaAplicado > 0">
-          <span>A cuenta aplicado</span>
-          <span class="mono">- Bs {{ acuentaAplicado | number:'1.2-2' }}</span>
         </div>
         <div class="cobrar-total-divider"></div>
         <div class="cobrar-total-row cobrar-total-final">
@@ -4029,7 +3999,6 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   clientesFiltradosAutocomplete = signal<Cliente[]>([]);
   montoRecibido: number | null = null;
 cambio = 0;  // solo para el recibo impreso que se genera en string template
-  ordenesPreparadoEnCobro: any[] = [];
   showClienteModal = false;
   toastVisible = signal(false);
   toastMsg = '';
@@ -4045,7 +4014,7 @@ cambio = 0;  // solo para el recibo impreso que se genera en string template
   showEnviarOrdenModal = false;
   ordenParaEnviar: OrdenEnEspera | null = null;
   destinatariosOrden = signal<OrdenDestinatario[]>([]);
-  enviarTipo: 'vendedor' | 'delivery' = 'vendedor';
+  enviarTipo: 'vendedor' = 'vendedor';
   enviarUsuarioId = '';
   enviarFecha = '';
   enviarPrioridad = 'normal';
@@ -4368,7 +4337,6 @@ productos = signal<Producto[]>([]);
       descuentoTipo: this.descuentoTipo,
       metodoPago: this.metodoPago,
       selectedAlmacen: this.selectedAlmacen,
-      ordenesPreparadoEnCobro: this.ordenesPreparadoEnCobro,
       sucursalId: this.sucursalContext.id,
       mobileClientConfirmed: this.mobileClientConfirmed,
       mobileScannerEnabled: this.mobileScannerEnabled,
@@ -4386,7 +4354,6 @@ productos = signal<Producto[]>([]);
       descuentoTipo?: string;
       metodoPago?: string;
       selectedAlmacen?: string;
-      ordenesPreparadoEnCobro?: any[];
       sucursalId?: string;
       mobileClientConfirmed?: boolean;
       mobileScannerEnabled?: boolean;
@@ -4400,7 +4367,6 @@ productos = signal<Producto[]>([]);
       this.sincronizarDescuentoInput();
     }
     this.metodoPago = saved.metodoPago || 'efectivo';
-    this.ordenesPreparadoEnCobro = saved.ordenesPreparadoEnCobro || [];
     if (saved.cliente) this.clienteSeleccionado = saved.cliente;
     if (saved.selectedAlmacen && this.almacenes.some((a: any) => a.id === saved.selectedAlmacen)) {
       this.selectedAlmacen = saved.selectedAlmacen;
@@ -5843,7 +5809,7 @@ ${cliente ? `
 
   destinatarioLabel(u: OrdenDestinatario): string {
     const nombre = u.nombre_completo || u.nombre_usuario;
-    const rol = u.rol_nombre || (u.tipo === 'delivery' ? 'Delivery' : 'Vendedor');
+    const rol = u.rol_nombre || 'Vendedor';
     const sucursal = u.sucursal_nombre ? ` · ${u.sucursal_nombre}` : '';
     return `${nombre} · ${rol}${sucursal}`;
   }
@@ -5854,23 +5820,15 @@ ${cliente ? `
       tipo_destino: this.enviarTipo,
       usuario_destino_id: this.enviarUsuarioId,
     };
-    if (this.enviarTipo === 'delivery') {
-      payload.almacen_id = this.selectedAlmacen || null;
-      payload.fecha_entrega = this.enviarFecha ? new Date(this.enviarFecha).toISOString() : null;
-      payload.prioridad = this.enviarPrioridad || 'normal';
-      payload.direccion_referencia = this.enviarDireccion || null;
-      payload.lugar_nombre = this.enviarDireccion || null;
-    }
     this.enviandoOrden = true;
     this.ventasService.enviarOrdenEnEspera(this.ordenParaEnviar.id, payload).subscribe({
       next: () => {
-        const tipo = this.enviarTipo === 'delivery' ? 'delivery' : 'vendedor';
         const id = this.ordenParaEnviar?.id;
         this.enviandoOrden = false;
         this.showEnviarOrdenModal = false;
         this.ordenParaEnviar = null;
         if (id) this.ordenesEnEspera.update(list => list.filter(o => o.id !== id));
-        this.mostrarToast(`Proforma enviada a ${tipo}`, 'send');
+        this.mostrarToast('Proforma enviada a vendedor', 'send');
       },
       error: err => {
         this.enviandoOrden = false;
@@ -5922,7 +5880,6 @@ ${cliente ? `
     this.clienteSeleccionado = null;
     this.clienteSearch.setValue('', { emitEvent: false });
     this.numeroOrden = '';
-    this.ordenesPreparadoEnCobro = [];
     this.mobileClientConfirmed = false;
     this.clienteSincronizadoDelServidor = null;
     this.correccionPrecargada = false;
@@ -6042,7 +5999,6 @@ ${cliente ? `
   <div class="line"></div>
   <div class="row"><span>Subtotal:</span><span>Bs ${this.subtotal.toFixed(2)}</span></div>
   ${this.descuento ? `<div class="row"><span>Descuento${this.descuentoTipo === '%' ? ' (' + this.descuento + '%)' : ''}:</span><span>Bs ${this.descuentoBs.toFixed(2)}</span></div>` : ''}
-  ${this.acuentaAplicado > 0 ? `<div class="row"><span>A cuenta aplicado:</span><span>-Bs ${this.acuentaAplicado.toFixed(2)}</span></div>` : ''}
   <div class="line"></div>
   <div class="row total"><span>TOTAL A COBRAR:</span><span>Bs ${this.total.toFixed(2)}</span></div>
   <div class="line"></div>
@@ -6150,10 +6106,7 @@ ${cliente ? `
       sucursal_id: sucursalId,
       // almacen_id se deriva automáticamente del lado del servidor desde la sesión de caja
       cliente_id: this.clienteSeleccionado?.id || undefined,
-      orden_preparado_id: this.ordenesPreparadoEnCobro[0]?.id || undefined,
-      orden_preparado_ids: this.ordenesPreparadoEnCobro.map(o => o.id),
       total_bruto: this.totalBruto,
-      acuenta_aplicado: this.acuentaAplicado,
       total: this.total,
       descuento: this.descuento,
       descuento_tipo: this.descuentoTipo,
@@ -6173,7 +6126,7 @@ ${cliente ? `
     };
 
     const activePosSession = this.posSession;
-    const usarCheckoutCompartido = !!activePosSession && this.ordenesPreparadoEnCobro.length === 0 && !(this.acuentaAplicado > 0);
+    const usarCheckoutCompartido = !!activePosSession;
     const ventaRequest$ = usarCheckoutCompartido
       ? this.posSessionService.checkout(activePosSession!.id, activePosSession!.version)
       : this.ventasService.createVenta(ventaData as any);
@@ -6264,7 +6217,6 @@ ${cliente ? `
     this.metodoPago = 'efectivo';
     this.numeroOrden = '';
     this.lastVentaResultado = null;
-    this.ordenesPreparadoEnCobro = [];
   }
 
 imprimirTicketVenta(detalle: any) {
@@ -6449,7 +6401,7 @@ ${detalle.cliente_nombre ? `
 
   get subtotal()    { return this.carrito.reduce((s: number, i: CarritoItem) => s + i.subtotal, 0); }
   get total() {
-    return Math.max(0, this.totalBruto - this.acuentaAplicado);
+    return this.totalBruto;
   }
 
   get totalBruto() {
@@ -6458,12 +6410,6 @@ ${detalle.cliente_nombre ? `
       ? this.subtotal * desc / 100
       : desc;
     return Math.max(0, this.subtotal - descBs);
-  }
-
-  get acuentaAplicado(): number {
-    const anticipo = this.ordenesPreparadoEnCobro.reduce((s, o) => s + (Number(o.monto_a_cuenta) || 0), 0);
-    const totalPreparados = this.ordenesPreparadoEnCobro.reduce((s, o) => s + (Number(o.total) || 0), 0);
-    return Number(Math.min(anticipo, totalPreparados, this.totalBruto).toFixed(2));
   }
 
   get descuentoBs(): number {

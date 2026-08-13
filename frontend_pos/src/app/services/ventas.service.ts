@@ -18,10 +18,7 @@ export interface VentaRequest {
   sucursal_id: string;
   almacen_id?: string;
   cliente_id?: string;
-  orden_preparado_id?: string;
-  orden_preparado_ids?: string[];
   total_bruto?: number;
-  acuenta_aplicado?: number;
   total: number;
   descuento?: number;
   descuento_tipo?: string;
@@ -92,14 +89,14 @@ export interface OrdenDestinatario {
   id: string;
   nombre_usuario: string;
   nombre_completo?: string | null;
-  tipo: 'vendedor' | 'delivery';
+  tipo: 'vendedor';
   rol_nombre?: string | null;
   sucursal_id?: string | null;
   sucursal_nombre?: string | null;
 }
 
 export interface EnviarOrdenRequest {
-  tipo_destino: 'vendedor' | 'delivery';
+  tipo_destino: 'vendedor';
   usuario_destino_id: string;
   almacen_id?: string | null;
   fecha_entrega?: string | null;
@@ -199,10 +196,7 @@ export class VentasService {
       sucursal_id: venta.sucursal_id,
       almacen_id: venta.almacen_id,
       cliente_id: venta.cliente_id,
-      orden_preparado_id: venta.orden_preparado_id,
-      orden_preparado_ids: venta.orden_preparado_ids,
       total_bruto: venta.total_bruto,
-      acuenta_aplicado: venta.acuenta_aplicado || 0,
       total: venta.total,
       descuento: venta.descuento || 0,
       descuento_tipo: venta.descuento_tipo || 'bs',

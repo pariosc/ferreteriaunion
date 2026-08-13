@@ -27,11 +27,8 @@ from app.modules.reports.router import router as reports_router
 from app.modules.reports.dashboard_router import router as dashboard_router
 from app.modules.config.router import router as config_router, backup_scheduler_loop
 from app.modules.notifications.router import router as notifications_router
-from app.modules.calculator.router import router as calculator_router
 from app.modules.scanner.router import router as scanner_router
-from app.modules.prepared_orders.router import router as prepared_orders_router
 from app.modules.requests.router import router as requests_router
-from app.modules.delivery.router import router as delivery_router
 from app.core.audit import setup_audit, reset_current_user
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
@@ -129,11 +126,8 @@ app.include_router(reports_router)
 app.include_router(dashboard_router)
 app.include_router(config_router)
 app.include_router(notifications_router)
-app.include_router(calculator_router)
 app.include_router(scanner_router)
-app.include_router(prepared_orders_router)
 app.include_router(requests_router)
-app.include_router(delivery_router)
 
 # ── ENDPOINTS BASE ─────────────────────────────────
 @app.get("/", tags=["Health Check"])

@@ -73,7 +73,6 @@ class WhatsAppConfigRequest(BaseModel):
     access_token: str | None = None
     phone_number_id: str | None = None
     api_version: str = "v20.0"
-    template_preparado_listo: str = "preparado_listo"
     template_language: str = "es"
     default_country_code: str = "591"
 
@@ -89,7 +88,6 @@ WHATSAPP_CONFIG_KEYS = {
     "access_token": "WHATSAPP_ACCESS_TOKEN",
     "phone_number_id": "WHATSAPP_PHONE_NUMBER_ID",
     "api_version": "WHATSAPP_API_VERSION",
-    "template_preparado_listo": "WHATSAPP_TEMPLATE_PREPARADO_LISTO",
     "template_language": "WHATSAPP_TEMPLATE_LANGUAGE",
     "default_country_code": "WHATSAPP_DEFAULT_COUNTRY_CODE",
 }
@@ -162,7 +160,6 @@ def obtener_config_whatsapp(
         "has_access_token": bool(token),
         "phone_number_id": cfg.get("WHATSAPP_PHONE_NUMBER_ID", settings.WHATSAPP_PHONE_NUMBER_ID),
         "api_version": cfg.get("WHATSAPP_API_VERSION", settings.WHATSAPP_API_VERSION),
-        "template_preparado_listo": cfg.get("WHATSAPP_TEMPLATE_PREPARADO_LISTO", settings.WHATSAPP_TEMPLATE_PREPARADO_LISTO),
         "template_language": cfg.get("WHATSAPP_TEMPLATE_LANGUAGE", settings.WHATSAPP_TEMPLATE_LANGUAGE),
         "default_country_code": cfg.get("WHATSAPP_DEFAULT_COUNTRY_CODE", settings.WHATSAPP_DEFAULT_COUNTRY_CODE),
     }
@@ -184,7 +181,6 @@ def guardar_config_whatsapp(
         _set_config(db, "WHATSAPP_ACCESS_TOKEN", data.access_token.strip())
     _set_config(db, "WHATSAPP_PHONE_NUMBER_ID", (data.phone_number_id or "").strip())
     _set_config(db, "WHATSAPP_API_VERSION", (data.api_version or "v20.0").strip())
-    _set_config(db, "WHATSAPP_TEMPLATE_PREPARADO_LISTO", (data.template_preparado_listo or "preparado_listo").strip())
     _set_config(db, "WHATSAPP_TEMPLATE_LANGUAGE", (data.template_language or "es").strip())
     _set_config(db, "WHATSAPP_DEFAULT_COUNTRY_CODE", (data.default_country_code or "591").strip())
     db.commit()

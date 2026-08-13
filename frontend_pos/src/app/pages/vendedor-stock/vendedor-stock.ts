@@ -205,7 +205,6 @@ export class VendedorStock implements OnDestroy {
       this.ws.on('venta_anulada').subscribe(() => this.refreshLive()),
       this.ws.on('devolucion_creada').subscribe(() => this.refreshLive()),
       this.ws.on('devolucion_anulada').subscribe(() => this.refreshLive()),
-      this.ws.on('delivery_proforma_convertida').subscribe(() => this.refreshLive()),
       this.ws.on('producto_creado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('producto_actualizado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('producto_eliminado').subscribe(() => this.refreshCatalogoLive()),

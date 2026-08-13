@@ -6,43 +6,6 @@ from uuid import UUID
 from datetime import date
 
 
-class LitrosResumen(BaseModel):
-    consumo_litros: float
-    salidas_litros: float
-    diferencia_litros: float
-    cobertura_pct: float
-
-
-class LitrosPorCategoria(BaseModel):
-    categoria_id: UUID
-    categoria_nombre: str
-    litros: float
-
-
-class LitrosPorProducto(BaseModel):
-    producto_id: UUID
-    codigo: Optional[str] = None
-    nombre: str
-    litros: float
-
-
-class LitrosSerieDia(BaseModel):
-    fecha: date
-    consumo_litros: float
-    salidas_litros: float
-
-
-class ReporteComparativoLitrosResponse(BaseModel):
-    desde: date
-    hasta: date
-    resumen: LitrosResumen
-    consumo_por_categoria: list[LitrosPorCategoria]
-    salidas_por_categoria: list[LitrosPorCategoria]
-    consumo_top_productos: list[LitrosPorProducto]
-    salidas_top_productos: list[LitrosPorProducto]
-    serie_diaria: list[LitrosSerieDia]
-
-
 class ClienteProductoRow(BaseModel):
     cliente_id: Optional[UUID] = None
     cliente_nombre: str
@@ -268,21 +231,6 @@ class ReporteDevolucionesResponse(BaseModel):
     desde: date
     hasta: date
     rows: list[DevolucionRow]
-
-
-class DeliveryResumenRow(BaseModel):
-    estado_delivery: str
-    proformas_count: int
-    total_bs: float
-    monto_a_cobrar_bs: float
-    monto_cobrado_bs: float
-    convertidas_count: int
-
-
-class ReporteDeliveryResponse(BaseModel):
-    desde: date
-    hasta: date
-    rows: list[DeliveryResumenRow]
 
 
 class SolicitudResumenRow(BaseModel):

@@ -12,7 +12,6 @@ class Settings(BaseSettings):
     WHATSAPP_ACCESS_TOKEN: str = ""
     WHATSAPP_PHONE_NUMBER_ID: str = ""
     WHATSAPP_API_VERSION: str = "v20.0"
-    WHATSAPP_TEMPLATE_PREPARADO_LISTO: str = "preparado_listo"
     WHATSAPP_TEMPLATE_LANGUAGE: str = "es"
     WHATSAPP_DEFAULT_COUNTRY_CODE: str = "591"
     ALLOWED_ORIGINS: str = "http://localhost:4300,http://127.0.0.1:4300"
