@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     WHATSAPP_TEMPLATE_PREPARADO_LISTO: str = "preparado_listo"
     WHATSAPP_TEMPLATE_LANGUAGE: str = "es"
     WHATSAPP_DEFAULT_COUNTRY_CODE: str = "591"
-    ALLOWED_ORIGINS: str = "http://localhost:4200,http://127.0.0.1:4200,https://localhost:4200,https://127.0.0.1:4200"
+    ALLOWED_ORIGINS: str = "http://localhost:4300,http://127.0.0.1:4300"
     ENABLE_DB_RESTORE: bool = False
     BACKUP_ALLOWED_ROOTS: str = "/app/backups"
 

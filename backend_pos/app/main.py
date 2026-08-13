@@ -38,8 +38,8 @@ from app.core.config import settings
 
 # Metadata de la API
 app = FastAPI(
-    title="API POS Saavedra Colors",
-    description="Sistema de Gestion de Inventarios y Ventas para Distribucion de Pinturas Automotrices",
+    title="API POS Ferreteria Union",
+    description="Sistema de Gestion de Inventarios y Ventas para Ferreteria Union",
     version="1.0.0",
 )
 
@@ -138,6 +138,6 @@ app.include_router(delivery_router)
 def read_root():
     return {
         "status": "online",
-        "message": "Servidor de Saavedra Colors operando correctamente",
+        "message": "Servidor de Ferreteria Union operando correctamente",
         "version": "1.0.0"
     }

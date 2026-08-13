@@ -306,7 +306,7 @@ def _generate_backup_file(directory: str) -> tuple[str, int]:
 
     conn_args, env = parse_postgres_dsn(db_url)
     timestamp = datetime.now(BACKUP_TZ).strftime("%Y%m%d_%H%M%S")
-    filepath = target_dir / f"saavedra_colors_backup_{timestamp}.dump"
+    filepath = target_dir / f"ferreteria_union_backup_{timestamp}.dump"
 
     try:
         result = subprocess.run(

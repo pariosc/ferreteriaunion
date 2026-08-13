@@ -58,7 +58,7 @@ ROLES_BASE = [
 
 USUARIO_ADMIN = {
     "nombre_usuario": "admin",
-    "correo": "admin@saavedracolors.com",
+    "correo": "admin@ferreteriaunion.example.com",
     "password": "admin",
     "rol": "admin"
 }

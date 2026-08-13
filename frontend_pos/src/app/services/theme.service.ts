@@ -6,7 +6,7 @@ export type Theme = 'dark' | 'light';
   providedIn: 'root'
 })
 export class ThemeService {
-  private readonly STORAGE_KEY = 'saavedra_theme';
+  private readonly STORAGE_KEY = 'ferreteria_union_theme';
   
   readonly theme = signal<Theme>(this.getInitialTheme());
   readonly isDark = signal<boolean>(this.theme() === 'dark');

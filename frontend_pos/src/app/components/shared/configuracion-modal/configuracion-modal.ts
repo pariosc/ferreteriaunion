@@ -211,7 +211,7 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `saavedra_colors_backup_${this.formatLocalDate(new Date())}.dump`;
+        a.download = `ferreteria_union_backup_${this.formatLocalDate(new Date())}.dump`;
         a.click();
         URL.revokeObjectURL(url);
         this.toast('Respaldo descargado correctamente');

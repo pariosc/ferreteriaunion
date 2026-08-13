@@ -1,7 +1,8 @@
+name: ferreteria-union
+
 services:
   db:
     image: postgres:17-alpine
-    container_name: pos_postgres
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -10,12 +11,12 @@ services:
       TZ: UTC
       PGTZ: UTC
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
-      - postgres_data_pos:/var/lib/postgresql/data
+      - ferreteria_union_postgres_data:/var/lib/postgresql/data
     command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
     networks:
-      - pos_network
+      - ferreteria_union_network
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -24,12 +25,11 @@ services:
 
   backend:
     build: .
-    container_name: pos_backend
     restart: always
     environment:
       DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
       SECRET_KEY: ${SECRET_KEY}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4200,http://127.0.0.1:4200,https://localhost:4200,https://127.0.0.1:4200}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4300,http://127.0.0.1:4300}
       ENABLE_DB_RESTORE: ${ENABLE_DB_RESTORE:-false}
       BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
       WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-false}
@@ -41,50 +41,48 @@ services:
       WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-es}
       WHATSAPP_DEFAULT_COUNTRY_CODE: ${WHATSAPP_DEFAULT_COUNTRY_CODE:-591}
     ports:
-      - "8000:8000"
+      - "8100:8000"
     volumes:
-      - product_images_pos:/app/app/static/productos
-      - backups_pos:/app/backups
-      - ${BACKUP_USB_HOST_PATH:-backups_usb_disabled}:/app/backups/usb
-      - ${BACKUP_HOST_MOUNT_PATH:-backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
+      - ferreteria_union_product_images:/app/app/static/productos
+      - ferreteria_union_backups:/app/backups
+      - ${BACKUP_USB_HOST_PATH:-ferreteria_union_backups_usb_disabled}:/app/backups/usb
+      - ${BACKUP_HOST_MOUNT_PATH:-ferreteria_union_backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
     depends_on:
       db:
         condition: service_healthy
     networks:
-      - pos_network
+      - ferreteria_union_network
 
   frontend:
     build: ../frontend_pos
-    container_name: pos_frontend
     restart: always
     ports:
-      - "80:80"
+      - "4300:80"
     depends_on:
       - backend
     networks:
-      - pos_network
+      - ferreteria_union_network
 
   pgadmin:
     image: dpage/pgadmin4
-    container_name: pos_pgadmin
     restart: always
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
     ports:
-      - "127.0.0.1:5050:80"
+      - "127.0.0.1:5051:80"
     depends_on:
       - db
     networks:
-      - pos_network
+      - ferreteria_union_network
 
 volumes:
-  postgres_data_pos:
-  product_images_pos:
-  backups_pos:
-  backups_usb_disabled:
-  backups_host_disabled:
+  ferreteria_union_postgres_data:
+  ferreteria_union_product_images:
+  ferreteria_union_backups:
+  ferreteria_union_backups_usb_disabled:
+  ferreteria_union_backups_host_disabled:
 
 networks:
-  pos_network:
+  ferreteria_union_network:
     driver: bridge

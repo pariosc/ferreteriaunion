@@ -1,81 +1,81 @@
 {
   "/auth": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/sales": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/inventory": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/dashboard": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/reports": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/ws": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "ws": true
   },
   "/static": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/config": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/notifications": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/calculator": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/prepared-orders": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/requests": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/delivery/proformas": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/delivery/repartidores": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/delivery/entregas": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   },
   "/delivery/ubicaciones": {
-    "target": "http://localhost:8000",
+    "target": "http://localhost:8100",
     "secure": false,
     "changeOrigin": true
   }
