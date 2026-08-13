@@ -120,7 +120,7 @@ export class EscannerComponent implements AfterViewInit {
   }
 
   private enviarBarcode(barcode: string) {
-    this.http.post('/calculator/scanner/enviar', { barcode }).subscribe({
+    this.http.post('/scanner/enviar', { barcode }).subscribe({
       error: () => this.errorMsg = 'Error al enviar',
     });
   }

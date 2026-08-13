@@ -47,17 +47,12 @@ export class AdminLayout implements OnInit, OnDestroy {
       { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
       { label: 'Historial Ventas', icon: 'receipt_long', link: '/admin/historial-ventas', perms: ['ventas_historial'] },
     ]},
-    { key: 'delivery', label: 'Delivery', icon: 'two_wheeler', items: [
-      { label: 'Delivery', icon: 'two_wheeler', link: '/admin/delivery', perms: ['ventas', 'delivery_proformas'] },
-    ]},
     { key: 'inventario', label: 'Inventario', icon: 'inventory', items: [
       { label: 'Inventario', icon: 'inventory', link: '/admin/inventario', perms: ['inventario'] },
       { label: 'Operaciones', icon: 'swap_horiz', link: '/admin/operaciones', perms: ['operaciones'] },
     ]},
     { key: 'produccion', label: 'Producción', icon: 'factory', items: [
-      { label: 'Preparados', icon: 'palette', link: '/admin/preparados', perms: [] },
       { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
-      { label: 'Control Bases', icon: 'science', link: '/admin/calculadora', perms: ['calculadora', 'operaciones', 'inventario'] },
     ]},
     { key: 'administracion', label: 'Administración', icon: 'admin_panel_settings', items: [
       { label: 'Administración', icon: 'admin_panel_settings', link: '/admin/administracion', perms: ['personas', 'clientes', 'sucursales'] },
@@ -74,9 +69,7 @@ export class AdminLayout implements OnInit, OnDestroy {
     { label: 'Inicio', icon: 'dashboard', link: '/admin/dashboard', perms: ['dashboard'] },
     { label: 'Ventas', icon: 'point_of_sale', link: '/admin/ventas', perms: ['ventas'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
-    { label: 'Delivery', icon: 'two_wheeler', link: '/admin/delivery', perms: ['ventas', 'delivery_proformas'] },
     { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
-    { label: 'Preparados', icon: 'palette', link: '/admin/preparados', perms: [] },
     { label: 'Más', icon: 'menu', link: '/admin/operaciones', perms: ['operaciones'] },
   ];
 
@@ -326,7 +319,7 @@ export class AdminLayout implements OnInit, OnDestroy {
       const saved = localStorage.getItem('admin_sidebar_groups');
       if (saved) return JSON.parse(saved);
     } catch {}
-    return { inicio: true, ventas: true, delivery: true, inventario: true, produccion: false, administracion: false, analisis: false };
+    return { inicio: true, ventas: true, inventario: true, produccion: false, administracion: false, analisis: false };
   }
 
   private openGroupForRoute(url: string) {

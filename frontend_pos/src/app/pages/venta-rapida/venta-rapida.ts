@@ -14,7 +14,6 @@ import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
 import { EnviarOrdenRequest, OrdenDestinatario, VentasService, ClienteBusqueda, OrdenEnEsperaResponse } from '../../services/ventas.service';
-import { PreparadosService, OrdenPreparado } from '../../services/preparados.service';
 import { ReportingService } from '../../services/reporting.service';
 import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
@@ -22,7 +21,6 @@ import { SucursalContextService } from '../../services/sucursal-context.service'
 import { PosSession, PosSessionService } from '../../services/pos-session.service';
 import { SyncStatusService } from '../../services/sync-status.service';
 import { WebSocketService } from '../../services/websocket.service';
-import { DeliveryProformaPayload, DeliveryService } from '../../services/delivery.service';
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import { getErrorMessage } from '../../utils/http-error';
@@ -130,7 +128,7 @@ export interface OrdenEnEspera {
   template: `
 
 <!-- ═══ FASE 1: SELECTOR DE CLIENTE MÓVIL ═══ -->
-<ng-container *ngIf="isMobileView && !mobileClientConfirmed && !isDeliveryMode">
+<ng-container *ngIf="isMobileView && !mobileClientConfirmed">
   <div class="mobile-client-pick">
     <div class="client-pick-header">
       <mat-icon>person</mat-icon>
@@ -343,11 +341,11 @@ export interface OrdenEnEspera {
       <div class="cart-title">
         <mat-icon>shopping_cart</mat-icon>
         <span>{{ carrito.length }} Producto{{ carrito.length !== 1 ? 's' : '' }}</span>
-        <span class="orden-num">{{ isDeliveryMode ? 'Delivery' : '#' + numeroOrden }}</span>
-        <button class="cart-sync-btn" *ngIf="!isDeliveryMode" (click)="abrirSyncModal()" matTooltip="Sincronizar carrito">
+        <span class="orden-num">#{{ numeroOrden }}</span>
+        <button class="cart-sync-btn" (click)="abrirSyncModal()" matTooltip="Sincronizar carrito">
           <mat-icon>sync</mat-icon>
         </button>
-        <button *ngIf="isMobileView && !isDeliveryMode" class="change-client-btn" (click)="cambiarClienteMobile()" matTooltip="Cambiar cliente">
+        <button *ngIf="isMobileView" class="change-client-btn" (click)="cambiarClienteMobile()" matTooltip="Cambiar cliente">
           <mat-icon>edit</mat-icon>
         </button>
         <button class="cart-clear-btn" *ngIf="carrito.length > 0" (click)="nuevaVenta()" matTooltip="Limpiar carrito">
@@ -357,11 +355,7 @@ export interface OrdenEnEspera {
           <mat-icon>close</mat-icon>
         </button>
       </div>
-      <div class="delivery-reference" *ngIf="isDeliveryMode">
-        <label>Nombre referencial</label>
-        <input [(ngModel)]="deliveryNombreReferencial" placeholder="Ej: Juan taller zona norte">
-      </div>
-      <div class="cliente-controls" *ngIf="!isMobileView && !isDeliveryMode">
+      <div class="cliente-controls" *ngIf="!isMobileView">
         <mat-form-field appearance="outline" class="cliente-autocomplete">
           <mat-label>Cliente</mat-label>
           <input matInput [formControl]="clienteSearch" [matAutocomplete]="autoCliente" placeholder="Buscar/seleccionar cliente">
@@ -378,37 +372,6 @@ export interface OrdenEnEspera {
            >
            + Cliente
           </button>
-      </div>
-      <div class="prepared-client-panel" *ngIf="clientePreparadosPanelVisible && preparadosCliente().length > 0">
-        <div class="prepared-panel-head">
-          <div>
-            <strong>Preparados del cliente</strong>
-            <span>A cuenta disponible: Bs {{ anticipoPreparadosDisponible() | number:'1.2-2' }}</span>
-          </div>
-          <button type="button" (click)="clientePreparadosPanelVisible = false"><mat-icon>close</mat-icon></button>
-        </div>
-        <div class="prepared-mini-list">
-          <button type="button"
-            *ngFor="let o of preparadosCliente()"
-            class="prepared-mini-card"
-            [class.selected]="isPreparadoCargado(o)"
-            [class.ready]="o.estado === 'listo'"
-            [class.pending]="o.estado === 'pendiente'"
-            [class.work]="o.estado === 'en_preparacion'"
-            [style.--prep-cat]="o.categoria_color || '#e5e7eb'"
-            (click)="togglePreparadoCliente(o)">
-            <span class="prep-num">#{{ o.numero_preparado }}</span>
-            <span class="prep-main">{{ o.descripcion_preparado }}</span>
-            <span class="prep-tags">
-              <b>{{ o.cantidad | number:'1.0-3' }} L</b>
-              <em>{{ estadoPreparadoLabel(o.estado) }}</em>
-              <strong [class.paid]="o.pagado">{{ o.pagado ? 'Pagado' : 'Saldo Bs ' + (o.saldo | number:'1.2-2') }}</strong>
-            </span>
-          </button>
-        </div>
-        <button type="button" class="prepared-load-all" (click)="cargarPreparadosListosCliente()">
-          <mat-icon>playlist_add_check</mat-icon> Cargar listos
-        </button>
       </div>
     </div>
 
@@ -596,7 +559,6 @@ export interface OrdenEnEspera {
 
       <!-- Botón cobrar -->
       <button class="cobrar-btn"
-        *ngIf="!isDeliveryMode"
         [disabled]="!canVender() || carrito.length === 0"
         (click)="abrirCobrarModal()">
         <mat-icon>point_of_sale</mat-icon>
@@ -605,11 +567,11 @@ export interface OrdenEnEspera {
 
       <!-- Guardar/cargar proformas permanentes -->
       <div class="ordenes-row">
-        <button class="cargar-btn" *ngIf="!isDeliveryMode" (click)="abrirOrdenesModal()" [matBadge]="ordenesCount" matBadgeColor="warn" matBadgeSize="small" [matBadgeHidden]="ordenesCount === 0">
+        <button class="cargar-btn" (click)="abrirOrdenesModal()" [matBadge]="ordenesCount" matBadgeColor="warn" matBadgeSize="small" [matBadgeHidden]="ordenesCount === 0">
           <mat-icon>list_alt</mat-icon> Cargar proforma
         </button>
         <button class="guardar-btn" [disabled]="!canVender() || carrito.length === 0" (click)="guardarOrden()">
-          <mat-icon>save</mat-icon> {{ isDeliveryMode ? 'Guardar proforma delivery' : 'Guardar proforma' }}
+          <mat-icon>save</mat-icon> Guardar proforma
         </button>
       </div>
 
@@ -1792,34 +1754,6 @@ export interface OrdenEnEspera {
 .cliente-autocomplete .mat-mdc-form-field-subscript-wrapper { display: none; }
 .client-nit { color: #6b7280; }
 
-.delivery-reference {
-  display: grid;
-  gap: 5px;
-  margin-top: 8px;
-}
-
-.delivery-reference label {
-  font-size: 0.72rem;
-  font-weight: 800;
-  color: var(--muted);
-  text-transform: uppercase;
-}
-
-.delivery-reference input {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-  font-size: 0.9rem;
-  outline: none;
-  background: var(--surface);
-}
-
-.delivery-reference input:focus {
-  border-color: var(--red);
-  background: var(--white);
-}
-
 .btn-nuevo-cliente {
   padding: 6px 10px;
   border: 1.5px solid var(--red);
@@ -1833,57 +1767,6 @@ export interface OrdenEnEspera {
   transition: all 150ms;
   &:hover { background: var(--red); color: white; }
 }
-
-.prepared-client-panel {
-  margin-top: 8px;
-  border: 1px solid #dbeafe;
-  border-radius: 12px;
-  background: #f8fbff;
-  padding: 8px;
-}
-
-.prepared-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--text);
-  strong { display: block; font-size: 0.82rem; }
-  span { display: block; font-size: 0.72rem; color: #2563eb; font-weight: 700; }
-  button { border: 0; background: transparent; cursor: pointer; color: var(--muted); }
-  mat-icon { font-size: 18px; width: 18px; height: 18px; }
-}
-
-.prepared-mini-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
-
-.prepared-mini-card {
-  border: 1px solid var(--border);
-  border-left: 5px solid var(--prep-cat, #e5e7eb);
-  border-radius: 10px;
-  background: var(--white);
-  padding: 8px;
-  text-align: left;
-  cursor: pointer;
-  display: grid;
-  gap: 4px;
-  color: var(--text);
-  &.ready { box-shadow: inset 0 0 0 999px rgba(5, 150, 105, 0.06); }
-  &.pending { box-shadow: inset 0 0 0 999px rgba(245, 158, 11, 0.07); }
-  &.work { box-shadow: inset 0 0 0 999px rgba(37, 99, 235, 0.06); }
-  &.selected { outline: 2px solid #059669; background: #ecfdf5; }
-}
-
-.prep-num { color: var(--red); font-weight: 900; font-size: 0.82rem; }
-.prep-main { font-weight: 800; font-size: 0.82rem; }
-.prep-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 0.7rem; }
-.prep-tags b, .prep-tags em, .prep-tags strong { border-radius: 999px; padding: 3px 6px; font-style: normal; }
-.prep-tags b { background: #eef2ff; color: #3730a3; }
-.prep-tags em { background: #f3f4f6; color: #374151; }
-.prep-tags strong { background: #fff7ed; color: #9a3412; }
-.prep-tags strong.paid { background: #dcfce7; color: #166534; }
-.prepared-load-all { margin-top: 8px; width: 100%; height: 34px; border: 0; border-radius: 9px; background: #111827; color: white; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; }
-.prepared-load-all mat-icon { font-size: 18px; width: 18px; height: 18px; }
 
 /* Lista ítems — ÚNICA zona scrollable del carrito */
 .cart-items {
@@ -3362,13 +3245,6 @@ export interface OrdenEnEspera {
     width: 34px;
     height: 34px;
   }
-  .prepared-client-panel {
-    margin-top: 4px;
-    padding: 6px;
-  }
-  .prepared-mini-list {
-    max-height: 88px;
-  }
   .cart-item {
     padding: 7px 10px;
     gap: 5px;
@@ -3813,8 +3689,6 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private ventasService = inject(VentasService);
   private posSessionService = inject(PosSessionService);
   private syncStatus = inject(SyncStatusService);
-  private preparadosService = inject(PreparadosService);
-  private deliveryService = inject(DeliveryService);
   private dialog = inject(MatDialog);
   private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
@@ -3828,18 +3702,14 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private posSessionSyncing = false;
   private restoredLocalCartWithItems = false;
   private correccionPrecargada = false;
-  private preparadoPrecargado = false;
   private posSessionSubs: Subscription[] = [];
   private syncRefreshSub: Subscription | null = null;
   private wsSubs: Subscription[] = [];
   private clienteSearchSub: Subscription | null = null;
   private liveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  isDeliveryMode = typeof window !== 'undefined' && window.location.pathname.startsWith('/delivery');
-  deliveryNombreReferencial = '';
-
   canVender(): boolean { return true; }
 
-  private carritoStorageKey(): string { return this.isDeliveryMode ? 'delivery_pos_carrito' : 'pos_carrito'; }
+  private carritoStorageKey(): string { return 'pos_carrito'; }
 
   canCrearCliente(): boolean { return this.authService.canPage('ventas') || this.authService.canModuleAction('clientes', 'editar'); }
 
@@ -4235,10 +4105,6 @@ cambio = 0;  // solo para el recibo impreso que se genera en string template
 
   sugerenciasClientes = signal<ClienteBusqueda[]>([]);
   mostrarSugerenciasCliente = signal(false);
-  preparadosCliente = signal<OrdenPreparado[]>([]);
-  anticipoPreparadosDisponible = signal(0);
-  clientePreparadosPanelVisible = false;
-
   categorias = signal<Categoria[]>([]);
 productos = signal<Producto[]>([]);
   clientes = signal<Cliente[]>([]);
@@ -4254,7 +4120,6 @@ productos = signal<Producto[]>([]);
 
   ngAfterViewInit() {
     this.syncViewport();
-    if (this.isDeliveryMode) this.mobileClientConfirmed = true;
     this.sucursalSub = this.sucursalContext.sucursal$.subscribe(sucursal => {
       const nextId = sucursal?.id || '';
       if (!nextId || nextId === this.sucursalActivaId) return;
@@ -4262,12 +4127,11 @@ productos = signal<Producto[]>([]);
       this.resetVenta();
       this.filterPersistence.clear(this.carritoStorageKey());
       this.loadData();
-      this.mostrarToast(this.isDeliveryMode ? 'Sucursal cambiada. Proforma reiniciada' : 'Sucursal cambiada. Venta reiniciada', 'store');
+      this.mostrarToast('Sucursal cambiada. Venta reiniciada', 'store');
     });
     this.loadData();
-    if (!this.isDeliveryMode) this.cargarOrdenesEnEspera();
+    this.cargarOrdenesEnEspera();
     this.resetVenta();
-    if (this.isDeliveryMode) this.mobileClientConfirmed = true;
     setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
     this.syncRefreshSub = this.syncStatus.refreshRequested$.subscribe(() => this.refrescarDesdeNavbar());
     this.clienteSearchSub = this.clienteSearch.valueChanges.pipe(
@@ -4293,11 +4157,9 @@ productos = signal<Producto[]>([]);
       this.ws.on('categoria_actualizada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('categoria_eliminada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('precios_actualizados').subscribe(() => this.refreshCatalogoLive()),
-      this.ws.on('preparado_estado_actualizado').subscribe(() => this.refreshPreparadosLive()),
-      this.ws.on('preparado_pago_actualizado').subscribe(() => this.refreshPreparadosLive()),
     ];
     window.addEventListener('keydown', this._onScannerKey, true);
-    if (!this.isDeliveryMode) this._iniciarPollingRemoto();
+    this._iniciarPollingRemoto();
   }
 
   ngOnDestroy() {
@@ -4318,7 +4180,6 @@ productos = signal<Producto[]>([]);
   }
 
   private refreshOrdenesLive() {
-    if (this.isDeliveryMode) return;
     if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
     this.liveRefreshTimer = setTimeout(() => this.cargarOrdenesEnEspera(), 350);
   }
@@ -4328,16 +4189,10 @@ productos = signal<Producto[]>([]);
     this.liveRefreshTimer = setTimeout(() => this.loadData(), 500);
   }
 
-  private refreshPreparadosLive() {
-    if (!this.clienteSeleccionado?.id) return;
-    if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
-    this.liveRefreshTimer = setTimeout(() => this.cargarPreparadosDelCliente(this.clienteSeleccionado!.id), 500);
-  }
-
   private _iniciarPollingRemoto() {
     this._scannerRemoteTimer = setInterval(() => {
       this.http.get<{ barcode: string | null; timestamp: number }>(
-        `/calculator/scanner/ultimo?desde=${this._scannerRemoteLast}`
+        `/scanner/ultimo?desde=${this._scannerRemoteLast}`
       ).subscribe({
         next: (res) => {
           if (res.barcode && res.timestamp > this._scannerRemoteLast) {
@@ -4379,7 +4234,7 @@ productos = signal<Producto[]>([]);
           productos: this.ventasService.getProductos(),
           categorias: this.ventasService.getCategorias(),
           stock: this.ventasService.getStock(this.selectedAlmacen),
-          clientes: this.isDeliveryMode ? of([] as ClienteBusqueda[]) : this.ventasService.getClientes(),
+          clientes: this.ventasService.getClientes(),
         }).subscribe({
           next: ({ productos, categorias, stock, clientes }) => {
             const stockByProduct = new Map<string, number>();
@@ -4423,10 +4278,7 @@ productos = signal<Producto[]>([]);
             this.clientes.set(clientes || []);
             this.corregirPrecarga();
             this.restaurarEstadoCarrito();
-            if (!this.isDeliveryMode) {
-              this.cargarOrdenPreparadoDesdePOS();
-              this.iniciarPosSessionCompartida();
-            }
+            this.iniciarPosSessionCompartida();
             this.loading.set(false);
           },
           error: () => {
@@ -4443,7 +4295,6 @@ productos = signal<Producto[]>([]);
   }
 
   private corregirPrecarga() {
-    if (this.isDeliveryMode) return;
     const raw = sessionStorage.getItem('corregir_venta');
     if (!raw) return;
     sessionStorage.removeItem('corregir_venta');
@@ -4517,7 +4368,6 @@ productos = signal<Producto[]>([]);
       descuentoTipo: this.descuentoTipo,
       metodoPago: this.metodoPago,
       selectedAlmacen: this.selectedAlmacen,
-      deliveryNombreReferencial: this.deliveryNombreReferencial,
       ordenesPreparadoEnCobro: this.ordenesPreparadoEnCobro,
       sucursalId: this.sucursalContext.id,
       mobileClientConfirmed: this.mobileClientConfirmed,
@@ -4536,7 +4386,6 @@ productos = signal<Producto[]>([]);
       descuentoTipo?: string;
       metodoPago?: string;
       selectedAlmacen?: string;
-      deliveryNombreReferencial?: string;
       ordenesPreparadoEnCobro?: any[];
       sucursalId?: string;
       mobileClientConfirmed?: boolean;
@@ -4551,7 +4400,6 @@ productos = signal<Producto[]>([]);
       this.sincronizarDescuentoInput();
     }
     this.metodoPago = saved.metodoPago || 'efectivo';
-    this.deliveryNombreReferencial = saved.deliveryNombreReferencial || '';
     this.ordenesPreparadoEnCobro = saved.ordenesPreparadoEnCobro || [];
     if (saved.cliente) this.clienteSeleccionado = saved.cliente;
     if (saved.selectedAlmacen && this.almacenes.some((a: any) => a.id === saved.selectedAlmacen)) {
@@ -4594,7 +4442,6 @@ return {
   }
 
   private iniciarPosSessionCompartida() {
-    if (this.isDeliveryMode) return;
     const sucursalId = this.sucursalContext.id;
     if (!sucursalId || !this.selectedAlmacen) return;
 
@@ -4615,13 +4462,11 @@ return {
     if (!sucursalId || !this.selectedAlmacen) return;
     this.posSessionService.getActive(sucursalId, this.selectedAlmacen).subscribe({
       next: session => {
-        if ((this.correccionPrecargada || this.preparadoPrecargado) && this.carrito.length > 0) {
-          const message = this.correccionPrecargada ? 'Venta cargada para corrección' : 'Preparado cargado al POS';
+        if (this.correccionPrecargada && this.carrito.length > 0) {
           this.posSession = session;
           this.correccionPrecargada = false;
-          this.preparadoPrecargado = false;
           this.restoredLocalCartWithItems = false;
-          this.reemplazarPosSessionConCarritoActual(message);
+          this.reemplazarPosSessionConCarritoActual('Venta cargada para corrección');
           this.syncStatus.markSynced();
           return;
         }
@@ -4876,61 +4721,6 @@ return {
       return;
     }
     this.reemplazarPosSessionConCarritoActual('Carrito enviado a tus dispositivos');
-  }
-
-  private cargarOrdenPreparadoDesdePOS() {
-    const raw = sessionStorage.getItem('prepared_orders_to_pos') || sessionStorage.getItem('prepared_order_to_pos');
-    if (!raw) return;
-    sessionStorage.removeItem('prepared_orders_to_pos');
-    sessionStorage.removeItem('prepared_order_to_pos');
-    try {
-      const parsed = JSON.parse(raw);
-      const ordenes = Array.isArray(parsed) ? parsed : [parsed];
-      const itemsAntes = this.carrito.length;
-      this.cargarOrdenesPreparadoAlCarrito(ordenes);
-      this.preparadoPrecargado = this.carrito.length > itemsAntes;
-      const first = ordenes[0];
-      if (first?.cliente_id) {
-        const found = this.clientes().find(c => c.id === first.cliente_id);
-        if (found) this.clienteSeleccionado = found;
-      }
-    } catch (e) {
-      console.error('Error cargando preparado al POS:', e);
-      this.mostrarToast('Error cargando preparado al POS', 'error');
-    }
-  }
-
-  private cargarOrdenesPreparadoAlCarrito(ordenes: OrdenPreparado[]) {
-    const nuevas = ordenes.filter(o => !this.ordenesPreparadoEnCobro.some(x => x.id === o.id));
-    if (nuevas.length === 0) return;
-    const fallbackPreparado = this.productos().find(p => p.controlar_stock === false || p.esPreparado);
-    const sinProducto = nuevas.find(orden => !this.productos().some(p => p.id === orden.producto_id));
-    if (sinProducto && !fallbackPreparado) {
-      this.mostrarToast('No existe producto libre/preparado para cargar al POS', 'error');
-      return;
-    }
-    this.ordenesPreparadoEnCobro = [...this.ordenesPreparadoEnCobro, ...nuevas];
-    const nuevosItems = nuevas.map(orden => {
-      const productoPreparado = this.productos().find(p => p.id === orden.producto_id) || fallbackPreparado!;
-      const totalOrden = Math.max(0, Number(orden.total) || 0);
-      const litros = Math.max(0.001, Number(orden.cantidad) || 0.001);
-      const precioPorLitro = Number((totalOrden / litros).toFixed(2));
-      return {
-        producto: productoPreparado,
-        cantidad: litros,
-        precioUnitario: precioPorLitro,
-        subtotal: totalOrden,
-        costoUnitario: productoPreparado.costo || 0,
-        nota_adicional: `Preparado #${orden.numero_preparado}: ${orden.descripcion_preparado} (${litros.toFixed(3)} L, total Bs ${totalOrden.toFixed(2)})`,
-        codigo_manual: orden.codigo_color || `PREP-${orden.numero_preparado}`,
-        cantidadLibreLitros: true,
-      } as CarritoItem;
-    });
-    this.carrito = this.ensureLineIds([...this.carrito, ...nuevosItems]);
-    nuevosItems.forEach(item => this.crearPosItem(item));
-    this.mostrarToast(`${nuevas.length} preparado(s) cargado(s) al POS`, 'palette');
-    this.openMobileCart();
-    this.guardarEstadoCarrito();
   }
 
   /** Bug 4: Actualiza el conteo de productos por categoría */
@@ -5326,7 +5116,6 @@ return {
       this.clienteSearch.setValue(cliente.nombre_completo || '', { emitEvent: false });
     }
     this.actualizarMetaPosSession();
-    this.cargarPreparadosDelCliente(cliente?.id);
   }
 
   onClienteAutocompleteOpened() {
@@ -5343,49 +5132,8 @@ return {
   clearClienteSelection() {
     this.clienteSeleccionado = null;
     this.clienteSearch.setValue('', { emitEvent: false });
-    this.preparadosCliente.set([]);
-    this.anticipoPreparadosDisponible.set(0);
-    this.clientePreparadosPanelVisible = false;
     this.actualizarMetaPosSession();
     this.guardarEstadoCarrito();
-  }
-
-  private cargarPreparadosDelCliente(clienteId?: string) {
-    this.preparadosCliente.set([]);
-    this.anticipoPreparadosDisponible.set(0);
-    this.clientePreparadosPanelVisible = false;
-    if (!clienteId) return;
-    this.preparadosService.listarPorCliente(clienteId, this.sucursalContext.id || undefined).subscribe({
-      next: res => {
-        this.preparadosCliente.set(res.ordenes || []);
-        this.anticipoPreparadosDisponible.set(Number(res.anticipo_disponible) || 0);
-        this.clientePreparadosPanelVisible = (res.ordenes || []).length > 0;
-      },
-      error: () => {}
-    });
-  }
-
-  isPreparadoCargado(o: OrdenPreparado): boolean {
-    return this.ordenesPreparadoEnCobro.some(x => x.id === o.id);
-  }
-
-  togglePreparadoCliente(o: OrdenPreparado) {
-    if (this.isPreparadoCargado(o)) return;
-    this.cargarOrdenesPreparadoAlCarrito([o]);
-  }
-
-  cargarPreparadosListosCliente() {
-    const ordenes = this.preparadosCliente().filter(o => o.estado === 'listo' && !this.isPreparadoCargado(o));
-    if (ordenes.length === 0) {
-      this.mostrarToast('No hay preparados listos por cargar', 'warning');
-      return;
-    }
-    this.cargarOrdenesPreparadoAlCarrito(ordenes);
-  }
-
-  estadoPreparadoLabel(estado: string): string {
-    const map: Record<string, string> = { pendiente: 'Pendiente', en_preparacion: 'En prep.', listo: 'Listo', recogido: 'Recogido', anulado: 'Anulado' };
-    return map[estado] || estado;
   }
 
   onBuscarInput() {
@@ -5751,10 +5499,6 @@ return {
   }
 
   guardarOrden() {
-    if (this.isDeliveryMode) {
-      this.guardarProformaDelivery();
-      return;
-    }
     if (this.carrito.length === 0) {
       this.mostrarToast('Carrito vacío', 'warning');
       return;
@@ -5797,64 +5541,6 @@ return {
         this.mostrarToast('Proforma guardada', 'bookmark');
       },
       error: (err) => this.mostrarToast(getErrorMessage(err, 'Error al guardar proforma'), 'error')
-    });
-  }
-
-  private guardarProformaDelivery() {
-    const sucursalId = this.sucursalContext.id || this.almacenes.find(a => a.id === this.selectedAlmacen)?.sucursal_id || '';
-    if (!sucursalId || !this.selectedAlmacen) {
-      this.mostrarToast('No hay sucursal o almacén disponible', 'error');
-      return;
-    }
-    if (this.carrito.length === 0) {
-      this.mostrarToast('Carrito vacío', 'warning');
-      return;
-    }
-    const nombreReferencial = (this.deliveryNombreReferencial || this.clienteSeleccionado?.nombre_completo || '').trim();
-    if (!nombreReferencial) {
-      this.mostrarToast('Ingrese nombre referencial para la proforma', 'warning');
-      return;
-    }
-
-    const proforma: DeliveryProformaPayload = {
-      offline_id: `del-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      sucursal_id: sucursalId,
-      almacen_id: this.selectedAlmacen,
-      nombre_referencial: nombreReferencial,
-      total_bruto: this.totalBruto,
-      descuento: this.descuento || 0,
-      descuento_tipo: this.descuentoTipo,
-      total: this.total,
-      metodo_pago: this.metodoPago,
-      monto_a_cobrar: this.total,
-      creado_en: new Date().toISOString(),
-      detalles: this.carrito.map(item => ({
-        producto_id: item.producto.id,
-        cantidad: item.cantidad,
-        costo_unitario: item.costoUnitario || item.producto.costo || item.producto.precio_compra || 0,
-        precio_unitario: item.precioUnitario,
-        subtotal: item.subtotal,
-        nota_adicional: this.getNotaVentaItem(item),
-        es_componente_auto: item.esComponenteAuto || false,
-        producto_principal_id: item.productoPrincipalId || null,
-        componente_desemparejado: item.componenteDesemparejado || false,
-        producto_nombre: item.producto.nombre,
-        producto_codigo: item.producto.codigo,
-      })),
-    };
-
-    this.loading.set(true);
-    this.deliveryService.syncProformas([proforma]).subscribe({
-      next: () => {
-        this.loading.set(false);
-        this.resetVenta(false);
-        this.filterPersistence.clear(this.carritoStorageKey());
-        this.mostrarToast('Proforma delivery guardada', 'bookmark');
-      },
-      error: () => {
-        this.loading.set(false);
-        this.mostrarToast('Sin conexión al servidor. Conéctese a internet para crear proformas.', 'error');
-      }
     });
   }
 
@@ -6236,15 +5922,10 @@ ${cliente ? `
     this.clienteSeleccionado = null;
     this.clienteSearch.setValue('', { emitEvent: false });
     this.numeroOrden = '';
-    this.deliveryNombreReferencial = '';
     this.ordenesPreparadoEnCobro = [];
-    this.preparadosCliente.set([]);
-    this.anticipoPreparadosDisponible.set(0);
-    this.clientePreparadosPanelVisible = false;
-    this.mobileClientConfirmed = this.isDeliveryMode;
+    this.mobileClientConfirmed = false;
     this.clienteSincronizadoDelServidor = null;
     this.correccionPrecargada = false;
-    this.preparadoPrecargado = false;
     if (sessionToCancel?.id) {
       this.posSessionService.cancel(sessionToCancel.id).subscribe({
         next: () => this.recargarPosSession(),
@@ -6264,7 +5945,6 @@ ${cliente ? `
     this.clienteSincronizadoDelServidor = null;
     this.mobileClientConfirmed = true;
     this.actualizarMetaPosSession();
-    this.cargarPreparadosDelCliente(cliente?.id);
     this.guardarEstadoCarrito();
     if (this.mobileScannerEnabled) {
       setTimeout(() => this.iniciarScannerMovil(), 300);
@@ -6400,7 +6080,6 @@ ${cliente ? `
       nit: cliente.nit,
       telefono: cliente.telefono,
     };
-    this.cargarPreparadosDelCliente(cliente.id);
     this.actualizarMetaPosSession();
     this.mostrarSugerenciasCliente.set(false);
     this.busqueda = '';

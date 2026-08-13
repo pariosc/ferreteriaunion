@@ -43,7 +43,6 @@ export class VendedorLayout implements OnInit, OnDestroy {
     { label: 'Buzón', icon: 'inbox', link: '/vendedor/solicitudes', perms: ['solicitudes'] },
     { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
     { label: 'Órdenes Inventario', icon: 'assignment', link: '/vendedor/ordenes-inventario', perms: ['operaciones'] },
-    { label: 'Preparados', icon: 'palette', link: '/vendedor/preparados', perms: ['preparados'] },
   ];
 
   mobileNavItems = [
@@ -51,7 +50,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
     { label: 'Ventas', icon: 'point_of_sale', link: '/vendedor/ventas', perms: ['ventas'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
     { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
-    { label: 'Más', icon: 'menu', link: '/vendedor/ordenes-inventario', perms: ['operaciones', 'preparados'] },
+    { label: 'Más', icon: 'menu', link: '/vendedor/ordenes-inventario', perms: ['operaciones'] },
   ];
 
   private ws = inject(WebSocketService);

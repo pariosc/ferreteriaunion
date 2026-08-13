@@ -156,9 +156,6 @@
 .th-sort { cursor: pointer; user-select: none; &:hover { color: var(--red); } }
 .sort-icon { margin-left: 6px; color: var(--red); font-weight: 800; }
 .status-badge { padding: 4px 8px; border-radius: 12px; font-size: 0.75rem; font-weight: 700; background: #D1FAE5; color: #065F46; &.cerrada { background: #FEE2E2; color: #991B1B; } }
-.preparados-table td small { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
-.preparados-table tr.row-warning td { background: #FFFBEB; }
-.preparados-table tr.row-pending td { border-bottom-color: #FEF3C7; }
 .warn-tag { display: inline-flex !important; width: max-content; padding: 2px 7px; border-radius: 999px; background: #FEF3C7; color: #92400E !important; font-weight: 800; }
 .text-green { color: var(--success); font-weight: bold; }
 .text-red { color: var(--danger); font-weight: bold; }

@@ -32,8 +32,6 @@ export class AuthService {
     { permission: 'clientes', route: '/admin/administracion' },
     { permission: 'sucursales', route: '/admin/administracion?tab=sucursales' },
     { permission: 'reportes', route: '/admin/reportes' },
-    { permission: 'preparados', route: '/admin/preparados' },
-    { permission: 'calculadora', route: '/admin/calculadora' },
   ];
   private readonly vendedorDefaultRoutes = [
     { permission: 'dashboard', route: '/vendedor/dashboard' },
@@ -43,12 +41,6 @@ export class AuthService {
     { permission: 'solicitudes', route: '/vendedor/solicitudes' },
     { permission: 'inventario', route: '/vendedor/stock' },
     { permission: 'operaciones', route: '/vendedor/ordenes-inventario' },
-    { permission: 'preparados', route: '/vendedor/preparados' },
-    { permission: 'calculadora', route: '/vendedor/calculadora' },
-  ];
-  private readonly deliveryDefaultRoutes = [
-    { permission: 'delivery', route: '/delivery/pos' },
-    { permission: 'delivery_proformas', route: '/delivery/pos' },
   ];
 
   constructor(
@@ -200,7 +192,7 @@ export class AuthService {
 
   getDefaultRoute(): string {
     const role = (localStorage.getItem('user_role') || '').toLowerCase();
-    const routes = this.isAdmin() ? this.adminDefaultRoutes : (role === 'delivery' ? this.deliveryDefaultRoutes : this.vendedorDefaultRoutes);
+    const routes = this.isAdmin() ? this.adminDefaultRoutes : this.vendedorDefaultRoutes;
     const match = routes.find(item => this.hasPermission(item.permission));
     return match?.route || '/acceso-denegado';
   }

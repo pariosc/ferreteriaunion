@@ -7,7 +7,7 @@ import { MatTabsModule } from '@angular/material/tabs';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { CajaPreparadoAnticipoItem, CajaPreparadosResumen, CajaService, SesionCaja, SesionCajaConResumen, ResumenCaja, MovimientoCajaSchema, ReporteZ } from '../../services/caja.service';
+import { CajaService, SesionCaja, SesionCajaConResumen, ResumenCaja, MovimientoCajaSchema, ReporteZ } from '../../services/caja.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { SesionDetalleDialog } from './sesion-detalle-dialog';
@@ -74,8 +74,6 @@ export class Caja implements OnInit, OnDestroy {
   historial = signal<SesionCaja[]>([]);
   historialSortCol = signal<'apertura' | 'estado' | 'aperturaMonto' | 'cierreMonto' | 'diferencia'>('apertura');
   historialSortDir = signal<'asc' | 'desc'>('desc');
-  cajaPreparados = signal<CajaPreparadoAnticipoItem[]>([]);
-  cajaPreparadosResumen = signal<CajaPreparadosResumen | null>(null);
   loading = signal(false);
   activeTab = signal(0);
   showMovimientoModal = signal(false);
@@ -99,15 +97,6 @@ export class Caja implements OnInit, OnDestroy {
   histFechaFin = signal<Date>(new Date());
   histFechaInicioModel = '';
   histFechaFinModel = '';
-  preparadosFechaInicio = signal<Date>(new Date());
-  preparadosFechaFin = signal<Date>(new Date());
-  preparadosFechaInicioModel = '';
-  preparadosFechaFinModel = '';
-  preparadosBusqueda = '';
-  preparadosEstadoAnticipo = '';
-  preparadosEstadoPreparado = '';
-  preparadosSoloMiCaja = false;
-
   printMenuOpen = false;
 
   private subscriptions: Subscription[] = [];
@@ -117,10 +106,8 @@ export class Caja implements OnInit, OnDestroy {
   ngOnInit() {
     this.histFechaInicioModel = this.formatDate(this.histFechaInicio());
     this.histFechaFinModel = this.formatDate(this.histFechaFin());
-    this.preparadosFechaInicioModel = this.formatDate(this.preparadosFechaInicio());
-    this.preparadosFechaFinModel = this.formatDate(this.preparadosFechaFin());
     if (this.canVerOperaciones()) this.activeTab.set(0);
-    else if (this.canVerHistorial()) this.activeTab.set(3);
+    else if (this.canVerHistorial()) this.activeTab.set(2);
 
     const sucursalId = this.sucursalContext.id;
     if (sucursalId) {
@@ -132,7 +119,6 @@ export class Caja implements OnInit, OnDestroy {
       if (nextId && nextId !== this.selectedSucursal) {
         this.selectedSucursal = nextId;
         this.cargarSesionActiva();
-        this.cargarCajaPreparados();
         this.cargarHistorial();
       }
     }));
@@ -157,12 +143,8 @@ export class Caja implements OnInit, OnDestroy {
 
     const querySub = this.route.queryParams.subscribe(params => {
       const tab = params['tab'];
-      if (tab === 'historial' && this.canVerHistorial()) this.activeTab.set(3);
+      if (tab === 'historial' && this.canVerHistorial()) this.activeTab.set(2);
       if (tab === 'operaciones' && this.canVerOperaciones()) this.activeTab.set(0);
-      if (tab === 'preparados' && this.canVerOperaciones()) {
-        this.activeTab.set(1);
-        this.cargarCajaPreparados();
-      }
     });
     this.subscriptions.push(querySub);
 
@@ -170,22 +152,18 @@ export class Caja implements OnInit, OnDestroy {
     this.subscriptions.push(
       this.ws.on('caja_abierta').subscribe(() => {
         this.cargarSesionActiva();
-        this.cargarCajaPreparados();
-        if (this.esAdmin() && this.activeTab() === 2) this.cargarSesionesActivas();
+        if (this.esAdmin() && this.activeTab() === 1) this.cargarSesionesActivas();
       }),
       this.ws.on('caja_cerrada').subscribe(() => {
         this.cargarSesionActiva();
         this.cargarHistorial();
-        this.cargarCajaPreparados();
-        if (this.esAdmin() && this.activeTab() === 2) this.cargarSesionesActivas();
+        if (this.esAdmin() && this.activeTab() === 1) this.cargarSesionesActivas();
       }),
-      this.ws.on('venta_creada').subscribe(() => { this.cargarSesionActiva(); this.cargarCajaPreparados(); }),
+      this.ws.on('venta_creada').subscribe(() => this.cargarSesionActiva()),
       this.ws.on('venta_anulada').subscribe(() => this.cargarSesionActiva()),
       this.ws.on('devolucion_creada').subscribe(() => this.cargarSesionActiva()),
       this.ws.on('devolucion_anulada').subscribe(() => this.cargarSesionActiva()),
-      this.ws.on('caja_movimiento_creado').subscribe(() => { this.cargarSesionActiva(); this.cargarCajaPreparados(); }),
-      this.ws.on('preparado_creado').subscribe(() => this.cargarCajaPreparados()),
-      this.ws.on('preparado_pago_actualizado').subscribe(() => { this.cargarSesionActiva(); this.cargarCajaPreparados(); }),
+      this.ws.on('caja_movimiento_creado').subscribe(() => this.cargarSesionActiva()),
       this.ws.on('stock_actualizado').subscribe(() => this.cargarSesionActiva()),
     );
   }
@@ -300,87 +278,6 @@ export class Caja implements OnInit, OnDestroy {
         this.loading.set(false);
       }
     });
-  }
-
-  cargarCajaPreparados() {
-    if (!this.selectedSucursal) return;
-    const params: any = {
-      sucursal_id: this.selectedSucursal,
-      fecha_desde: this.formatDate(this.preparadosFechaInicio()),
-      fecha_hasta: this.formatDate(this.preparadosFechaFin()),
-    };
-    if (this.preparadosBusqueda.trim()) params.q = this.preparadosBusqueda.trim();
-    if (this.preparadosEstadoAnticipo) params.estado_anticipo = this.preparadosEstadoAnticipo;
-    if (this.preparadosEstadoPreparado) params.estado_preparado = this.preparadosEstadoPreparado;
-    if (this.preparadosSoloMiCaja && this.sesionActual()?.id) params.sesion_caja_id = this.sesionActual()!.id;
-
-    this.loading.set(true);
-    this.cajaService.getPreparadosCaja(params).pipe(
-      finalize(() => this.loading.set(false))
-    ).subscribe({
-      next: data => {
-        this.cajaPreparadosResumen.set(data.resumen);
-        this.cajaPreparados.set(data.items || []);
-      },
-      error: err => {
-        this.cajaPreparadosResumen.set(null);
-        this.cajaPreparados.set([]);
-        this.toast(getErrorMessage(err, 'Error al cargar anticipos de preparados'), 'error');
-      }
-    });
-  }
-
-  onPreparadosFechaInicioChange(val: string) {
-    if (!val) return;
-    this.preparadosFechaInicioModel = val;
-    this.preparadosFechaInicio.set(new Date(val + 'T00:00:00'));
-    this.cargarCajaPreparados();
-  }
-
-  onPreparadosFechaFinChange(val: string) {
-    if (!val) return;
-    this.preparadosFechaFinModel = val;
-    this.preparadosFechaFin.set(new Date(val + 'T23:59:59'));
-    this.cargarCajaPreparados();
-  }
-
-  setPreparadosHoy() {
-    const ini = new Date(); ini.setHours(0, 0, 0, 0);
-    const fin = new Date(); fin.setHours(23, 59, 59, 999);
-    this.preparadosFechaInicio.set(ini);
-    this.preparadosFechaFin.set(fin);
-    this.preparadosFechaInicioModel = this.formatDate(ini);
-    this.preparadosFechaFinModel = this.formatDate(fin);
-    this.cargarCajaPreparados();
-  }
-
-  setPreparadosSemana() {
-    const ini = new Date(); ini.setDate(ini.getDate() - 7); ini.setHours(0, 0, 0, 0);
-    const fin = new Date(); fin.setHours(23, 59, 59, 999);
-    this.preparadosFechaInicio.set(ini);
-    this.preparadosFechaFin.set(fin);
-    this.preparadosFechaInicioModel = this.formatDate(ini);
-    this.preparadosFechaFinModel = this.formatDate(fin);
-    this.cargarCajaPreparados();
-  }
-
-  setPreparadosMes() {
-    const now = new Date();
-    const ini = new Date(now.getFullYear(), now.getMonth(), 1); ini.setHours(0, 0, 0, 0);
-    const fin = new Date(); fin.setHours(23, 59, 59, 999);
-    this.preparadosFechaInicio.set(ini);
-    this.preparadosFechaFin.set(fin);
-    this.preparadosFechaInicioModel = this.formatDate(ini);
-    this.preparadosFechaFinModel = this.formatDate(fin);
-    this.cargarCajaPreparados();
-  }
-
-  estadoAnticipoLabel(estado?: string): string {
-    return ({ disponible: 'Disponible', parcial: 'Parcial', aplicado: 'Aplicado' } as Record<string, string>)[estado || ''] || estado || '-';
-  }
-
-  estadoPreparadoLabel(estado?: string): string {
-    return ({ pendiente: 'Pendiente', en_preparacion: 'En preparación', listo: 'Listo', recogido: 'Recogido', anulado: 'Anulado' } as Record<string, string>)[estado || ''] || estado || '-';
   }
 
   seleccionarCajaAdmin(sesion: SesionCaja) {
@@ -570,9 +467,8 @@ export class Caja implements OnInit, OnDestroy {
 
   onTabChange(tab: number) {
     this.activeTab.set(tab);
-    if (tab === 1) this.cargarCajaPreparados();
-    if (tab === 2 && this.esAdmin()) this.cargarSesionesActivas();
-    if (tab === 3) this.cargarHistorial();
+    if (tab === 1 && this.esAdmin()) this.cargarSesionesActivas();
+    if (tab === 2) this.cargarHistorial();
   }
 
   onSucursalChange() {
@@ -581,7 +477,6 @@ export class Caja implements OnInit, OnDestroy {
       this.sucursalContext.setSucursal(sucursal);
     }
     this.cargarSesionActiva();
-    this.cargarCajaPreparados();
     this.cargarHistorial();
   }
 
@@ -593,7 +488,6 @@ export class Caja implements OnInit, OnDestroy {
         this.sesionActual.set(sesion);
         this.montoApertura = 0;
         this.cargarResumen();
-        this.cargarCajaPreparados();
         this.loading.set(false);
         this.toast('Caja abierta correctamente', 'success');
       },

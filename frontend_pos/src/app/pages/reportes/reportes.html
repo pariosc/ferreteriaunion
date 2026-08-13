@@ -8,14 +8,6 @@
       </div>
     </div>
 
-    <div class="header-actions">
-      <button mat-stroked-button (click)="imprimirPdf()" [disabled]="!data()" matTooltip="Imprimir PDF">
-        <mat-icon>print</mat-icon> Imprimir
-      </button>
-      <button mat-stroked-button (click)="exportarExcel()" [disabled]="!data()" matTooltip="Exportar Excel">
-        <mat-icon>table_chart</mat-icon> Excel
-      </button>
-    </div>
   </div>
 
   <mat-card class="main-card">
@@ -59,137 +51,9 @@
           </mat-select>
         </mat-form-field>
 
-        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
-          <mat-label>Líneas preparadas</mat-label>
-          <mat-select multiple [value]="categoriasConsumo()" (selectionChange)="categoriasConsumo.set($any($event.value))">
-            @for (c of categoriasPreparados; track c.id) {
-              <mat-option [value]="c.id">{{ c.nombre }}</mat-option>
-            }
-          </mat-select>
-        </mat-form-field>
-
-        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-64">
-          <mat-label>Líneas base</mat-label>
-          <mat-select multiple [value]="categoriasSalidas()" (selectionChange)="categoriasSalidas.set($any($event.value))">
-            @for (c of categoriasBase; track c.id) {
-              <mat-option [value]="c.id">{{ c.nombre }}</mat-option>
-            }
-          </mat-select>
-        </mat-form-field>
-
-        <button mat-flat-button color="primary" (click)="generar()" [disabled]="loading()">
-          <mat-icon>play_arrow</mat-icon> Generar
-        </button>
       </div>
     </mat-card-content>
   </mat-card>
-
-  <section class="primary-report" *ngIf="data() as d">
-    <div class="primary-report-head">
-      <div>
-        <h2>Comparativo de bases y preparados</h2>
-        <p>Resultado del rango seleccionado: {{ d.desde }} al {{ d.hasta }}</p>
-      </div>
-      <div class="primary-report-actions">
-        <button mat-stroked-button (click)="imprimirPdf()"><mat-icon>print</mat-icon> Imprimir</button>
-        <button mat-stroked-button (click)="exportarExcel()"><mat-icon>table_chart</mat-icon> Excel</button>
-      </div>
-    </div>
-
-    <div class="kpi-row">
-      <div class="kpi-card">
-        <div class="kpi-icon"><mat-icon>local_drink</mat-icon></div>
-        <div class="kpi-body">
-          <div class="kpi-label">Consumo preparados (L)</div>
-          <div class="kpi-value">{{ d.resumen.consumo_litros | number:'1.0-3' }}</div>
-        </div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-icon" style="background:#EFF6FF"><mat-icon style="color:#2563EB">move_down</mat-icon></div>
-        <div class="kpi-body">
-          <div class="kpi-label">Salidas bases (L)</div>
-          <div class="kpi-value">{{ d.resumen.salidas_litros | number:'1.0-3' }}</div>
-        </div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-icon" style="background:#F3F4F6"><mat-icon style="color:#111827">swap_horiz</mat-icon></div>
-        <div class="kpi-body">
-          <div class="kpi-label">Diferencia (L)</div>
-          <div class="kpi-value">{{ d.resumen.diferencia_litros | number:'1.0-3' }}</div>
-        </div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-icon" style="background:#ECFDF5"><mat-icon style="color:#065F46">percent</mat-icon></div>
-        <div class="kpi-body">
-          <div class="kpi-label">Cobertura</div>
-          <div class="kpi-value">{{ d.resumen.cobertura_pct | number:'1.0-1' }}%</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="grid">
-      <mat-card class="panel">
-        <mat-card-content>
-          <div class="panel-title">Top Consumo (preparados)</div>
-          <div class="table-wrap">
-            <table class="data-table mobile-cards">
-              <thead><tr><th>Producto</th><th class="right">Litros</th></tr></thead>
-              <tbody>
-                @for (p of d.consumo_top_productos; track p.producto_id) {
-                  <tr>
-                    <td data-label="Producto">{{ p.codigo ? (p.codigo + ' - ') : '' }}{{ p.nombre }}</td>
-                    <td class="right mono" data-label="Litros">{{ p.litros | number:'1.0-3' }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        </mat-card-content>
-      </mat-card>
-
-      <mat-card class="panel">
-        <mat-card-content>
-          <div class="panel-title">Top Salidas (bases)</div>
-          <div class="table-wrap">
-            <table class="data-table mobile-cards">
-              <thead><tr><th>Producto</th><th class="right">Litros</th></tr></thead>
-              <tbody>
-                @for (p of d.salidas_top_productos; track p.producto_id) {
-                  <tr>
-                    <td data-label="Producto">{{ p.codigo ? (p.codigo + ' - ') : '' }}{{ p.nombre }}</td>
-                    <td class="right mono" data-label="Litros">{{ p.litros | number:'1.0-3' }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        </mat-card-content>
-      </mat-card>
-    </div>
-
-    <mat-card class="panel">
-      <mat-card-content>
-        <div class="panel-title">Serie diaria (L)</div>
-        <div class="table-wrap">
-          <table class="data-table mobile-cards">
-            <thead>
-              <tr><th>Dia</th><th class="right">Consumo</th><th class="right">Salidas</th><th class="right">Diferencia</th></tr>
-            </thead>
-            <tbody>
-              @for (r of d.serie_diaria; track r.fecha) {
-                <tr>
-                  <td class="mono" data-label="Día">{{ r.fecha }}</td>
-                  <td class="right mono" data-label="Consumo">{{ r.consumo_litros | number:'1.0-3' }}</td>
-                  <td class="right mono" data-label="Salidas">{{ r.salidas_litros | number:'1.0-3' }}</td>
-                  <td class="right mono" data-label="Diferencia">{{ (r.consumo_litros - r.salidas_litros) | number:'1.0-3' }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        </div>
-      </mat-card-content>
-    </mat-card>
-  </section>
 
   <div class="grid reports-grid">
     <mat-card class="panel">
@@ -475,26 +339,6 @@
       </mat-card-content>
     </mat-card>
 
-    <mat-card class="panel">
-      <mat-card-content>
-        <div class="panel-title">Delivery</div>
-        <div class="filters">
-          <button mat-stroked-button (click)="generarDelivery()" [disabled]="loading()"><mat-icon>play_arrow</mat-icon> Generar</button>
-          <button mat-stroked-button (click)="imprimirDeliveryPdf()" [disabled]="!dataDelivery()"><mat-icon>print</mat-icon> Imprimir</button>
-          <button mat-stroked-button (click)="exportarDeliveryExcel()" [disabled]="!dataDelivery()"><mat-icon>table_chart</mat-icon> Excel</button>
-        </div>
-        <div class="table-wrap" *ngIf="dataDelivery() as del">
-          <table class="data-table mobile-cards">
-            <thead><tr><th>Estado</th><th class="right">Proformas</th><th class="right">Total</th><th class="right">Cobrado</th><th class="right">Ventas</th></tr></thead>
-            <tbody>
-              @for (r of del.rows; track r.estado_delivery) {
-                <tr><td data-label="Estado">{{ r.estado_delivery }}</td><td class="right mono" data-label="Proformas">{{ r.proformas_count }}</td><td class="right mono" data-label="Total">{{ r.total_bs | number:'1.2-2' }}</td><td class="right mono" data-label="Cobrado">{{ r.monto_cobrado_bs | number:'1.2-2' }}</td><td class="right mono" data-label="Ventas">{{ r.convertidas_count }}</td></tr>
-              }
-            </tbody>
-          </table>
-        </div>
-      </mat-card-content>
-    </mat-card>
   </div>
 
   <mat-card class="panel">

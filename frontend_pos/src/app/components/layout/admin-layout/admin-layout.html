@@ -12,10 +12,6 @@
         <mat-icon>account_balance_wallet</mat-icon>
         <span>{{ cajaActiva.estado === 'abierta' ? 'Caja abierta' : 'Caja cerrada' }}</span>
       </div>
-      <button mat-button class="delivery-quick-btn" routerLink="/admin/delivery-proformas" *ngIf="authService.canAccess(['ventas', 'delivery_proformas'])">
-        <mat-icon>assignment_ind</mat-icon>
-        <span>Asignar Entregas</span>
-      </button>
       <ng-container *ngIf="online$ | async as online">
         <div class="online-chip" [class.online-chip--down]="!online" [matTooltip]="getConnectionTooltip(online)" matTooltipPosition="below">
           <span class="online-dot"></span>

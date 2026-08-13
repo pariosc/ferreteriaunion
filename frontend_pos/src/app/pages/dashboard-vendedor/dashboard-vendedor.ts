@@ -5,7 +5,6 @@ import { MatButtonModule } from '@angular/material/button';
 import { Router } from '@angular/router';
 import { VentasService } from '../../services/ventas.service';
 import { CajaService, SesionCaja } from '../../services/caja.service';
-import { PreparadosService, OrdenPreparado } from '../../services/preparados.service';
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { WebSocketService } from '../../services/websocket.service';
 import { Subscription } from 'rxjs';
@@ -68,12 +67,6 @@ interface DiaSemana {
           <strong>{{ cajaActiva() ? 'Abierta' : 'Sin abrir' }}</strong>
           <small>{{ cajaActiva() ? ('Desde ' + formatHora(cajaActiva()?.apertura_en)) : 'Abre caja para iniciar cobros' }}</small>
         </article>
-        <article class="status-card prep">
-          <div class="icon"><mat-icon>palette</mat-icon></div>
-          <span>Preparados activos</span>
-          <strong>{{ preparadosActivos() }}</strong>
-          <small>{{ preparadosUrgentes() }} urgentes</small>
-        </article>
       </section>
 
       <section class="semana-card">
@@ -101,7 +94,6 @@ interface DiaSemana {
           <h2>Accesos rápidos</h2>
           <div class="quick-actions">
             <button type="button" (click)="go('/vendedor/ventas')"><mat-icon>add_shopping_cart</mat-icon><span>Punto de venta</span></button>
-            <button type="button" (click)="go('/vendedor/preparados')"><mat-icon>palette</mat-icon><span>Órdenes preparados</span></button>
             <button type="button" (click)="go('/vendedor/stock')"><mat-icon>inventory_2</mat-icon><span>Consultar stock</span></button>
             <button type="button" (click)="go('/vendedor/ordenes-inventario')"><mat-icon>assignment</mat-icon><span>Órdenes inventario</span></button>
             <button type="button" (click)="go('/vendedor/caja')"><mat-icon>calculate</mat-icon><span>Arqueo caja</span></button>
@@ -138,10 +130,10 @@ interface DiaSemana {
     .hero-card { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 24px; color: #fff; border-radius: 24px; background: radial-gradient(circle at top left, rgba(255,255,255,.18), transparent 38%), linear-gradient(135deg, #374151, #6B7280); box-shadow: 0 20px 45px rgba(31, 41, 55, .2); margin-bottom: 18px; }
     .eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; opacity: .8; } h1 { margin: 5px 0; font-size: clamp(1.9rem, 4vw, 3.2rem); } p { margin: 0; opacity: .88; }
     .hero-action { background: #fff !important; color: #374151 !important; border-radius: 14px; }
-    .status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
     .status-card { background: #fff; border: 1px solid #E5E7EB; border-radius: 20px; padding: 18px; display: grid; gap: 8px; box-shadow: 0 10px 28px rgba(15, 23, 42, .06); }
     .status-card .icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; color: #374151; background: #F3F4F6; } .status-card span, .status-card small { color: #6B7280; } .status-card strong { font-size: 1.7rem; }
-    .status-card.ok .icon { background: #D1FAE5; color: #047857; } .status-card.prep .icon { background: #FCE7F3; color: #BE185D; }
+    .status-card.ok .icon { background: #D1FAE5; color: #047857; }
     .vs-semana { font-weight: 700; margin-left: 2px; }
     .vs-semana.positivo { color: #047857; }
     .vs-semana.negativo { color: #B42318; }
@@ -178,14 +170,12 @@ interface DiaSemana {
 export class DashboardVendedor implements OnDestroy {
   private ventasService = inject(VentasService);
   private cajaService = inject(CajaService);
-  private preparadosService = inject(PreparadosService);
   private sucursalContext = inject(SucursalContextService);
   private ws = inject(WebSocketService);
   private router = inject(Router);
 
   ventasHoy = signal<any[]>([]);
   cajaActiva = signal<SesionCaja | null>(null);
-  preparados = signal<OrdenPreparado[]>([]);
   semanaData = signal<DiaSemana[]>([]);
   sucursalNombre = signal(localStorage.getItem('sucursal_nombre') || 'Sucursal');
   hoy = new Date().toLocaleDateString('es-BO', { weekday: 'long', day: '2-digit', month: 'long' });
@@ -196,8 +186,6 @@ export class DashboardVendedor implements OnDestroy {
   totalVentas = computed(() => this.ventasHoy().reduce((sum, v) => sum + Number(v.total || 0), 0));
   ticketPromedio = computed(() => this.ventasHoy().length ? this.totalVentas() / this.ventasHoy().length : 0);
   totalSemanal = computed(() => this.semanaData().reduce((sum, d) => sum + d.total, 0));
-  preparadosActivos = computed(() => this.preparados().filter(o => o.estado !== 'recogido' && o.estado !== 'anulado').length);
-  preparadosUrgentes = computed(() => this.preparados().filter(o => o.estado !== 'anulado' && (o.urgencia === 'urgente' || o.urgencia === 'muy_urgente')).length);
   comparacionSemanal = signal<number | null>(null);
 
   maxSemanal = computed(() => {
@@ -225,9 +213,6 @@ export class DashboardVendedor implements OnDestroy {
       this.ws.on('devolucion_creada').subscribe(() => this.refreshLive()),
       this.ws.on('caja_abierta').subscribe(() => this.refreshLive()),
       this.ws.on('caja_cerrada').subscribe(() => this.refreshLive()),
-      this.ws.on('preparado_creado').subscribe(() => this.refreshLive()),
-      this.ws.on('preparado_estado_actualizado').subscribe(() => this.refreshLive()),
-      this.ws.on('preparado_pago_actualizado').subscribe(() => this.refreshLive()),
     ];
   }
 
@@ -250,7 +235,6 @@ export class DashboardVendedor implements OnDestroy {
     this.ventasService.getVentas(params).subscribe({ next: d => this.ventasHoy.set(d.ventas || []), error: () => this.ventasHoy.set([]) });
     if (sucursalId) {
       this.cajaService.getSesionActiva(sucursalId).subscribe({ next: c => this.cajaActiva.set(c), error: () => this.cajaActiva.set(null) });
-      this.preparadosService.listar({ estado: 'todos', sucursal_id: sucursalId, fecha_desde: today }).subscribe({ next: d => this.preparados.set(d.ordenes || []), error: () => this.preparados.set([]) });
     }
     this.cargarSemana(sucursalId);
   }

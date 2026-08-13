@@ -18,22 +18,6 @@ import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 
-type ComparativoLitrosResp = {
-  desde: string;
-  hasta: string;
-  resumen: {
-    consumo_litros: number;
-    salidas_litros: number;
-    diferencia_litros: number;
-    cobertura_pct: number;
-  };
-  consumo_por_categoria: { categoria_id: string; categoria_nombre: string; litros: number }[];
-  salidas_por_categoria: { categoria_id: string; categoria_nombre: string; litros: number }[];
-  consumo_top_productos: { producto_id: string; codigo?: string; nombre: string; litros: number }[];
-  salidas_top_productos: { producto_id: string; codigo?: string; nombre: string; litros: number }[];
-  serie_diaria: { fecha: string; consumo_litros: number; salidas_litros: number }[];
-};
-
 type ProductoClienteResp = {
   desde: string;
   hasta: string;
@@ -114,12 +98,6 @@ type DevolucionesResp = {
   rows: { devolucion_id: string; numero_nota: number; venta_numero_nota?: number; creado_en: string; cliente_nombre: string; usuario_nombre: string; motivo: string; tipo_reembolso?: string; total_bs: number }[];
 };
 
-type DeliveryReporteResp = {
-  desde: string;
-  hasta: string;
-  rows: { estado_delivery: string; proformas_count: number; total_bs: number; monto_a_cobrar_bs: number; monto_cobrado_bs: number; convertidas_count: number }[];
-};
-
 type SolicitudesReporteResp = {
   desde: string;
   hasta: string;
@@ -163,7 +141,6 @@ export class Reportes {
   almacenes = signal<Almacen[]>([]);
 
   loading = signal(false);
-  data = signal<ComparativoLitrosResp | null>(null);
   dataProductoCliente = signal<ProductoClienteResp | null>(null);
   dataEntradasProveedor = signal<EntradasProveedorResp | null>(null);
   dataMargenProducto = signal<MargenProductoResp | null>(null);
@@ -177,7 +154,6 @@ export class Reportes {
   dataRentabilidadCategorias = signal<RentabilidadCategoriasResp | null>(null);
   dataStockCritico = signal<StockCriticoResp | null>(null);
   dataDevoluciones = signal<DevolucionesResp | null>(null);
-  dataDelivery = signal<DeliveryReporteResp | null>(null);
   dataSolicitudes = signal<SolicitudesReporteResp | null>(null);
   dataMetodosPago = signal<MetodosPagoResp | null>(null);
 
@@ -187,9 +163,6 @@ export class Reportes {
 
   selectedSucursal = signal<string>('');
   selectedAlmacen = signal<string>('');
-
-  categoriasConsumo = signal<string[]>([]);
-  categoriasSalidas = signal<string[]>([]);
 
   topN = signal(15);
 
@@ -221,10 +194,6 @@ export class Reportes {
         const sorted = [...(cats || [])].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
         this.categorias.set(sorted);
 
-        const consumo = sorted.filter(c => c.tipo_uso === 'preparado').map(c => c.id);
-        const salidas = sorted.filter(c => c.tipo_uso === 'base').map(c => c.id);
-        if (consumo.length) this.categoriasConsumo.set(consumo);
-        if (salidas.length) this.categoriasSalidas.set(salidas);
       },
       error: () => this.toast('Error cargando categorias', 'error'),
     });
@@ -290,14 +259,6 @@ export class Reportes {
     return this.almacenes().filter(a => a.sucursal_id === sid);
   }
 
-  get categoriasPreparados(): Categoria[] {
-    return this.categorias().filter(c => c.tipo_uso === 'preparado');
-  }
-
-  get categoriasBase(): Categoria[] {
-    return this.categorias().filter(c => c.tipo_uso === 'base');
-  }
-
   private formatDate(d: Date): string {
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -323,39 +284,6 @@ export class Reportes {
       return false;
     }
     return true;
-  }
-
-  generar() {
-    if (!this.fechaInicioModel || !this.fechaFinModel) {
-      this.toast('Selecciona un rango de fechas', 'error');
-      return;
-    }
-    if (this.categoriasConsumo().length === 0 || this.categoriasSalidas().length === 0) {
-      this.toast('Selecciona categorias para Consumo y para Salidas', 'error');
-      return;
-    }
-
-    let params = new HttpParams()
-      .set('desde', this.fechaInicioModel)
-      .set('hasta', this.fechaFinModel)
-      .set('top_n', String(this.topN()));
-
-    const sucursalId = this.selectedSucursal();
-    const almacenId = this.selectedAlmacen();
-    if (almacenId) params = params.set('almacen_id', almacenId);
-    else if (sucursalId) params = params.set('sucursal_id', sucursalId);
-
-    for (const id of this.categoriasConsumo()) params = params.append('categorias_consumo', id);
-    for (const id of this.categoriasSalidas()) params = params.append('categorias_salidas', id);
-
-    this.loading.set(true);
-    this.http
-      .get<ComparativoLitrosResp>('/reports/comparativo-litros', { params })
-      .pipe(finalize(() => this.loading.set(false)))
-      .subscribe({
-        next: (d) => this.data.set(d),
-        error: (err) => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error'),
-      });
   }
 
   generarProductoCliente() {
@@ -981,32 +909,6 @@ export class Reportes {
     this.reporting.generarExcel(header, columns, data, `devoluciones_${d.desde}_${d.hasta}.xlsx`);
   }
 
-  generarDelivery() {
-    if (!this.validarFechas()) return;
-    this.loading.set(true);
-    this.http.get<DeliveryReporteResp>('/reports/delivery', { params: this.buildScopedParams(100) })
-      .pipe(finalize(() => this.loading.set(false)))
-      .subscribe({ next: d => this.dataDelivery.set(d), error: err => this.toast(getErrorMessage(err, 'Error generando reporte'), 'error') });
-  }
-
-  imprimirDeliveryPdf() {
-    const d = this.dataDelivery();
-    if (!d) return;
-    const header: DocHeader = { title: 'DELIVERY', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
-    const columns = [{ header: 'Estado', width: 45 }, { header: 'Proformas', width: 28 }, { header: 'Total', width: 32 }, { header: 'Cobrado', width: 32 }, { header: 'Ventas', width: 24 }];
-    const data = d.rows.map(r => ({ Estado: r.estado_delivery, Proformas: String(r.proformas_count), Total: r.total_bs.toFixed(2), Cobrado: r.monto_cobrado_bs.toFixed(2), Ventas: String(r.convertidas_count) }));
-    this.reporting.imprimirPdf(header, columns, data, `delivery_${d.desde}_${d.hasta}.pdf`, 'landscape');
-  }
-
-  exportarDeliveryExcel() {
-    const d = this.dataDelivery();
-    if (!d) return;
-    const header: DocHeader = { title: 'Delivery', subtitle: 'Reporte', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
-    const columns = [{ key: 'estado', header: 'Estado' }, { key: 'proformas', header: 'Proformas' }, { key: 'total', header: 'Total' }, { key: 'cobrar', header: 'Monto a cobrar' }, { key: 'cobrado', header: 'Monto cobrado' }, { key: 'convertidas', header: 'Convertidas venta' }];
-    const data = d.rows.map(r => ({ estado: r.estado_delivery, proformas: r.proformas_count, total: r.total_bs, cobrar: r.monto_a_cobrar_bs, cobrado: r.monto_cobrado_bs, convertidas: r.convertidas_count }));
-    this.reporting.generarExcel(header, columns, data, `delivery_${d.desde}_${d.hasta}.xlsx`);
-  }
-
   generarSolicitudesReporte() {
     if (!this.validarFechas()) return;
     this.loading.set(true);
@@ -1031,61 +933,6 @@ export class Reportes {
     const columns = [{ key: 'modulo', header: 'Modulo' }, { key: 'estado', header: 'Estado' }, { key: 'prioridad', header: 'Prioridad' }, { key: 'solicitudes', header: 'Solicitudes' }, { key: 'resueltas', header: 'Resueltas' }];
     const data = d.rows.map(r => ({ modulo: r.modulo, estado: r.estado, prioridad: r.prioridad, solicitudes: r.solicitudes_count, resueltas: r.resueltas_count }));
     this.reporting.generarExcel(header, columns, data, `solicitudes_${d.desde}_${d.hasta}.xlsx`);
-  }
-
-  imprimirPdf() {
-    const d = this.data();
-    if (!d) return;
-    const header: DocHeader = {
-      title: 'COMPARATIVO LITROS: PREPARADOS vs SALIDAS BASE',
-      subtitle: 'Saavedra Colors',
-      filters: [
-        { label: 'Desde', value: d.desde },
-        { label: 'Hasta', value: d.hasta },
-      ],
-    };
-
-    const columns = [
-      { header: 'Dia', width: 28 },
-      { header: 'Consumo (L)', width: 40 },
-      { header: 'Salidas (L)', width: 40 },
-      { header: 'Diferencia (L)', width: 40 },
-    ];
-
-    const data = d.serie_diaria.map(row => ({
-      Dia: row.fecha,
-      'Consumo (L)': row.consumo_litros.toFixed(3),
-      'Salidas (L)': row.salidas_litros.toFixed(3),
-      'Diferencia (L)': (row.consumo_litros - row.salidas_litros).toFixed(3),
-    }));
-
-    this.reporting.imprimirPdf(header, columns, data, `comparativo_litros_${d.desde}_${d.hasta}.pdf`, 'landscape');
-  }
-
-  exportarExcel() {
-    const d = this.data();
-    if (!d) return;
-    const header: DocHeader = {
-      title: 'Comparativo Litros',
-      subtitle: 'Preparados vs Salidas Base',
-      filters: [
-        { label: 'Desde', value: d.desde },
-        { label: 'Hasta', value: d.hasta },
-      ],
-    };
-    const columns = [
-      { key: 'fecha', header: 'Dia' },
-      { key: 'consumo', header: 'Consumo (L)' },
-      { key: 'salidas', header: 'Salidas (L)' },
-      { key: 'diff', header: 'Diferencia (L)' },
-    ];
-    const data = d.serie_diaria.map(r => ({
-      fecha: r.fecha,
-      consumo: r.consumo_litros,
-      salidas: r.salidas_litros,
-      diff: r.consumo_litros - r.salidas_litros,
-    }));
-    this.reporting.generarExcel(header, columns, data, `comparativo_litros_${d.desde}_${d.hasta}.xlsx`);
   }
 
   private toast(msg: string, tipo: 'success' | 'error' = 'success') {
