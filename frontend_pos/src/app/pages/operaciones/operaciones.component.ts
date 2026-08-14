@@ -1281,7 +1281,7 @@ export class Operaciones implements OnDestroy {
     if (ops.length === 0) { this.toast('No hay datos para exportar', 'error'); return; }
     const header: DocHeader = {
       title: 'Historial de Operaciones',
-      subtitle: 'Saavedra Colors — Inventario',
+      subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
       ]
@@ -1310,7 +1310,7 @@ export class Operaciones implements OnDestroy {
     if (ops.length === 0) { this.toast('No hay datos para exportar', 'error'); return; }
     const header: DocHeader = {
       title: 'Historial de Operaciones',
-      subtitle: 'Saavedra Colors — Inventario',
+      subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
       ]
@@ -1339,7 +1339,7 @@ export class Operaciones implements OnDestroy {
     if (ops.length === 0) { this.toast('No hay operaciones para imprimir', 'error'); return; }
     const header: DocHeader = {
       title: 'Historial de Operaciones',
-      subtitle: 'Saavedra Colors — Inventario',
+      subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
       ]

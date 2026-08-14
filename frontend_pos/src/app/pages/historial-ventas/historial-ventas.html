@@ -95,14 +95,14 @@
 
         <div class="toolbar-right">
           <span class="result-count">{{ totalItems() }}</span>
-          <button mat-icon-button (click)="onExportPdf()" matTooltip="Exportar PDF">
-            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-pdf" (click)="onExportPdf()" matTooltip="Exportar PDF">
+            <mat-icon>picture_as_pdf</mat-icon>
           </button>
-          <button mat-icon-button (click)="onExportExcel()" matTooltip="Exportar Excel">
-            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-excel" (click)="onExportExcel()" matTooltip="Exportar Excel">
+            <mat-icon>table_chart</mat-icon>
           </button>
-          <button mat-icon-button (click)="onImprimirPdf()" matTooltip="Imprimir">
-            <mat-icon style="color: #2563eb;">print</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-print" (click)="onImprimirPdf()" matTooltip="Imprimir">
+            <mat-icon>print</mat-icon>
           </button>
         </div>
       </div>
@@ -444,7 +444,7 @@
         </div>
       </div>
 
-      <div class="alert-info" style="margin-bottom: 16px;">
+      <div class="alert-info devolucion-help">
         <mat-icon>info</mat-icon>
         <div>Seleccione los productos y cantidades a devolver. No puede devolver más de lo vendido (ya descontando devoluciones anteriores).</div>
       </div>
@@ -469,7 +469,7 @@
             <td>
               <input type="number" class="devolucion-cant-input" [(ngModel)]="item.cantidad_a_devolver"
                 [min]="0" [max]="item.cantidad_original - item.cantidad_devuelta" step="0.001"
-                (input)="onDevolucionItemChange()" style="width:80px; text-align:center;">
+                (input)="onDevolucionItemChange()">
             </td>
             <td class="text-right">Bs {{ item.subtotal | number:'1.2-2' }}</td>
           </tr>
@@ -483,7 +483,7 @@
         </div>
       </div>
 
-      <div class="form-group" style="margin-top: 16px;">
+      <div class="form-group refund-type-group">
         <label>Tipo de reembolso</label>
         <select class="form-input" [(ngModel)]="devolucionTipoReembolso">
           <option value="efectivo">Efectivo (genera egreso de caja)</option>
@@ -547,8 +547,8 @@
             </td>
             <td data-label="Usuario">{{ d.usuario_nombre || '-' }}</td>
             <td data-label="Estado">
-              <span *ngIf="d.anulada" style="color:#ef4444;">Anulada</span>
-              <span *ngIf="!d.anulada" style="color:#16a34a;">Activa</span>
+              <span *ngIf="d.anulada" class="fu-status fu-status--danger">Anulada</span>
+              <span *ngIf="!d.anulada" class="fu-status fu-status--success">Activa</span>
             </td>
           </tr>
         } @empty {

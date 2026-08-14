@@ -7,7 +7,7 @@
   <div class="dashboard-header">
     <div class="dashboard-header-copy">
       <h1>Dashboard Centralizado</h1>
-      <p class="header-subtitle">Saavedra Colors • Panel operativo y comercial</p>
+      <p class="header-subtitle">Ferretería Unión • Panel operativo y comercial</p>
     </div>
     <div class="time-filter-group">
       <mat-button-toggle-group
@@ -112,7 +112,7 @@
       <div class="block-card-head">
         <div>
           <div class="block-title"><mat-icon>target</mat-icon> Cumplimiento y Rentabilidad</div>
-          <p class="block-subtitle">Meta, ganancia ajustada y penalización de preparados.</p>
+          <p class="block-subtitle">Meta y ganancia ajustada por categoría comercial.</p>
         </div>
       </div>
       <div class="cumplimiento-header">
@@ -123,22 +123,6 @@
         <div class="cumplimiento-stat">
           <span class="stat-label">Ganancia sin ajuste</span>
           <span class="stat-value">Bs {{ gananciaActualRaw | number }}</span>
-        </div>
-        <div class="cumplimiento-stat">
-          <span class="stat-label">Penalización preparados</span>
-          <ng-container *ngIf="!editandoPenal; else penalEdit">
-            <span class="stat-value">
-              {{ penalizacionPreparadosPct | number:'1.0-2' }}%
-              <mat-icon class="edit-meta-icon" *ngIf="puedeEditarConfiguracionSucursal()" (click)="iniciarEditarPenal()">edit</mat-icon>
-            </span>
-          </ng-container>
-          <ng-template #penalEdit>
-            <div class="meta-edit-row">
-              <input type="number" class="meta-input" [(ngModel)]="penalInputValue" min="0" max="100" step="0.5">
-              <button class="meta-btn meta-btn-save" (click)="guardarPenal()" [disabled]="penalInputValue < 0 || penalInputValue > 100">✓</button>
-              <button class="meta-btn meta-btn-cancel" (click)="cancelarEditarPenal()">✗</button>
-            </div>
-          </ng-template>
         </div>
         <div class="cumplimiento-stat">
           <span class="stat-label">Meta</span>
@@ -158,7 +142,7 @@
         </div>
       </div>
       <div class="config-note" *ngIf="esAdmin() && !selectedSucursalId">
-        Selecciona una sucursal específica para editar meta y penalización.
+        Selecciona una sucursal específica para editar la meta.
       </div>
       <div class="progress-wrapper">
         <div class="custom-progress-bar">
@@ -204,29 +188,6 @@
       </div>
     </div>
 
-    <div class="block-card accent-slate">
-      <div class="block-card-head">
-        <div>
-          <div class="block-title"><mat-icon>palette</mat-icon> Preparados vs Estante</div>
-          <p class="block-subtitle">Separación comercial entre productos de estante y preparados.</p>
-        </div>
-      </div>
-      <div class="comparativo-grid">
-        <div class="comparativo-card">
-          <span class="variation-label">Ventas preparados</span>
-          <strong>Bs {{ ventasPreparados | number }}</strong>
-          <span class="comparativo-note">Ganancia estimada: Bs {{ gananciaPreparadosEst | number }}</span>
-        </div>
-        <div class="comparativo-card">
-          <span class="variation-label">Ventas estante</span>
-          <strong>Bs {{ ventasEstante | number }}</strong>
-          <span class="comparativo-note">Ganancia estante: Bs {{ gananciaEstante | number }}</span>
-        </div>
-      </div>
-      <div class="category-chart-wrapper category-chart-wrapper--compact">
-        <canvas id="catChart"></canvas>
-      </div>
-    </div>
   </div>
 
   <div class="ops-focus-grid">

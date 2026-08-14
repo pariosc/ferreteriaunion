@@ -609,7 +609,7 @@ ngOnInit() {
     const suc = this.sucursales().find((s: any) => s.id === this.selectedSucursal())
     const header: DocHeader = {
       title: 'Reporte de Ventas',
-      subtitle: 'Saavedra Colors — Matizado de Pinturas Automotrices',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Sucursal', value: suc?.nombre || 'Todas' },
         { label: 'Período', value: `${this.fechaInicioModel} a ${this.fechaFinModel}` },
@@ -645,7 +645,7 @@ ngOnInit() {
     const suc = this.sucursales().find((s: any) => s.id === this.selectedSucursal())
     const header: DocHeader = {
       title: 'Reporte de Ventas',
-      subtitle: 'Saavedra Colors — Matizado de Pinturas Automotrices',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Sucursal', value: suc?.nombre || 'Todas' },
         { label: 'Período', value: `${this.fechaInicioModel} a ${this.fechaFinModel}` },
@@ -681,7 +681,7 @@ ngOnInit() {
     const suc = this.sucursales().find((s: any) => s.id === this.selectedSucursal())
     const header: DocHeader = {
       title: 'Reporte de Ventas',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Sucursal', value: suc?.nombre || 'Todas' },
         { label: 'Desde', value: this.fechaInicioModel },
@@ -774,8 +774,8 @@ imprimirTicket(venta: any) {
 </style>
 </head><body>
 <div class="header">
-  <h2>SAAVEDRA COLORS</h2>
-  <p>Matizado de Pinturas Automotrices</p>
+  <h2>FERRETERÍA UNIÓN</h2>
+  <p>Materiales y suministros de ferretería</p>
 </div>
 <div class="fiscal-label">Recibo sin valor fiscal</div>
 <div class="nota-label">— ${this.escapeHtml(detalle.numero_nota)} —</div>
@@ -823,7 +823,7 @@ ${items.map((i: any) => `
     body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
   body { font-family: Arial, sans-serif; max-width: 210mm; width: 100%; margin: 0 auto; padding: 20px 40px; box-sizing: border-box; font-size: 11px; color: #000; }
-  .brand-bar { background: #fff; padding: 14px 16px; border-bottom: 2px solid #E8000E; display: flex; align-items: center; justify-content: space-between; }
+  .brand-bar { background: #fff; padding: 14px 16px; border-bottom: 2px solid #FD7B41; display: flex; align-items: center; justify-content: space-between; }
   .brand-bar .brand-left { font-size: 18px; font-weight: 800; color: #000; letter-spacing: 0.5px; }
   .brand-bar .brand-right { font-size: 10px; color: #444; text-align: right; }
   .doc-title { text-align: center; font-size: 18px; font-weight: 800; color: #000; margin: 18px 0 4px; letter-spacing: 1px; }
@@ -850,9 +850,9 @@ ${items.map((i: any) => `
 </style>
 </head><body>
 <div class="brand-bar">
-  <div class="brand-left">SAAVEDRA COLORS</div>
+  <div class="brand-left">FERRETERÍA UNIÓN</div>
   <div class="brand-right">
-    <div>Matizado de Pinturas Automotrices</div>
+    <div>Materiales y suministros de ferretería</div>
     <div>${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
   </div>
 </div>
@@ -896,7 +896,7 @@ ${detalle.cliente_nombre ? `
     <div class="signature-box"><strong>Cliente</strong>Nombre y Firma</div>
   </div>
 </div>
-<div class="doc-footer">Saavedra Colors — Sistema POS — Matizado de Pinturas Automotrices</div>
+<div class="doc-footer">Ferretería Unión — Sistema POS</div>
 </body></html>`;
     const w = window.open('', '_blank');
     if (w) { w.document.write(html); w.document.close(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }

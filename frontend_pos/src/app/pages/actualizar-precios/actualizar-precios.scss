@@ -1,6 +1,6 @@
 :host {
-  --red: var(--ds-red, #E8000E);
-  --red-dim: var(--ds-red-dim, rgba(232, 0, 14, 0.08));
+  --red: var(--fu-primary);
+  --red-dim: rgba(253, 123, 65, 0.12);
   --border: var(--ds-border, #E5E7EB);
   --bg: var(--ds-bg, #F3F4F6);
   --white: var(--ds-white, #FFFFFF);
@@ -17,7 +17,7 @@
   background: var(--bg);
   min-height: 100%;
   width: 100%;
-  font-family: var(--font-sans, 'Barlow', 'Inter', sans-serif);
+  font-family: var(--font-sans);
 
   &.inv-page-embedded {
     padding: 4px 0 0;
@@ -316,7 +316,7 @@
     input[type="checkbox"] {
       width: 16px;
       height: 16px;
-      accent-color: #E8000E;
+      accent-color: var(--fu-primary);
       cursor: pointer;
     }
   }
@@ -363,7 +363,7 @@
 
   &:focus {
     border-color: var(--red);
-    box-shadow: 0 0 0 2px rgba(232, 0, 14, 0.1);
+    box-shadow: 0 0 0 2px rgba(253, 123, 65, 0.12);
   }
 
   &::placeholder {

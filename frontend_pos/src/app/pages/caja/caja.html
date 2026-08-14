@@ -108,13 +108,13 @@
       </div>
 
       <div class="actions-section">
-        <button class="btn-primary" (click)="openMovimientoModal('egreso')">
+        <button class="btn-secondary btn-action-egreso" (click)="openMovimientoModal('egreso')">
           <mat-icon>remove_circle</mat-icon> Registrar Egreso
         </button>
-        <button class="btn-primary" (click)="openMovimientoModal('ingreso')">
+        <button class="btn-primary btn-action-ingreso" (click)="openMovimientoModal('ingreso')">
           <mat-icon>add_circle</mat-icon> Registrar Ingreso
         </button>
-        <button class="btn-danger" (click)="openArqueoModal()">
+        <button class="btn-danger btn-close-turn" (click)="openArqueoModal()">
           <mat-icon>lock</mat-icon> Cerrar Turno
         </button>
       </div>
@@ -175,7 +175,7 @@
           </div>
           <div class="caja-card-actions">
             <button class="btn-primary btn-sm" (click)="seleccionarCajaAdmin(c)">Ver detalle</button>
-            <button class="btn-danger btn-sm" (click)="cerrarCajaAdmin(c)">Cerrar caja</button>
+            <button class="btn-danger btn-sm btn-close-turn" (click)="cerrarCajaAdmin(c)">Cerrar caja</button>
           </div>
         </div>
       </div>
@@ -275,9 +275,11 @@
   </div>
 
   <div class="modal-overlay" *ngIf="showMovimientoModal()" (click)="showMovimientoModal.set(false)">
-    <div class="modal-content" (click)="$event.stopPropagation()">
-      <button class="modal-close" (click)="showMovimientoModal.set(false)"><mat-icon>close</mat-icon></button>
-      <h2>{{ tipoMovimiento() === 'egreso' ? 'Registrar Egreso' : 'Registrar Ingreso' }}</h2>
+    <div class="modal-content" [class.modal-egreso]="tipoMovimiento() === 'egreso'" [class.modal-ingreso]="tipoMovimiento() === 'ingreso'" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h2>{{ tipoMovimiento() === 'egreso' ? 'Registrar Egreso' : 'Registrar Ingreso' }}</h2>
+        <button class="modal-close" (click)="showMovimientoModal.set(false)"><mat-icon>close</mat-icon></button>
+      </div>
       
       <div class="form-group">
         <label>Monto (Bs)</label>
@@ -294,15 +296,17 @@
       
       <div class="modal-actions">
         <button class="btn-secondary" (click)="showMovimientoModal.set(false)">Cancelar</button>
-        <button class="btn-primary" (click)="registrarMovimiento()" [disabled]="loading()">Guardar</button>
+        <button class="btn-primary" [class.btn-secondary]="tipoMovimiento() === 'egreso'" (click)="registrarMovimiento()" [disabled]="loading()">Guardar</button>
       </div>
       </div>
     </div>
     
   <div class="modal-overlay" *ngIf="showArqueoModal()" (click)="showArqueoModal.set(false)">
     <div class="modal-content modal-lg" (click)="$event.stopPropagation()">
-      <button class="modal-close" (click)="showArqueoModal.set(false)"><mat-icon>close</mat-icon></button>
-      <h2>Arqueo de Caja</h2>
+      <div class="modal-header modal-header-danger">
+        <h2>Arqueo de Caja</h2>
+        <button class="modal-close" (click)="showArqueoModal.set(false)"><mat-icon>close</mat-icon></button>
+      </div>
       
       <div class="arqueo-step">
         <div class="arqueo-expected">
@@ -328,7 +332,7 @@
       
       <div class="modal-actions">
         <button class="btn-secondary" (click)="showArqueoModal.set(false)">Cancelar</button>
-        <button class="btn-danger" (click)="cerrarCaja()" [disabled]="loading()">
+        <button class="btn-danger btn-confirm-close" (click)="cerrarCaja()" [disabled]="loading()">
           <mat-icon>lock</mat-icon> Confirmar Cierre
         </button>
       </div>

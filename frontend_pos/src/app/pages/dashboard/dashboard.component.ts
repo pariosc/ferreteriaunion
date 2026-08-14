@@ -108,7 +108,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     { icon: 'attach_money', title: 'GANANCIA', value: 'Bs 0', change: 0, isPositive: true },
     { icon: 'receipt', title: 'TICKETS', value: '0', change: 0, isPositive: true },
     { icon: 'calculate', title: 'T. PROMEDIO', value: 'Bs 0', change: 0, isPositive: true },
-    { icon: 'palette', title: 'PREPARADOS', value: '0', change: 0, isPositive: true },
   ];
 
   sparklinesData: number[][] = [[], [], [], [], []];
@@ -136,9 +135,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
 
   editandoMeta = false;
   metaInputValue = 0;
-
-  editandoPenal = false;
-  penalInputValue = 30;
 
   ngOnInit(): void {
     const today = new Date();
@@ -297,27 +293,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     this.editandoMeta = false;
   }
 
-  iniciarEditarPenal(): void {
-    if (!this.puedeEditarConfiguracionSucursal()) return;
-    this.penalInputValue = this.penalizacionPreparadosPct;
-    this.editandoPenal = true;
-  }
-
-  guardarPenal(): void {
-    const sucursalId = this.selectedSucursalId || this.sucursalContext.id;
-    if (!sucursalId) return;
-    const v = Math.max(0, Math.min(100, this.penalInputValue));
-    this.editandoPenal = false;
-    this.dashboardService.guardarPenalizacionPreparados(sucursalId, v).subscribe({
-      next: () => this.loadData(this.selectedPeriod, this.usingCustomRange ? this.fechaInicioModel : undefined, this.usingCustomRange ? this.fechaFinModel : undefined, this.selectedSucursalId || undefined),
-      error: (err) => console.error('Error guardando penalizacion:', err),
-    });
-  }
-
-  cancelarEditarPenal(): void {
-    this.editandoPenal = false;
-  }
-
   private getBaseRoute(): string {
     return window.location.pathname.startsWith('/vendedor') ? '/vendedor' : '/admin';
   }
@@ -350,14 +325,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
 
     if (this.cumplimiento < 50) {
       items.push({ icon: 'target', title: 'Meta por debajo de lo esperado', detail: `Cumplimiento actual: ${this.cumplimiento.toFixed(1)}%`, tone: 'danger' });
-    }
-
-    if (this.penalizacionPreparadosPct > 45) {
-      items.push({ icon: 'palette', title: 'Penalización de preparados alta', detail: `Ajuste actual: ${this.penalizacionPreparadosPct.toFixed(1)}%`, tone: 'warn' });
-    }
-
-    if (this.ventasPreparados > this.ventasEstante && this.currentSales > 0) {
-      items.push({ icon: 'compare_arrows', title: 'Predominan preparados', detail: 'Las ventas de preparados superan a las de estante.', tone: 'info' });
     }
 
     if (items.length === 0) {
@@ -425,7 +392,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       const ventas = state.kpiCards[0]?.value || 0;
       const ganancia = state.kpiCards[1]?.value || 0;
       const tickets = state.currentTickets ?? state.kpiCards[2]?.value ?? 0;
-      const preparados = state.kpiCards[3]?.value || 0;
       const prevTickets = state.prevTickets ?? 0;
       const prevAvgTicket = prevTickets > 0 ? (state.prevSales || 0) / prevTickets : 0;
 
@@ -445,10 +411,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.miniKpis[3].value = `Bs ${ticketProm.toFixed(1)}`;
       this.miniKpis[3].change = prevAvgTicket > 0 ? Math.round(((ticketProm - prevAvgTicket) / prevAvgTicket) * 1000) / 10 : 0;
       this.miniKpis[3].isPositive = ticketProm >= prevAvgTicket;
-
-      this.miniKpis[4].value = `${preparados}`;
-      this.miniKpis[4].change = state.kpiCards[3]?.change || 0;
-      this.miniKpis[4].isPositive = state.kpiCards[3]?.isPositive ?? true;
 
       this.buildSparklinesData();
 
@@ -482,7 +444,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   // ==================== CHART METHODS ====================
 
   private initAllCharts(): void {
-    const inits = [this.initMainChart, this.initSparklines, this.initVariationChart, this.initHistoryChart, this.initCategoryChart, this.initBranchesChart];
+    const inits = [this.initMainChart, this.initSparklines, this.initVariationChart, this.initHistoryChart, this.initBranchesChart];
     for (const fn of inits) {
       try { fn.call(this); } catch (e) { console.error('Chart error:', e); }
     }
@@ -493,7 +455,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     if (this.sparklineCharts.length < this.miniKpis.length) this.initSparklines();
     if (!this.variationChartInstance) this.initVariationChart();
     if (!this.historyChartInstance) this.initHistoryChart();
-    if (!this.categoryChartInstance) this.initCategoryChart();
     if (!this.branchesChartInstance) this.initBranchesChart();
   }
 
@@ -517,7 +478,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     this.sparklineCharts.forEach(chart => chart.resize());
     this.variationChartInstance?.resize();
     this.historyChartInstance?.resize();
-    this.categoryChartInstance?.resize();
     this.branchesChartInstance?.resize();
   }
 
@@ -542,13 +502,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     if (this.historyChartInstance) {
       this.historyChartInstance.data.datasets[0].data = this.sixMonthData;
       this.historyChartInstance.update('none');
-    }
-    if (this.categoryChartInstance) {
-      this.categoryChartInstance.data.datasets[0].data = [
-        this.doughnutData.estante.value,
-        this.doughnutData.preparados.value
-      ];
-      this.categoryChartInstance.update('none');
     }
     if (this.branchesChartInstance) {
       this.branchesChartInstance.data.labels = this.branchPerformance.map(b => b.sucursalNombre);
@@ -580,7 +533,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     if (!ctx) return;
     this.mainChartInstance = new Chart(ctx, {
       type: 'line',
-      data: { labels: this.trendData.map(d => d.day), datasets: [{ label: 'Ventas', data: this.trendData.map(d => d.sales), borderColor: '#E8000E', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#E8000E', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }] },
+      data: { labels: this.trendData.map(d => d.day), datasets: [{ label: 'Ventas', data: this.trendData.map(d => d.sales), borderColor: '#FD7B41', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }] },
       options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }, x: { grid: { display: false }, ticks: { font: { size: 11 } } } } }
     });
   }
@@ -588,13 +541,13 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   private initSparklines(): void {
     this.sparklineCharts.forEach(c => c.destroy());
     this.sparklineCharts = [];
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 1; i <= this.miniKpis.length; i++) {
       const ctx = this.safeGetCanvas(`spark${i}`);
       if (!ctx) continue;
       const data = this.sparklinesData[i - 1] || [];
       const chart = new Chart(ctx, {
         type: 'line',
-        data: { labels: data.map(() => ''), datasets: [{ data, borderColor: '#E8000E', backgroundColor: 'transparent', borderWidth: 1.5, tension: 0.4, pointRadius: 0, fill: false }] },
+        data: { labels: data.map(() => ''), datasets: [{ data, borderColor: '#FD7B41', backgroundColor: 'transparent', borderWidth: 1.5, tension: 0.4, pointRadius: 0, fill: false }] },
         options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { enabled: false } }, scales: { x: { display: false }, y: { display: false } }, elements: { point: { radius: 0 } } }
       });
       this.sparklineCharts.push(chart);
@@ -631,7 +584,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
         labels: this.variationLabels,
         datasets: [
           { label: 'Mes Anterior', data: this.prevMonthTrend, borderColor: '#9CA3AF', backgroundColor: 'transparent', borderWidth: 2, borderDash: [5, 5], tension: 0.4, pointRadius: 3, pointBackgroundColor: '#9CA3AF', fill: false },
-          { label: 'Mes Actual', data: this.currentMonthTrend, borderColor: '#E8000E', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#E8000E', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }
+          { label: 'Mes Actual', data: this.currentMonthTrend, borderColor: '#FD7B41', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }
         ]
       },
       options: {
@@ -650,7 +603,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       type: 'line',
       data: {
         labels: this.sixMonthLabels,
-        datasets: [{ label: 'Ventas', data: this.sixMonthData, borderColor: '#E8000E', backgroundColor: 'rgba(232,0,14,0.06)', borderWidth: 2.5, tension: 0, pointRadius: 6, pointBackgroundColor: '#E8000E', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: true }]
+        datasets: [{ label: 'Ventas', data: this.sixMonthData, borderColor: '#FD7B41', backgroundColor: 'rgba(253, 123, 65, 0.08)', borderWidth: 2.5, tension: 0, pointRadius: 6, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: true }]
       },
       options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }, x: { grid: { display: false }, ticks: { font: { size: 11 } } } } }
     });
@@ -663,8 +616,8 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     this.categoryChartInstance = new Chart(ctx, {
       type: 'doughnut',
       data: {
-        labels: ['Ventas de Estante', 'Preparados / Matizados'],
-        datasets: [{ data: [this.doughnutData.estante.value, this.doughnutData.preparados.value], backgroundColor: ['#E8000E', '#4B5563'], borderWidth: 0 }]
+        labels: ['Ventas de estante', 'Ventas especiales'],
+        datasets: [{ data: [this.doughnutData.estante.value, this.doughnutData.preparados.value], backgroundColor: ['#FD7B41', '#4B5563'], borderWidth: 0 }]
       },
       options: {
         responsive: true, maintainAspectRatio: false, cutout: '65%',
@@ -694,7 +647,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       data: {
         labels: this.branchPerformance.map(b => b.sucursalNombre),
         datasets: [
-          { label: 'Ventas', data: this.branchPerformance.map(b => b.ventas), backgroundColor: '#E8000E', borderRadius: 8, maxBarThickness: 26 },
+          { label: 'Ventas', data: this.branchPerformance.map(b => b.ventas), backgroundColor: '#FD7B41', borderRadius: 8, maxBarThickness: 26 },
           { label: 'Ganancia', data: this.branchPerformance.map(b => b.ganancia), backgroundColor: '#10B981', borderRadius: 8, maxBarThickness: 26 },
         ]
       },

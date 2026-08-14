@@ -5,7 +5,7 @@ from sqlalchemy.orm import relationship
 from decimal import Decimal
 from app.core.database import Base
 from app.modules.auth.models import Usuario
-from app.modules.inventory.models import Almacen, Producto, Sucursal, Lote
+from app.modules.inventory.models import Almacen, Producto, Sucursal, LoteItem
 
 venta_numero_seq = Sequence('venta_numero_seq')
 devolucion_numero_seq = Sequence('devolucion_numero_seq')
@@ -71,10 +71,8 @@ class Venta(Base):
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     cliente_id = Column(UUID(as_uuid=True), ForeignKey("clientes.id"))
-    orden_preparado_id = Column(UUID(as_uuid=True), ForeignKey("ordenes_preparados.id"), nullable=True)
     sesion_caja_id = Column(UUID(as_uuid=True), ForeignKey("sesiones_caja.id"))
     total_bruto = Column(Numeric(12, 2), nullable=True)
-    acuenta_aplicado = Column(Numeric(12, 2), nullable=False, default=Decimal("0"))
     total = Column(Numeric(12, 2), nullable=False)
     descuento = Column(Numeric(12, 2), default=Decimal("0"))
     descuento_tipo = Column(String(10), default="bs")

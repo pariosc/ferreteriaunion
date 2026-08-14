@@ -50,7 +50,7 @@ import { BrowserMultiFormatReader } from '@zxing/browser';
     .scanner-frame {
       position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       width: min(72vw, 260px); height: min(72vw, 260px);
-      border: 2px solid rgba(232,0,14,0.8); border-radius: 8px;
+      border: 2px solid rgba(253, 123, 65, 0.12); border-radius: 8px;
       box-shadow: 0 0 0 9999px rgba(0,0,0,0.4);
     }
     .scanner-status {
@@ -64,7 +64,7 @@ import { BrowserMultiFormatReader } from '@zxing/browser';
       padding: 12px; text-align: center; background: #111;
       button {
         padding: 10px 24px; border: none; border-radius: 8px;
-        background: #E8000E; color: #fff; font-size: 0.9rem; cursor: pointer;
+        background: #FD7B41; color: #fff; font-size: 0.9rem; cursor: pointer;
       }
     }
   `]

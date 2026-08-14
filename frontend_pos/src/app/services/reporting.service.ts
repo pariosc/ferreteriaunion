@@ -22,9 +22,9 @@ const CONFIG_KEY = 'config_pos';
 
 @Injectable({ providedIn: 'root' })
 export class ReportingService {
-  private readonly EMPRESA = 'Saavedra Colors';
-  private readonly SLOGAN = 'Matizado de Pinturas Automotrices';
-  private readonly COLOR_BRAND = '#E8000E';
+  private readonly EMPRESA = 'Ferretería Unión';
+  private readonly SLOGAN = 'Materiales y suministros de ferretería';
+  private readonly COLOR_BRAND = '#FD7B41';
   private readonly FONT = 'helvetica';
 
   private _config = signal<ConfigPOS>({
@@ -173,7 +173,7 @@ y = 20;
     
     // Línea Roja Separadora
     let lineY = centerY + 4;
-    doc.setDrawColor(232, 0, 14); // Color Rojo Saavedra
+    doc.setDrawColor(253, 123, 65);
     doc.setLineWidth(1.5);
     doc.line(margin, lineY, pageW - margin, lineY);
 
@@ -226,7 +226,7 @@ y = 20;
       doc.text(`Pág. ${i} de ${totalPages}`, pageW - margin, pageH - 14, { align: 'right' });
       doc.text('Firma Responsable: _________________', margin, pageH - 14);
       doc.text(`Fecha de Emisión: ${new Date().toLocaleDateString('es-BO')}`, margin, pageH - 10);
-      doc.text('Saavedra Colors — Sistema POS', pageW / 2, pageH - 10, { align: 'center' });
+      doc.text('Ferretería Unión — Sistema POS', pageW / 2, pageH - 10, { align: 'center' });
     }
   }
 
@@ -314,7 +314,7 @@ y = 20;
           y += 6;
         }
       }
-      doc.setFillColor(232, 0, 14);
+      doc.setFillColor(253, 123, 65);
       doc.roundedRect(margin, y, pageW - margin * 2, 7, 1.2, 1.2, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
@@ -475,7 +475,7 @@ y = 20;
 
     body += `<div class="header">
   <h2>ARQUEO DE CAJA${tabActiva === 'detalle' ? ' — DETALLE' : ''}</h2>
-  <p>Saavedra Colors</p>
+  <p>Ferretería Unión</p>
 </div>
 <div class="row"><span>Sesion:</span><span>${rz.sesion_id?.substring(0, 8) || '-'}</span></div>
 <div class="row"><span>Apertura:</span><span>${fmt(rz.apertura_en)}</span></div>
@@ -579,12 +579,12 @@ body { font-family: 'Courier New', Courier, monospace; width: 280px; margin: 0 a
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(16);
     doc.setTextColor(0, 0, 0);
-    doc.text('Saavedra Colors', margin, 10);
+    doc.text('Ferretería Unión', margin, 10);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(100, 100, 100);
-    doc.text('Matizado de Pinturas Automotrices', margin, 17);
+    doc.text(this.SLOGAN, margin, 17);
 
 y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle' ? ' — DETALLE POR TICKET' : ''}`, undefined, 38);
     y += 4;
@@ -785,7 +785,7 @@ y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle'
     doc.setTextColor(120, 120, 120);
     doc.text('Firma Responsable: ____________________', margin, pageH - 14);
     doc.text(`Emitido: ${new Date().toLocaleDateString('es-BO')}`, margin, pageH - 10);
-    doc.text('Saavedra Colors — Sistema POS', pageW / 2, pageH - 10, { align: 'center' });
+    doc.text('Ferretería Unión — Sistema POS', pageW / 2, pageH - 10, { align: 'center' });
 
     const blob = doc.output('blob');
     const url = URL.createObjectURL(blob);
@@ -907,7 +907,7 @@ y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle'
     doc.setTextColor(120, 120, 120);
     doc.text('Firma Responsable: ____________________', margin, pageH - 10);
     doc.text(`Emitido: ${now.toLocaleDateString('es-BO')}`, margin, pageH - 6);
-    doc.text('Saavedra Colors — Sistema POS', pageW / 2, pageH - 6, { align: 'center' });
+    doc.text('Ferretería Unión — Sistema POS', pageW / 2, pageH - 6, { align: 'center' });
 
     // 4. Salida (Descarga o Impresión)
     if (accion === 'descargar') {

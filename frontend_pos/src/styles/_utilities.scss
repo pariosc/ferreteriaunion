@@ -1,0 +1,401 @@
+.fu-card,
+.ds-panel {
+  min-width: 0;
+  background: var(--fu-surface-3);
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-lg);
+  box-shadow: var(--fu-shadow-sm);
+}
+
+.ds-page {
+  width: 100%;
+  max-width: var(--ds-page-max);
+  margin: 0 auto;
+  padding: var(--fu-space-2);
+  min-width: 0;
+}
+
+.ds-page-header,
+.fu-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fu-space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--fu-space-4);
+}
+
+.ds-page-title,
+.fu-page-title {
+  margin: 0;
+  color: var(--fu-text-primary);
+  font-size: clamp(1.45rem, 2vw, 1.95rem);
+  font-weight: 900;
+}
+
+.ds-page-subtitle,
+.fu-page-subtitle {
+  margin: 4px 0 0;
+  color: var(--fu-text-muted);
+  font-size: 0.92rem;
+}
+
+.ds-toolbar,
+.fu-toolbar,
+.ds-filters,
+.ds-toolbar-left,
+.ds-toolbar-right,
+.ds-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--fu-space-3);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ds-toolbar,
+.fu-toolbar {
+  justify-content: space-between;
+  padding: var(--fu-space-4);
+  background: var(--fu-surface-3);
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-lg);
+}
+
+.fu-badge,
+.chip-success,
+.chip-warn,
+.chip-danger,
+.fu-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 3px 9px;
+  border-radius: var(--fu-radius-pill);
+  font-size: 0.75rem;
+  font-weight: 900;
+  border: 1px solid transparent;
+}
+
+.chip-success,
+.fu-status--success { background: var(--fu-success-soft) !important; color: var(--fu-success) !important; border-color: rgba(76, 175, 104, 0.28); }
+.chip-warn,
+.fu-status--warning { background: var(--fu-warning-soft) !important; color: var(--fu-warning) !important; border-color: rgba(229, 164, 58, 0.3); }
+.chip-danger,
+.fu-status--danger { background: var(--fu-danger-soft) !important; color: var(--fu-danger) !important; border-color: rgba(239, 83, 80, 0.3); }
+.fu-status--info { background: var(--fu-info-soft) !important; color: var(--fu-info) !important; border-color: rgba(79, 158, 216, 0.3); }
+
+.fu-icon-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--fu-radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--fu-surface-1);
+  color: var(--fu-icon-secondary);
+}
+
+.fu-icon-badge mat-icon,
+.fu-icon-badge .mat-icon {
+  font-size: 20px;
+  width: 20px;
+  height: 20px;
+  color: currentColor;
+}
+
+.fu-icon-badge--primary { background: var(--fu-primary-soft-bg); color: var(--fu-icon-primary); }
+.fu-icon-badge--success { background: var(--fu-success-soft); color: var(--fu-icon-success); }
+.fu-icon-badge--warning { background: var(--fu-warning-soft); color: var(--fu-icon-warning); }
+.fu-icon-badge--danger { background: var(--fu-danger-soft); color: var(--fu-icon-danger); }
+.fu-icon-badge--info { background: var(--fu-info-soft); color: var(--fu-icon-info); }
+
+.fu-icon-button {
+  width: 34px;
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: var(--fu-radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--fu-icon-secondary);
+  cursor: pointer;
+  transition: background var(--fu-transition-fast), color var(--fu-transition-fast), border-color var(--fu-transition-fast);
+}
+
+.fu-icon-button:hover { background: var(--fu-surface-1); color: var(--fu-primary); }
+.fu-icon-button.is-selected { background: var(--fu-primary-soft-bg); color: var(--fu-primary); border-color: rgba(253, 123, 65, 0.26); }
+.fu-icon-button.is-danger:hover { background: var(--fu-danger-soft); color: var(--fu-danger); border-color: rgba(239, 83, 80, 0.28); }
+
+.export-icon-btn { color: var(--fu-icon-secondary) !important; background: transparent !important; border-radius: var(--fu-radius-md) !important; }
+.export-icon-btn mat-icon,
+.export-icon-btn .mat-icon { color: currentColor !important; }
+.export-icon-btn:hover { background: var(--fu-surface-1) !important; }
+.export-icon-btn.export-pdf { color: var(--fu-danger) !important; }
+.export-icon-btn.export-pdf:hover { background: var(--fu-danger-soft) !important; }
+.export-icon-btn.export-excel { color: var(--fu-success) !important; }
+.export-icon-btn.export-excel:hover { background: var(--fu-success-soft) !important; }
+.export-icon-btn.export-print { color: var(--fu-info) !important; }
+.export-icon-btn.export-print:hover { background: var(--fu-info-soft) !important; }
+
+.ds-table-wrap { width: 100%; max-width: 100%; overflow-x: auto; border-radius: var(--fu-radius-lg); border: 1px solid var(--fu-border); }
+.ds-table { width: 100%; border-collapse: collapse; background: var(--fu-surface-3); }
+.ds-table th,
+.ds-table-header { padding: 11px 14px; background: var(--fu-surface-2); color: var(--fu-text-muted); font-size: 0.72rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--fu-border); }
+.ds-table td { padding: 11px 14px; color: var(--fu-text-secondary); border-bottom: 1px solid var(--fu-border); }
+.ds-table tr:hover td { background: rgba(253, 123, 65, 0.07); }
+
+.kpi-value { color: var(--fu-primary) !important; }
+.fu-empty { display: grid; place-items: center; gap: var(--fu-space-2); padding: var(--fu-space-8); color: var(--fu-text-muted); text-align: center; }
+.fu-empty mat-icon { color: var(--fu-primary); font-size: 2rem; width: 2rem; height: 2rem; }
+
+.fu-page {
+  min-height: 100%;
+  padding: 20px 24px 28px;
+  background: var(--fu-bg);
+  color: var(--fu-text-primary);
+}
+
+.fu-section,
+.fu-panel,
+.fu-filter-panel,
+.fu-table-panel {
+  background: var(--fu-surface-3);
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-lg);
+  box-shadow: var(--fu-shadow-sm);
+}
+
+.fu-native-field {
+  min-height: 40px;
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-md);
+  background: var(--fu-surface-2);
+  color: var(--fu-text-primary);
+}
+
+.empty-state,
+.empty-inline,
+.no-data,
+.sin-registros {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-muted) !important;
+  border-color: var(--fu-border) !important;
+}
+
+/* Compatibility layer for legacy page-local styles that still force light surfaces. */
+app-dashboard .block-card,
+app-dashboard .super-block,
+app-dashboard .mini-kpi,
+app-dashboard .summary-box,
+app-dashboard .compact-row,
+app-dashboard .comparativo-card,
+app-dashboard .vendedor-row,
+app-dashboard .nested-card,
+app-historial-ventas .main-card,
+app-historial-ventas .toolbar,
+app-historial-ventas .detalle-modal,
+app-historial-ventas .detalle-meta,
+app-historial-ventas .detalle-table,
+app-historial-ventas .detalle-totales,
+app-inventario .main-card,
+app-inventario .toolbar,
+app-inventario .info-box,
+app-inventario .modal-content,
+app-administracion .admin-tabs,
+app-personas .main-card,
+app-personas .toolbar,
+app-sucursales .main-card,
+app-sucursales .toolbar {
+  background: var(--fu-surface-3) !important;
+  color: var(--fu-text-primary) !important;
+  border-color: var(--fu-border) !important;
+  box-shadow: var(--fu-shadow-sm) !important;
+}
+
+app-dashboard .dashboard-container,
+app-historial-ventas .inv-page,
+app-inventario .inv-page,
+app-administracion .admin-page,
+app-personas .inv-page,
+app-sucursales .inv-page {
+  background: var(--fu-bg) !important;
+  color: var(--fu-text-primary) !important;
+}
+
+app-dashboard .time-filter-group,
+app-dashboard .dashboard-date-range,
+app-dashboard .dashboard-date-input,
+app-dashboard .meta-input,
+app-historial-ventas .date-capsule,
+app-historial-ventas .search-input,
+app-historial-ventas .filter-input,
+app-historial-ventas .filter-select,
+app-inventario .search-box,
+app-inventario .filter-select,
+app-inventario .inline-input,
+app-inventario .form-input,
+app-inventario .table-input,
+app-personas .search-box,
+app-sucursales .search-box {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-primary) !important;
+  border-color: var(--fu-border) !important;
+  color-scheme: dark;
+}
+
+app-historial-ventas .data-table,
+app-historial-ventas .detalle-table,
+app-inventario .data-table,
+app-personas .data-table,
+app-sucursales .data-table {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-primary) !important;
+  border-color: var(--fu-border) !important;
+}
+
+app-historial-ventas .data-table th,
+app-historial-ventas .detalle-table th,
+app-inventario .data-table th,
+app-personas .data-table th,
+app-sucursales .data-table th {
+  background: var(--fu-surface-3) !important;
+  color: var(--fu-text-muted) !important;
+  border-bottom-color: var(--fu-border) !important;
+}
+
+app-historial-ventas .data-table td,
+app-historial-ventas .detalle-table td,
+app-inventario .data-table td,
+app-personas .data-table td,
+app-sucursales .data-table td {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-secondary) !important;
+  border-bottom-color: var(--fu-border) !important;
+}
+
+app-historial-ventas .data-table tr:hover td,
+app-historial-ventas .detalle-table tr:hover td,
+app-inventario .data-table tr:hover td,
+app-personas .data-table tr:hover td,
+app-sucursales .data-table tr:hover td,
+app-dashboard .vendedor-row:hover {
+  background: var(--fu-surface-1) !important;
+}
+
+app-administracion .admin-tabs button {
+  background: transparent !important;
+  color: var(--fu-text-secondary) !important;
+}
+
+app-administracion .admin-tabs button:hover {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-primary) !important;
+}
+
+app-administracion .admin-tabs button.active {
+  background: var(--fu-primary) !important;
+  color: #17100c !important;
+  box-shadow: 0 8px 18px rgba(253, 123, 65, 0.2) !important;
+}
+
+app-dashboard .bar-track,
+app-dashboard .custom-progress-bar,
+app-dashboard .meta-compare-track {
+  background: var(--fu-surface-1) !important;
+}
+
+app-dashboard .alert-row--danger { background: rgba(239, 83, 80, 0.14) !important; }
+app-dashboard .alert-row--warn { background: rgba(229, 164, 58, 0.14) !important; }
+app-dashboard .alert-row--info { background: rgba(79, 158, 216, 0.14) !important; }
+app-dashboard .alert-row--success { background: rgba(76, 175, 104, 0.14) !important; }
+
+app-venta-rapida .cobrar-btn:disabled,
+app-venta-rapida .btn-confirmar:disabled,
+app-venta-rapida .load-action-print,
+app-venta-rapida .load-action-send,
+app-venta-rapida .send-summary,
+app-venta-rapida .send-type button {
+  background: var(--fu-surface-1) !important;
+  color: var(--fu-text-muted) !important;
+  border-color: var(--fu-border) !important;
+  box-shadow: none !important;
+}
+
+app-venta-rapida .send-type button.active {
+  background: rgba(253, 123, 65, 0.14) !important;
+  color: var(--fu-primary-soft) !important;
+  border-color: var(--fu-primary) !important;
+}
+
+app-clientes .main-card,
+app-clientes .toolbar,
+app-reportes .main-card,
+app-reportes .primary-report,
+app-reportes .panel,
+app-reportes .kpi-card,
+app-reportes .date-capsule,
+app-reportes .quick-range-btn,
+app-reportes .topn-capsule,
+app-dashboard-vendedor .status-card,
+app-dashboard-vendedor .semana-card,
+app-dashboard-vendedor .actions-card,
+app-dashboard-vendedor .sales-card,
+app-dashboard-vendedor .quick-actions button,
+app-dashboard-vendedor .readonly-note,
+app-operaciones .main-card,
+app-operaciones .toolbar {
+  background: var(--fu-surface-3) !important;
+  color: var(--fu-text-primary) !important;
+  border-color: var(--fu-border) !important;
+  box-shadow: var(--fu-shadow-sm) !important;
+}
+
+app-reportes .data-table th,
+app-operaciones .data-table th {
+  background: var(--fu-surface-3) !important;
+  color: var(--fu-text-muted) !important;
+  border-bottom-color: var(--fu-border) !important;
+}
+
+app-reportes .data-table td,
+app-operaciones .data-table td {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-secondary) !important;
+  border-bottom-color: var(--fu-border) !important;
+}
+
+app-reportes .data-table tbody tr:hover td,
+app-operaciones .data-table tr:hover td {
+  background: var(--fu-surface-1) !important;
+}
+
+app-dashboard-vendedor .seller-dashboard,
+app-reportes .rep-page {
+  color: var(--fu-text-primary) !important;
+}
+
+app-dashboard-vendedor .hero-action,
+app-dashboard-vendedor .semana-total,
+app-dashboard-vendedor .barra-track,
+app-dashboard-vendedor .status-card .icon {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-secondary) !important;
+}
+
+app-dashboard-vendedor .quick-actions button:hover,
+app-reportes .quick-range-btn:hover {
+  background: var(--fu-surface-1) !important;
+  color: var(--fu-primary-soft) !important;
+  border-color: var(--fu-primary) !important;
+}
+
+app-usuarios-temp-password-dialog .password-input,
+.password-input {
+  background: var(--fu-surface-2) !important;
+  color: var(--fu-text-primary) !important;
+  border-color: var(--fu-border) !important;
+}

@@ -48,23 +48,10 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   backupPassword = '';
   configuredBackupPassword = '';
   restorePassword = '';
-  loadingWhatsApp = signal(false);
   loadingPrecios = signal(false);
   politicaPrecios = signal({
     descuento_maximo_porcentaje: 0,
     margen_minimo_global_porcentaje: 0,
-  });
-  whatsappConfig = signal({
-    enabled: false,
-    mode: 'manual',
-    access_token: '',
-    access_token_masked: '',
-    has_access_token: false,
-    phone_number_id: '',
-    api_version: 'v20.0',
-    template_preparado_listo: 'preparado_listo',
-    template_language: 'es',
-    default_country_code: '591',
   });
   backupConfig = signal({
     enabled: false,
@@ -121,7 +108,6 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   private cargarConfig() {
     this.posConfig.set(this.reportingService.getConfig());
     if (this.authService.isAdmin()) {
-      this.cargarWhatsAppConfig();
       this.cargarPoliticaPrecios();
       this.cargarBackupConfig();
     }
@@ -137,42 +123,6 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   guardarConfigPOS() {
     this.reportingService.saveConfig(this.posConfig());
     this.toast('Configuración guardada correctamente');
-  }
-
-  cargarWhatsAppConfig() {
-    this.http.get<any>('/config/whatsapp').subscribe({
-      next: (cfg) => this.whatsappConfig.update(current => ({
-        ...current,
-        ...cfg,
-        access_token: '',
-      })),
-      error: () => {}
-    });
-  }
-
-  guardarWhatsAppConfig() {
-    const cfg = this.whatsappConfig();
-    this.loadingWhatsApp.set(true);
-    this.http.put<any>('/config/whatsapp', {
-      enabled: cfg.enabled,
-      mode: cfg.mode,
-      access_token: cfg.access_token?.trim() || undefined,
-      phone_number_id: cfg.phone_number_id,
-      api_version: cfg.api_version,
-      template_preparado_listo: cfg.template_preparado_listo,
-      template_language: cfg.template_language,
-      default_country_code: cfg.default_country_code,
-    }).subscribe({
-      next: (saved) => {
-        this.loadingWhatsApp.set(false);
-        this.whatsappConfig.update(current => ({ ...current, ...saved, access_token: '' }));
-        this.toast('Configuración de WhatsApp guardada');
-      },
-      error: (err) => {
-        this.loadingWhatsApp.set(false);
-        this.toast(getErrorMessage(err, 'Error al guardar WhatsApp'), 'error');
-      }
-    });
   }
 
   cargarPoliticaPrecios() {

@@ -7,13 +7,6 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 8
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    WHATSAPP_ENABLED: bool = False
-    WHATSAPP_MODE: str = "manual"
-    WHATSAPP_ACCESS_TOKEN: str = ""
-    WHATSAPP_PHONE_NUMBER_ID: str = ""
-    WHATSAPP_API_VERSION: str = "v20.0"
-    WHATSAPP_TEMPLATE_LANGUAGE: str = "es"
-    WHATSAPP_DEFAULT_COUNTRY_CODE: str = "591"
     ALLOWED_ORIGINS: str = "http://localhost:4300,http://127.0.0.1:4300"
     ENABLE_DB_RESTORE: bool = False
     BACKUP_ALLOWED_ROOTS: str = "/app/backups"

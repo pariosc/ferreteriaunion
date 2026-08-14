@@ -1,19 +1,19 @@
-/* SAAVEDRA COLORS — PLANTILLA GLOBAL CRUD */
+/* FERRETERÍA UNIÓN — PLANTILLA GLOBAL CRUD */
 
 :root {
-  --red:        #E8000E;
-  --red-dim:    rgba(232, 0, 14, 0.08);
-  --red-glow:   rgba(232, 0, 14, 0.18);
-  --border:     #E5E7EB;
-  --bg:         #F3F4F6;
-  --white:      #FFFFFF;
-  --text:       #111827;
-  --text-2:     #374151;
-  --muted:      #6B7280;
-  --surface:    #F9FAFB;
-  --radius:     10px;
-  --shadow-sm:  0 1px 3px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.04);
-  --shadow-md:  0 4px 16px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04);
+  --red:        var(--fu-primary);
+  --red-dim:    rgba(253, 123, 65, 0.12);
+  --red-glow:   rgba(253, 123, 65, 0.22);
+  --border:     var(--fu-border);
+  --bg:         var(--fu-bg);
+  --white:      var(--fu-surface-3);
+  --text:       var(--fu-text-primary);
+  --text-2:     var(--fu-text-secondary);
+  --muted:      var(--fu-text-muted);
+  --surface:    var(--fu-surface-2);
+  --radius:     var(--fu-radius-md);
+  --shadow-sm:  var(--fu-shadow-sm);
+  --shadow-md:  var(--fu-shadow-md);
 }
 
 /* PAGE HEADER */
@@ -72,15 +72,15 @@
   gap: 6px;
   padding: 0 18px;
   height: 40px;
-  background: #E8000E !important;
-  color: white !important;
+  background: var(--fu-primary) !important;
+  color: #17100c !important;
   border: none;
   border-radius: 8px;
   font-size: 0.875rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(232, 0, 14, 0.18);
+  box-shadow: 0 2px 8px rgba(253, 123, 65, 0.18);
   transition: all 180ms ease;
 }
 
@@ -88,13 +88,13 @@
   font-size: 18px;
   width: 18px;
   height: 18px;
-  color: white !important;
+  color: #17100c !important;
 }
 
 .btn-primary:hover {
   filter: brightness(1.08);
   transform: translateY(-1px);
-  box-shadow: 0 4px 14px rgba(232, 0, 14, 0.18);
+  box-shadow: 0 4px 14px rgba(253, 123, 65, 0.18);
 }
 
 .btn-primary:active {
@@ -107,7 +107,7 @@
   gap: 6px;
   padding: 0 16px;
   height: 38px;
-  background: white;
+  background: var(--fu-surface-3);
   color: var(--text-2);
   border: 1.5px solid var(--border);
   border-radius: 8px;
@@ -742,17 +742,17 @@
 // }
 
 // ::ng-deep .mat-mdc-tab.mat-mdc-tab-label-active {
-//   color: #E8000E !important;
+//   color: #FD7B41 !important;
 //   font-weight: 600;
 // }
 
 // ::ng-deep .mat-mdc-tab-indicator__content--underline {
-//   border-color: #E8000E !important;
+//   border-color: #FD7B41 !important;
 // }
 
 // /* OVERRIDE GLOBAL TABS - máxima prioridad */
 // .mdc-tab-indicator .mdc-tab-indicator__content--underline {
-//   border-color: #E8000E !important;
+//   border-color: #FD7B41 !important;
 // }
 
 // .mat-mdc-tab-labels {
@@ -761,9 +761,9 @@
 // }
 
 // .mat-mdc-tab:not(.mat-mdc-tab-disabled).mdc-tab--active .mdc-tab-indicator__content--underline {
-//   border-color: #E8000E !important;
+//   border-color: #FD7B41 !important;
 // }
 
 // .mat-mdc-tab:not(.mat-mdc-tab-disabled).mat-mdc-tab-label-active .mdc-tab-indicator__content {
-//   border-color: #E8000E !important;
+//   border-color: #FD7B41 !important;
 // }

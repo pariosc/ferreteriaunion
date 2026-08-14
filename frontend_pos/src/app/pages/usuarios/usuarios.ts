@@ -184,8 +184,8 @@ import { Subscription } from 'rxjs';
       width: 40px;
       height: 40px;
       border-radius: 50%;
-      background: #E8000E;
-      color: white;
+      background: var(--fu-primary);
+      color: #17100c;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -202,10 +202,10 @@ import { Subscription } from 'rxjs';
       font-size: 12px;
       font-weight: 500;
     }
-    .status-badge.active { background: rgba(232, 0, 14, 0.1); color: #E8000E; }
+    .status-badge.active { background: rgba(253, 123, 65, 0.12); color: var(--fu-primary-soft); }
     .status-badge.inactive { background: rgba(100, 100, 100, 0.15); color: #888; }
 
-    .rol-admin { background: rgba(232, 0, 14, 0.1); color: #E8000E; }
+    .rol-admin { background: rgba(253, 123, 65, 0.12); color: var(--fu-primary-soft); }
     .rol-vendedor { background: rgba(100, 100, 100, 0.15); color: #B0B0B0; }
   `]
 })

@@ -40,7 +40,7 @@ export interface StockItem {
   sin_stock_sintetico?: boolean;
 }
 
-export interface Categoria { id: string; nombre: string; controlar_stock_default?: boolean; tipo_uso?: 'preparado' | 'base' | 'catalizador' | null; color_pastel?: string; }
+export interface Categoria { id: string; nombre: string; controlar_stock_default?: boolean; tipo_uso?: 'catalizador' | null; color_pastel?: string; }
 export interface Proveedor  { id: string; nombre: string; }
 export interface Almacen    { id: string; nombre: string; sucursal_id: string; sucursal?: string; }
 
@@ -212,7 +212,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   newCatNombre   = '';
   newCatControlarStock = true;
-  newCatTipoUso: 'preparado' | 'base' | 'catalizador' | '' = '';
+  newCatTipoUso: 'catalizador' | '' = '';
   newCatColorPastel = '';
   editandoCategoria = signal<Categoria | null>(null);
   newProvNombre  = '';
@@ -1275,41 +1275,29 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return value;
   }
 
-  esProductoPreparadoForm(): boolean {
-    return this.categoriaProductoSeleccionada()?.tipo_uso === 'preparado';
-  }
-
-  esProductoBaseForm(): boolean {
-    return this.categoriaProductoSeleccionada()?.tipo_uso === 'base';
-  }
-
   esProductoCatalizadorForm(): boolean {
     return this.categoriaProductoSeleccionada()?.tipo_uso === 'catalizador';
   }
 
   puedeCambiarUnidadStock(): boolean {
-    return !this.esProductoPreparadoForm() && !this.esProductoBaseForm();
+    return true;
   }
 
   puedeUsarConversionVenta(): boolean {
-    return !this.esProductoPreparadoForm() && !this.esProductoBaseForm();
+    return true;
   }
 
   mostrarContenidoLitros(): boolean {
-    if (this.esProductoPreparadoForm()) return false;
     if (this.productoForm.usa_conversion) return false;
     if (this.normalizarUnidad(this.productoForm.unidad || 'unidad') !== 'unidad') return false;
     return this.litrosActivoForm();
   }
 
   litrosActivoForm(): boolean {
-    if (this.esProductoBaseForm()) return true;
     return this.productoForm.equivalencia_litros != null;
   }
 
   puedeActivarLitros(): boolean {
-    if (this.esProductoBaseForm()) return false;
-    if (this.esProductoPreparadoForm()) return false;
     if (this.productoForm.usa_conversion) return false;
     return this.normalizarUnidad(this.productoForm.unidad || 'unidad') === 'unidad';
   }
@@ -1332,13 +1320,6 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   resumenMedidaProducto(): string {
-    if (this.esProductoPreparadoForm()) {
-      return 'Preparado libre de stock. Se vende en litros y no descuenta inventario físico.';
-    }
-    if (this.esProductoBaseForm()) {
-      const equivalencia = Number(this.productoForm.equivalencia_litros || 1);
-      return `Base tintométrica. Stock en envases. 1 envase = ${equivalencia || 1} L para cálculo de consumo.`;
-    }
     const unidadStock = this.unidadLabel(this.productoForm.unidad);
     if (this.productoForm.usa_conversion) {
       const factor = Number(this.productoForm.factor_conversion || 1);
@@ -1369,40 +1350,17 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   modoProductoTitulo(): string {
-    if (this.esProductoPreparadoForm()) return 'Preparado libre de stock';
-    if (this.esProductoBaseForm()) return 'Base tintométrica';
     if (this.esProductoCatalizadorForm()) return 'Catalizador';
     return 'Producto normal';
   }
 
   modoProductoHint(): string {
-    if (this.esProductoPreparadoForm()) return 'Se vende en litros y no descuenta stock físico.';
-    if (this.esProductoBaseForm()) return 'Se guarda como envase y el sistema calcula consumo en litros.';
     if (this.esProductoCatalizadorForm()) return 'Controla stock y puede emparejarse con otros productos.';
     return 'Configura su unidad y forma de venta según corresponda.';
   }
 
   aplicarPresetCategoria(categoria?: Categoria) {
     if (!categoria) return;
-    if (categoria.tipo_uso === 'preparado') {
-      this.productoForm.controlar_stock = false;
-      this.productoForm.unidad = 'litro';
-      this.productoForm.equivalencia_litros = 1;
-      this.productoForm.usa_conversion = false;
-      this.productoForm.unidad_venta = 'unidad';
-      this.productoForm.factor_conversion = 1;
-      return;
-    }
-    if (categoria.tipo_uso === 'base') {
-      this.productoForm.controlar_stock = true;
-      this.productoForm.unidad = 'unidad';
-      this.productoForm.usa_conversion = false;
-      this.productoForm.unidad_venta = 'unidad';
-      this.productoForm.factor_conversion = 1;
-      const equivalencia = Number(this.productoForm.equivalencia_litros || 0);
-      this.productoForm.equivalencia_litros = equivalencia > 0 ? equivalencia : 1;
-      return;
-    }
     if (categoria.tipo_uso === 'catalizador') {
       this.productoForm.controlar_stock = true;
       return;
@@ -1678,26 +1636,21 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.showModalCat.set(true);
   }
 
-  onCategoriaTipoUsoChange(tipo: 'preparado' | 'base' | 'catalizador' | '') {
+  onCategoriaTipoUsoChange(tipo: 'catalizador' | '') {
     this.newCatTipoUso = tipo;
     this.newCatControlarStock = this.getCategoriaControlarStockDefault(tipo);
   }
 
-  getCategoriaControlarStockDefault(tipo?: 'preparado' | 'base' | 'catalizador' | '' | null): boolean {
-    if (tipo === 'preparado') return false;
+  getCategoriaControlarStockDefault(tipo?: 'catalizador' | '' | null): boolean {
     return true;
   }
 
   categoriaTipoUsoLabel(tipo?: string | null): string {
-    if (tipo === 'preparado') return 'Preparado';
-    if (tipo === 'base') return 'Base';
     if (tipo === 'catalizador') return 'Catalizador';
     return 'Normal';
   }
 
   categoriaStockRuleLabel(cat: Pick<Categoria, 'tipo_uso' | 'controlar_stock_default'>): string {
-    if (cat.tipo_uso === 'preparado') return 'Libre de stock';
-    if (cat.tipo_uso === 'base') return 'Controla stock de envases';
     if (cat.tipo_uso === 'catalizador') return 'Controla stock';
     return (cat.controlar_stock_default ?? true) ? 'Controla stock por defecto' : 'Libre de stock';
   }
@@ -1707,8 +1660,6 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   categoriaStockRuleHint(): string {
-    if (this.newCatTipoUso === 'preparado') return 'Los productos se venden en litros y no descuentan inventario físico.';
-    if (this.newCatTipoUso === 'base') return 'Los productos se guardan como envases y el sistema calcula litros.';
     if (this.newCatTipoUso === 'catalizador') return 'Los productos pueden venderse sueltos o emparejarse.';
     return 'Los productos normales controlan stock salvo reglas específicas posteriores.';
   }
@@ -2035,7 +1986,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (movs.length === 0) { this.toast('No hay movimientos para exportar', 'error'); return; }
     const header: DocHeader = {
       title: 'Movimientos de Stock',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Tipo', value: this.filtroMovTipo() || 'Todos' },
         { label: 'Desde', value: this.filtroFechaDesde || '-' },
@@ -2081,7 +2032,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
     const header: DocHeader = {
       title: 'Inventario (Stock)',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       sectionKey: 'categoria',
       filters: [
         { label: 'Almacén', value: alm === 'todos' ? 'Todos' : this.getAlmacenNombre(alm) },
@@ -2148,7 +2099,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (movs.length === 0) { this.toast('No hay movimientos para imprimir', 'error'); return; }
     const header: DocHeader = {
       title: 'Movimientos de Stock',
-      subtitle: 'Saavedra Colors — Inventario',
+      subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroMovTipo() || 'Todos' },
         { label: 'Desde', value: this.filtroFechaDesde || '-' },
@@ -2179,7 +2130,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (movs.length === 0) { this.toast('No hay movimientos para imprimir', 'error'); return; }
     const header: DocHeader = {
       title: 'Movimientos de Stock',
-      subtitle: 'Saavedra Colors — Inventario',
+      subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroMovTipo() || 'Todos' },
         { label: 'Desde', value: this.filtroFechaDesde || '-' },

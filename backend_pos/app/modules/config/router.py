@@ -67,30 +67,9 @@ class BackupSettingsRequest(BaseModel):
     days: list[int] = [0, 1, 2, 3, 4, 5, 6]
 
 
-class WhatsAppConfigRequest(BaseModel):
-    enabled: bool = False
-    mode: str = "manual"
-    access_token: str | None = None
-    phone_number_id: str | None = None
-    api_version: str = "v20.0"
-    template_language: str = "es"
-    default_country_code: str = "591"
-
-
 class PoliticaPreciosRequest(BaseModel):
     descuento_maximo_porcentaje: float = 0
     margen_minimo_global_porcentaje: float = 0
-
-
-WHATSAPP_CONFIG_KEYS = {
-    "enabled": "WHATSAPP_ENABLED",
-    "mode": "WHATSAPP_MODE",
-    "access_token": "WHATSAPP_ACCESS_TOKEN",
-    "phone_number_id": "WHATSAPP_PHONE_NUMBER_ID",
-    "api_version": "WHATSAPP_API_VERSION",
-    "template_language": "WHATSAPP_TEMPLATE_LANGUAGE",
-    "default_country_code": "WHATSAPP_DEFAULT_COUNTRY_CODE",
-}
 
 
 def _set_config(db: Session, key: str, value: str | None):
@@ -101,24 +80,9 @@ def _set_config(db: Session, key: str, value: str | None):
     row.valor = value or ""
 
 
-def _get_config_map(db: Session) -> dict[str, str]:
-    rows = db.query(ConfiguracionSistema).filter(
-        ConfiguracionSistema.clave.in_(WHATSAPP_CONFIG_KEYS.values())
-    ).all()
-    return {r.clave: r.valor or "" for r in rows}
-
-
 def _get_config_values(db: Session, keys: list[str]) -> dict[str, str]:
     rows = db.query(ConfiguracionSistema).filter(ConfiguracionSistema.clave.in_(keys)).all()
     return {r.clave: r.valor or "" for r in rows}
-
-
-def _mask(value: str) -> str:
-    if not value:
-        return ""
-    if len(value) <= 8:
-        return "********"
-    return f"{value[:4]}...{value[-4:]}"
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
@@ -143,49 +107,6 @@ def _require_admin(user: Usuario, detail: str = "No autorizado"):
 
 def get_db_url() -> str:
     return settings.DATABASE_URL or ""
-
-
-@router.get("/whatsapp")
-def obtener_config_whatsapp(
-    db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user),
-):
-    _require_admin(current_user, "Solo el administrador puede ver configuración de WhatsApp")
-    cfg = _get_config_map(db)
-    token = cfg.get("WHATSAPP_ACCESS_TOKEN", settings.WHATSAPP_ACCESS_TOKEN)
-    return {
-        "enabled": (cfg.get("WHATSAPP_ENABLED", str(settings.WHATSAPP_ENABLED)).lower() == "true"),
-        "mode": cfg.get("WHATSAPP_MODE", settings.WHATSAPP_MODE),
-        "access_token_masked": _mask(token),
-        "has_access_token": bool(token),
-        "phone_number_id": cfg.get("WHATSAPP_PHONE_NUMBER_ID", settings.WHATSAPP_PHONE_NUMBER_ID),
-        "api_version": cfg.get("WHATSAPP_API_VERSION", settings.WHATSAPP_API_VERSION),
-        "template_language": cfg.get("WHATSAPP_TEMPLATE_LANGUAGE", settings.WHATSAPP_TEMPLATE_LANGUAGE),
-        "default_country_code": cfg.get("WHATSAPP_DEFAULT_COUNTRY_CODE", settings.WHATSAPP_DEFAULT_COUNTRY_CODE),
-    }
-
-
-@router.put("/whatsapp")
-def guardar_config_whatsapp(
-    data: WhatsAppConfigRequest,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user),
-):
-    _require_admin(current_user, "Solo el administrador puede modificar configuración de WhatsApp")
-    if data.mode not in {"manual", "api", "disabled"}:
-        raise HTTPException(status_code=400, detail="Modo de WhatsApp inválido")
-    _set_config(db, "WHATSAPP_ENABLED", "true" if data.enabled else "false")
-    _set_config(db, "WHATSAPP_MODE", data.mode)
-    if data.access_token is not None and data.access_token.strip():
-        _set_config(db, "WHATSAPP_ACCESS_TOKEN", data.access_token.strip())
-    _set_config(db, "WHATSAPP_PHONE_NUMBER_ID", (data.phone_number_id or "").strip())
-    _set_config(db, "WHATSAPP_API_VERSION", (data.api_version or "v20.0").strip())
-    _set_config(db, "WHATSAPP_TEMPLATE_LANGUAGE", (data.template_language or "es").strip())
-    _set_config(db, "WHATSAPP_DEFAULT_COUNTRY_CODE", (data.default_country_code or "591").strip())
-    db.commit()
-    background_tasks.add_task(manager.broadcast, "config_actualizada", {"tipo": "whatsapp", "usuario_id": str(current_user.id)})
-    return obtener_config_whatsapp(db, current_user)
 
 
 PRECIOS_CONFIG_KEYS = {

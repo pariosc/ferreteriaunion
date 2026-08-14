@@ -158,14 +158,14 @@
         </span>
 
         <div class="table-actions" *ngIf="tabActivo()==='stock' && canVerStock()">
-          <button mat-icon-button (click)="exportarStockPdf()" matTooltip="Exportar PDF">
-            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-pdf" (click)="exportarStockPdf()" matTooltip="Exportar PDF">
+            <mat-icon>picture_as_pdf</mat-icon>
           </button>
-          <button mat-icon-button (click)="exportarStockExcel()" matTooltip="Exportar Excel">
-            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-excel" (click)="exportarStockExcel()" matTooltip="Exportar Excel">
+            <mat-icon>table_chart</mat-icon>
           </button>
-          <button mat-icon-button (click)="imprimirStockPdf()" matTooltip="Imprimir">
-            <mat-icon style="color: #2563eb;">print</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-print" (click)="imprimirStockPdf()" matTooltip="Imprimir">
+            <mat-icon>print</mat-icon>
           </button>
         </div>
       </div>
@@ -519,14 +519,14 @@
             <button class="toggle-btn" (click)="filtrosFechaRapidos(30)">30 días</button>
           </div>
           <span class="result-count">{{ movimientosFiltrados().length }}</span>
-          <button mat-icon-button (click)="imprimirMovimientos()" matTooltip="Exportar PDF">
-            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-pdf" (click)="imprimirMovimientos()" matTooltip="Exportar PDF">
+            <mat-icon>picture_as_pdf</mat-icon>
           </button>
-          <button mat-icon-button (click)="exportarExcel()" matTooltip="Exportar Excel">
-            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-excel" (click)="exportarExcel()" matTooltip="Exportar Excel">
+            <mat-icon>table_chart</mat-icon>
           </button>
-          <button mat-icon-button (click)="imprimirPdfMovimientos()" matTooltip="Imprimir">
-            <mat-icon style="color: #2563eb;">print</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-print" (click)="imprimirPdfMovimientos()" matTooltip="Imprimir">
+            <mat-icon>print</mat-icon>
           </button>
 </div>
       </div>
@@ -629,7 +629,7 @@
 
 <!-- MODAL: Nuevo / Editar Producto -->
 <div class="modal-overlay" *ngIf="showModal()" (click)="!subiendoImagen() && showModal.set(false)">
-  <div class="modal-box" [class.modal-box--loading]="subiendoImagen()" (click)="$event.stopPropagation()">
+  <div class="modal-box product-modal-box" [class.modal-box--loading]="subiendoImagen()" (click)="$event.stopPropagation()">
     <div class="modal-loading-overlay" *ngIf="subiendoImagen()">
       <div class="modal-spinner"></div>
       <strong>Subiendo imagen...</strong>
@@ -649,7 +649,7 @@
             <div class="prod-section-title"><mat-icon>description</mat-icon><span>Información básica</span></div>
             <div class="form-group full">
               <label>Nombre *</label>
-              <input class="form-input form-input-lg" [(ngModel)]="productoForm.nombre" placeholder="Ej: Barniz 6100, Lija rollo 50 m">
+              <input class="form-input form-input-lg" [(ngModel)]="productoForm.nombre" placeholder="Ej: Martillo, tornillos, cable rollo 50 m">
             </div>
             <div class="form-row">
               <div class="form-group">
@@ -724,8 +724,8 @@
         <div class="product-side-col">
           <section class="prod-section prod-section--measure">
             <div class="prod-section-title"><mat-icon>straighten</mat-icon><span>Cómo se mide</span></div>
-            <div class="mode-card" [class.mode-card--prepared]="esProductoPreparadoForm()" [class.mode-card--base]="esProductoBaseForm()" [class.mode-card--catalyst]="esProductoCatalizadorForm()">
-              <mat-icon>{{ esProductoPreparadoForm() ? 'science' : (esProductoBaseForm() ? 'opacity' : (esProductoCatalizadorForm() ? 'link' : 'inventory_2')) }}</mat-icon>
+            <div class="mode-card" [class.mode-card--catalyst]="esProductoCatalizadorForm()">
+              <mat-icon>{{ esProductoCatalizadorForm() ? 'link' : 'inventory_2' }}</mat-icon>
               <span><strong>{{ modoProductoTitulo() }}</strong><small>{{ modoProductoHint() }}</small></span>
             </div>
             <div class="measure-card-grid" *ngIf="puedeCambiarUnidadStock(); else unidadAutomaticaTpl">
@@ -760,7 +760,7 @@
             <div class="form-group full measure-liters" *ngIf="mostrarContenidoLitros()">
               <label>Contenido del envase en litros</label>
               <input class="form-input mono" type="number" [(ngModel)]="productoForm.equivalencia_litros" min="0.001" step="0.001" placeholder="Ej: 3.6, 0.9, 0.240">
-              <small class="form-hint">{{ esProductoBaseForm() ? 'Para bases es obligatorio definir cuánto contiene cada envase.' : 'Opcional: litros que contiene cada envase. Se usa para reportes en litros.' }}</small>
+              <small class="form-hint">Opcional: cantidad contenida por envase. Se usa para reportes.</small>
               <div class="quick-range-group">
                 <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.240)">0.240 L</button>
                 <button type="button" class="quick-range-btn" (click)="setEquivalenciaRapida(0.9)">0.9 L</button>
@@ -769,7 +769,7 @@
               </div>
             </div>
 
-            <div class="direct-unit-note" *ngIf="!mostrarContenidoLitros() && !esProductoPreparadoForm()">
+            <div class="direct-unit-note" *ngIf="!mostrarContenidoLitros()">
               <mat-icon>check_circle</mat-icon>
               <span>Este producto se controla directamente en {{ unidadLabel(productoForm.unidad) }}.</span>
             </div>
@@ -807,7 +807,7 @@
       </div>
 
       <details class="advanced-panel" [open]="modoEdicion() && ((productoForm.componentes_venta?.length || 0) > 0 || !!productoForm.imagen_url || !!productoForm.codigo_barras)">
-        <summary><mat-icon>tune</mat-icon><span>Opciones avanzadas</span><small>Código de barras, catalizadores e imagen</small></summary>
+        <summary><mat-icon>tune</mat-icon><span>Opciones avanzadas</span><small>Código de barras, componentes e imagen</small></summary>
         <div class="advanced-grid">
           <section class="prod-section">
             <div class="prod-section-title"><mat-icon>qr_code</mat-icon><span>Código de barras</span></div>
@@ -820,11 +820,11 @@
           </section>
 
           <section class="prod-section">
-            <div class="prod-section-title"><mat-icon>link</mat-icon><span>Catalizadores</span></div>
+            <div class="prod-section-title"><mat-icon>link</mat-icon><span>Componentes relacionados</span></div>
             <small class="form-hint" style="margin:0 0 4px;">Se descuentan automáticamente al vender este producto.</small>
             <div class="input-btn-row">
               <select class="form-input" #componenteSelect>
-                <option value="">Seleccionar catalizador</option>
+                <option value="">Seleccionar componente</option>
                 <option *ngFor="let p of productosDisponiblesComoComponente()" [value]="p.id">{{ p.codigo }} - {{ p.nombre }}</option>
               </select>
               <button type="button" class="btn-outline-xs" (click)="agregarComponenteVenta(componenteSelect.value); componenteSelect.value=''">
@@ -1559,19 +1559,17 @@
     <div class="modal-body">
       <div class="form-group full">
         <label>Nombre *</label>
-        <input class="form-input" [(ngModel)]="newCatNombre" 
-               placeholder="Ej: Poliuretanos" 
+        <input class="form-input" [(ngModel)]="newCatNombre"
+               placeholder="Ej: Herramientas, electricidad, plomería"
                (keyup.enter)="guardarCategoria()">
       </div>
       <div class="form-group full">
         <label>Uso del sistema</label>
         <select class="form-input" [ngModel]="newCatTipoUso" (ngModelChange)="onCategoriaTipoUsoChange($event)">
           <option value="">Normal</option>
-          <option value="preparado">Preparado</option>
-          <option value="base">Base</option>
           <option value="catalizador">Catalizador</option>
         </select>
-        <small class="form-hint">Este uso filtra dropdowns de preparados, bases y emparejamiento.</small>
+        <small class="form-hint">Por ahora solo marca categorías de catalizadores para emparejamiento.</small>
       </div>
       <div class="category-rule-card">
         <mat-icon>{{ newCatControlarStock ? 'inventory_2' : 'all_inclusive' }}</mat-icon>

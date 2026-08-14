@@ -41,7 +41,7 @@ import { BarcodeFormat, DecodeHintType } from '@zxing/library';
     .scanner-head button { color: white; }
     .scanner-view { position: relative; height: min(70vh, 420px); min-height: 280px; background: #000; overflow: hidden; }
     video { width: 100%; height: 100%; object-fit: cover; }
-    .scanner-frame { position: absolute; top: 50%; left: 50%; width: min(68vw, 250px); height: min(68vw, 250px); transform: translate(-50%, -50%); border: 2px solid rgba(232,0,14,0.9); border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,0.35); }
+    .scanner-frame { position: absolute; top: 50%; left: 50%; width: min(68vw, 250px); height: min(68vw, 250px); transform: translate(-50%, -50%); border: 2px solid rgba(253, 123, 65, 0.12); border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,0.35); }
     .scanner-status { min-height: 44px; padding: 10px 12px; display: flex; align-items: center; justify-content: center; gap: 8px; background: #111; color: #d1d5db; font-size: 0.84rem; font-weight: 700; }
     .scanner-status mat-icon { color: #22c55e; font-size: 19px; width: 19px; height: 19px; }
     .scanner-status.error { color: #fecaca; background: #3f0b0b; }

@@ -101,25 +101,6 @@ def _apply_categoria_producto_rules(db: Session, data: dict, producto_actual: mo
         categoria = db.query(models.Categoria).filter(models.Categoria.id == categoria_id).first()
 
     tipo_uso = categoria.tipo_uso if categoria else None
-    if tipo_uso == 'preparado':
-        data['controlar_stock'] = False
-        data['unidad'] = 'litro'
-        data['equivalencia_litros'] = Decimal('1')
-        data['usa_conversion'] = False
-        data['unidad_venta'] = 'unidad'
-        data['factor_conversion'] = Decimal('1')
-        return
-
-    if tipo_uso == 'base':
-        data['controlar_stock'] = True
-        data['unidad'] = 'unidad'
-        data['usa_conversion'] = False
-        data['unidad_venta'] = 'unidad'
-        data['factor_conversion'] = Decimal('1')
-        equivalencia = _validate_equivalencia_litros(data.get('equivalencia_litros', producto_actual.equivalencia_litros if producto_actual else None))
-        data['equivalencia_litros'] = equivalencia if equivalencia is not None else Decimal('1')
-        return
-
     if tipo_uso == 'catalizador':
         data['controlar_stock'] = True
         return
@@ -198,22 +179,18 @@ def _sync_componentes_venta(db: Session, producto_id: UUID, componentes: list | 
 def _validate_categoria_tipo_uso(value):
     if value in (None, ""):
         return None
-    if value not in ("preparado", "base", "catalizador"):
-        raise HTTPException(status_code=400, detail="Tipo de uso de categoría inválido")
+    if value != "catalizador":
+        raise HTTPException(status_code=400, detail="Tipo de uso de categoría inválido. Usa catalizador o vacío")
     return value
 
 
 def _apply_categoria_rules(data: dict):
-    tipo_uso = data.get('tipo_uso')
-    if tipo_uso == 'preparado':
-        data['controlar_stock_default'] = False
-    else:
-        data['controlar_stock_default'] = True
+    data['controlar_stock_default'] = True
 
 
 def _assert_producto_fisico_con_equivalencia(producto: models.Producto):
     if producto.controlar_stock == False:
-        raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' es libre stock/preparado y no puede procesarse en movimientos físicos")
+        raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' es libre stock y no puede procesarse en movimientos físicos")
     _validate_equivalencia_litros(producto.equivalencia_litros)
 
 
@@ -1502,7 +1479,7 @@ def registrar_entradas_bulk(
                 continue
 
             if producto.controlar_stock == False:
-                mensajes.append(f"El producto '{producto.nombre}' es un servicio/color preparado y no puede procesarse en movimientos físicos")
+                mensajes.append(f"El producto '{producto.nombre}' es libre stock y no puede procesarse en movimientos físicos")
                 fallidos += 1
                 continue
             try:
@@ -1669,7 +1646,7 @@ def registrar_salidas_bulk(
                 fallidos += 1
                 continue
             
-            # Validar que no sea un servicio/color preparado
+            # Validar que sea un producto físico con control de stock.
             try:
                 _assert_producto_fisico_con_equivalencia(producto)
             except HTTPException as exc:

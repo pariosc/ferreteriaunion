@@ -422,11 +422,8 @@ def get_dashboard(
         doughnut_estante = current_sales
         doughnut_preparados = 0
 
-    # Penalizacion configurable para preparados. Por defecto 30%.
+    # Penalizacion fija para estimar ganancia de productos categorizados como preparados.
     penal_pct = 30.0
-    if sucursal_row and sucursal_row.penalizacion_preparados_pct is not None:
-        penal_pct = float(sucursal_row.penalizacion_preparados_pct)
-    penal_pct = max(0.0, min(100.0, penal_pct))
 
     ganancia_preparados_est = round(doughnut_preparados * (1 - (penal_pct / 100.0)), 2)
     ganancia_estante = float(estante_profit)

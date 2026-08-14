@@ -1,4 +1,4 @@
-// ── Saavedra Colors Design System ──────────────────────────────────
+// ── Ferretería Unión Design System ─────────────────────────────────
 // Reglas de uso:
 // 1. Angular Material: controles complejos (inputs, selects, menus, dialogs, tooltips, toggles).
 // 2. CSS propio: layouts, KPIs, dashboards, POS, tablas comerciales y bloques operativos.
@@ -9,21 +9,21 @@
 
 // ── 1. CSS Variables (copy to each :host if needed, or rely on global) ──
 :root {
-  --ds-red: #E8000E;
-  --ds-red-dim: rgba(232, 0, 14, 0.08);
-  --ds-border: #E5E7EB;
-  --ds-bg: #F3F4F6;
-  --ds-white: #FFFFFF;
-  --ds-text: #111827;
-  --ds-text2: #374151;
-  --ds-muted: #6B7280;
-  --ds-surface: #F9FAFB;
-  --ds-radius: 10px;
-  --ds-success: #059669;
-  --ds-warn: #D97706;
-  --ds-danger: #DC2626;
-  --ds-shadow: 0 10px 22px rgba(17, 24, 39, 0.06);
-  --ds-shadow-strong: 0 14px 30px rgba(17, 24, 39, 0.08);
+  --ds-red: var(--fu-primary);
+  --ds-red-dim: rgba(253, 123, 65, 0.12);
+  --ds-border: var(--fu-border);
+  --ds-bg: var(--fu-bg);
+  --ds-white: var(--fu-surface-3);
+  --ds-text: var(--fu-text-primary);
+  --ds-text2: var(--fu-text-secondary);
+  --ds-muted: var(--fu-text-muted);
+  --ds-surface: var(--fu-surface-2);
+  --ds-radius: var(--fu-radius-md);
+  --ds-success: var(--fu-success);
+  --ds-warn: var(--fu-warning);
+  --ds-danger: var(--fu-danger);
+  --ds-shadow: var(--fu-shadow-sm);
+  --ds-shadow-strong: var(--fu-shadow-md);
   --ds-gap: 12px;
   --ds-page-max: 1400px;
 }
@@ -165,7 +165,7 @@
   cursor: pointer;
   padding: 0;
   width: 105px;
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 .ds-date-capsule-sep {
@@ -199,7 +199,7 @@
 
   &.active {
     background: var(--ds-red);
-    color: white;
+    color: #17100c;
   }
 }
 

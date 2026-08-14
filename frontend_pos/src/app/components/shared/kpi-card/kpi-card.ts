@@ -66,7 +66,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
       &.clickable {
         cursor: pointer;
         &:hover {
-          box-shadow: 0 4px 16px rgba(232,0,14,0.12);
+          box-shadow: 0 4px 16px rgba(253, 123, 65, 0.12);
           border-color: var(--color-primary);
         }
       }
@@ -79,7 +79,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
     .color-blue .kpi-icon { background: linear-gradient(135deg, #2F81F7 0%, #58A6FF 100%); }
     .color-green .kpi-icon { background: linear-gradient(135deg, #3FB950 0%, #56D364 100%); }
     .color-orange .kpi-icon { background: linear-gradient(135deg, #D29922 0%, #E3B341 100%); }
-    .color-red .kpi-icon { background: linear-gradient(135deg, #E8000E 0%, #FF3333 100%); }
+    .color-red .kpi-icon { background: linear-gradient(135deg, #FD7B41 0%, #FF3333 100%); }
 
     .kpi-icon {
       width: 44px;

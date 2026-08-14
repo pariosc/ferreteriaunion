@@ -152,7 +152,7 @@ interface DiaSemana {
       .barra-dia { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
       .barra-label { font-size: 0.7rem; color: #6B7280; font-weight: 600; }
       .barra-track { width: 100%; max-width: 36px; flex: 1; background: #F3F4F6; border-radius: 8px 8px 0 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
-      .barra-fill { width: 100%; background: linear-gradient(180deg, #E8000E, #F87171); border-radius: 8px 8px 0 0; min-height: 4px; transition: height 400ms ease; }
+      .barra-fill { width: 100%; background: linear-gradient(180deg, var(--fu-primary), var(--fu-primary-soft)); border-radius: 8px 8px 0 0; min-height: 4px; transition: height 400ms ease; }
       .barra-valor { font-size: 0.62rem; color: #374151; font-weight: 700; white-space: nowrap; }
       .barra-cero { color: #9CA3AF; }
     }
@@ -312,7 +312,7 @@ export class DashboardVendedor implements OnDestroy {
           backgroundColor: this.semanaData().map((_, i) => {
             const hoy = new Date().getDay();
             const hoyIdx = hoy === 0 ? 6 : hoy - 1;
-            return i === hoyIdx ? '#E8000E' : 'rgba(232, 0, 14, 0.25)';
+            return i === hoyIdx ? '#FD7B41' : 'rgba(253, 123, 65, 0.25)';
           }),
           borderRadius: 8,
           borderSkipped: false,
@@ -341,7 +341,7 @@ export class DashboardVendedor implements OnDestroy {
     this.semanaChart.data.datasets[0].backgroundColor = data.map((_, i) => {
       const hoy = new Date().getDay();
       const hoyIdx = hoy === 0 ? 6 : hoy - 1;
-      return i === hoyIdx ? '#E8000E' : 'rgba(232, 0, 14, 0.25)';
+      return i === hoyIdx ? '#FD7B41' : 'rgba(253, 123, 65, 0.25)';
     });
     this.semanaChart.update('none');
   }

@@ -538,14 +538,14 @@
           <button mat-icon-button (click)="loadHistorial()" matTooltip="Recargar">
             <mat-icon>refresh</mat-icon>
           </button>
-          <button mat-icon-button (click)="onExportarPdf()" matTooltip="Exportar PDF">
-            <mat-icon style="color: #ef4444;">picture_as_pdf</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-pdf" (click)="onExportarPdf()" matTooltip="Exportar PDF">
+            <mat-icon>picture_as_pdf</mat-icon>
           </button>
-          <button mat-icon-button (click)="exportarHistorialExcel()" matTooltip="Exportar Excel">
-            <mat-icon style="color: #16a34a;">table_chart</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-excel" (click)="exportarHistorialExcel()" matTooltip="Exportar Excel">
+            <mat-icon>table_chart</mat-icon>
           </button>
-          <button mat-icon-button (click)="imprimirHistorial()" matTooltip="Imprimir">
-            <mat-icon style="color: #2563eb;">print</mat-icon>
+          <button mat-icon-button class="export-icon-btn export-print" (click)="imprimirHistorial()" matTooltip="Imprimir">
+            <mat-icon>print</mat-icon>
           </button>
         </div>
       </div>

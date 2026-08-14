@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, Any
+from typing import Optional, Any, Literal
 from uuid import UUID
 from datetime import datetime
 from decimal import Decimal
@@ -19,14 +19,12 @@ class SucursalUpdate(BaseModel):
     telefono: Optional[str] = None
     almacen_principal_id: Optional[UUID] = None
     meta_ganancia: Optional[float] = None
-    penalizacion_preparados_pct: Optional[float] = None
     esta_activo: Optional[bool] = None
 
 class Sucursal(SucursalBase):
     id: UUID
     almacen_principal_id: Optional[UUID] = None
     meta_ganancia: Optional[float] = None
-    penalizacion_preparados_pct: Optional[float] = None
     esta_activo: bool
     creado_en: datetime
     class Config:
@@ -59,7 +57,7 @@ class AlmacenConSucursal(Almacen):
 class CategoriaBase(BaseModel):
     nombre: str
     controlar_stock_default: bool = True
-    tipo_uso: Optional[str] = None
+    tipo_uso: Optional[Literal['catalizador']] = None
     color_pastel: Optional[str] = None
 
 class CategoriaCreate(CategoriaBase):
@@ -68,14 +66,14 @@ class CategoriaCreate(CategoriaBase):
 class Categoria(CategoriaBase):
     id: UUID
     controlar_stock_default: bool
-    tipo_uso: Optional[str] = None
+    tipo_uso: Optional[Literal['catalizador']] = None
     class Config:
         from_attributes = True
 
 class CategoriaUpdate(BaseModel):
     nombre: Optional[str] = None
     controlar_stock_default: Optional[bool] = None
-    tipo_uso: Optional[str] = None
+    tipo_uso: Optional[Literal['catalizador']] = None
     color_pastel: Optional[str] = None
 
 class ProveedorBase(BaseModel):

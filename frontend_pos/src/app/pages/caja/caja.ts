@@ -616,7 +616,7 @@ export class Caja implements OnInit, OnDestroy {
     if (historial.length === 0) { this.toast('No hay turnos para exportar', 'error'); return; }
     const header: DocHeader = {
       title: 'Historial de Turnos',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [{ label: 'Fecha', value: new Date().toLocaleDateString('es-BO') }]
     };
     const columns = [

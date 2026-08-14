@@ -142,13 +142,13 @@ import { Subscription } from 'rxjs';
       width: 40px;
       height: 40px;
       border-radius: 10px;
-      background: rgba(232, 0, 14, 0.08);
+      background: rgba(253, 123, 65, 0.12);
       display: flex;
       align-items: center;
       justify-content: center;
     }
 
-    .page-header-icon mat-icon { color: #E8000E; }
+    .page-header-icon mat-icon { color: var(--fu-primary); }
     .page-title { margin: 0; font-size: 1.4rem; }
     .page-subtitle { margin: 2px 0 0; color: #6B7280; }
 

@@ -56,10 +56,6 @@ export class DashboardService {
     return this.http.put<void>(`${this.inventoryApi}/sucursales/${sucursalId}`, { meta_ganancia: metaGanancia });
   }
 
-  guardarPenalizacionPreparados(sucursalId: string, penalizacionPct: number): Observable<void> {
-    return this.http.put<void>(`${this.inventoryApi}/sucursales/${sucursalId}`, { penalizacion_preparados_pct: penalizacionPct });
-  }
-
   getVendedoresReport(desde: string, hasta: string, sucursalId?: string): Observable<VendedoresReportResponse> {
     let params = new HttpParams().set('desde', desde).set('hasta', hasta).set('top_n', '20');
     if (sucursalId) params = params.set('sucursal_id', sucursalId);

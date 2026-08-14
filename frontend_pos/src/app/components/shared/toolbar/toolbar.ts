@@ -25,7 +25,7 @@ import { ThemeService } from '../../../services/theme.service';
         <div class="logo-icon">
           <mat-icon>palette</mat-icon>
         </div>
-        <span class="logo-text">Saavedra<span class="accent">Colors</span></span>
+        <span class="logo-text">Ferretería<span class="accent">Unión</span></span>
       </div>
 
       <span class="spacer"></span>

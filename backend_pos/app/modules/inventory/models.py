@@ -14,8 +14,6 @@ class Sucursal(Base):
     telefono = Column(String(20))
     almacen_principal_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id", ondelete="SET NULL"), nullable=True)
     meta_ganancia = Column(Numeric(12, 2), nullable=True, default=None)
-    # % de penalizacion para estimar ganancia de preparados (0-100)
-    penalizacion_preparados_pct = Column(Numeric(5, 2), nullable=True, default=None)
     esta_activo = Column(Boolean, default=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -302,33 +300,6 @@ class OperacionBorrador(Base):
     actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     enviado_en = Column(DateTime(timezone=True), nullable=True)
     revisado_en = Column(DateTime(timezone=True), nullable=True)
-
-
-class ConsumoBase(Base):
-    __tablename__ = "consumos_bases"
-    __table_args__ = (
-        Index('ix_consumos_bases_almacen_creado', 'almacen_id', 'creado_en'),
-        Index('ix_consumos_bases_producto_creado', 'producto_id', 'creado_en'),
-        Index('ix_consumos_bases_movimiento_id', 'movimiento_id'),
-    )
-    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
-    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
-    almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
-    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
-    movimiento_id = Column(UUID(as_uuid=True), ForeignKey("movimientos_stock.id"), nullable=True)
-    cantidad = Column(Numeric(12, 3), nullable=False)
-    unidad_ingreso = Column(String(20), nullable=False, default="litro")
-    cantidad_ingresada = Column(Numeric(12, 3), nullable=False)
-    equivalencia_litros = Column(Numeric(12, 3), nullable=False, default=1.0)
-    nota = Column(Text)
-    creado_en = Column(DateTime(timezone=True), server_default=func.now())
-    anulado = Column(Boolean, default=False)
-    anulado_en = Column(DateTime(timezone=True))
-    anulado_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"))
-    anulado_motivo = Column(Text)
-
-    producto = relationship("Producto")
-    almacen = relationship("Almacen")
 
 
 class ConteoFisico(Base):

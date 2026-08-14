@@ -1,0 +1,42 @@
+button,
+input,
+textarea,
+select,
+.mat-mdc-button,
+.mat-mdc-raised-button,
+.mat-mdc-outlined-button,
+.mat-mdc-unelevated-button,
+.mat-mdc-icon-button,
+.mat-mdc-menu-item,
+.mat-mdc-form-field,
+.mat-mdc-select,
+.mat-mdc-option,
+.mat-mdc-table,
+.mat-mdc-card,
+.mat-mdc-dialog-container,
+.mat-mdc-tab,
+.mat-button-toggle {
+  font-family: var(--font-sans) !important;
+}
+
+h1, h2, h3, h4, h5, h6,
+.page-title,
+.section-title,
+.logo-text,
+.ds-page-title {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
+}
+
+h1 { font-size: clamp(1.75rem, 2vw, 2rem); line-height: 1.15; }
+h2 { font-size: 1.5rem; line-height: 1.2; }
+h3 { font-size: 1.25rem; line-height: 1.25; }
+
+.text-muted { color: var(--fu-text-muted) !important; }
+.section-label {
+  color: var(--fu-text-muted) !important;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}

@@ -318,7 +318,7 @@ export class Reportes {
     if (!d) return;
     const header: DocHeader = {
       title: 'REPORTE MENSUAL POR CLIENTE (PRODUCTO)',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Desde', value: d.desde },
         { label: 'Hasta', value: d.hasta },
@@ -391,7 +391,7 @@ export class Reportes {
     if (!d) return;
     const header: DocHeader = {
       title: 'ENTRADAS POR PROVEEDOR',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Desde', value: d.desde },
         { label: 'Hasta', value: d.hasta },
@@ -457,7 +457,7 @@ export class Reportes {
     if (!d) return;
     const header: DocHeader = {
       title: 'MARGEN POR PRODUCTO',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Desde', value: d.desde },
         { label: 'Hasta', value: d.hasta },
@@ -539,7 +539,7 @@ export class Reportes {
     if (!d) return;
     const header: DocHeader = {
       title: 'TOP CLIENTES POR VENTAS',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Desde', value: d.desde },
         { label: 'Hasta', value: d.hasta },
@@ -625,7 +625,7 @@ export class Reportes {
     if (!d) return;
     const header: DocHeader = {
       title: 'TOP PROVEEDORES POR VENTAS',
-      subtitle: 'Saavedra Colors',
+      subtitle: 'Ferretería Unión',
       filters: [
         { label: 'Desde', value: d.desde },
         { label: 'Hasta', value: d.hasta },
@@ -687,7 +687,7 @@ export class Reportes {
   imprimirVentasAnuladasPdf() {
     const d = this.dataVentasAnuladas();
     if (!d) return;
-    const header: DocHeader = { title: 'VENTAS ANULADAS', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'VENTAS ANULADAS', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Nota', width: 18 }, { header: 'Anulada', width: 26 }, { header: 'Cliente', width: 45 }, { header: 'Vendedor', width: 38 }, { header: 'Motivo', width: 55 }, { header: 'Total', width: 22 }];
     const data = d.rows.map(r => ({ Nota: String(r.numero_nota), Anulada: r.anulada_en || '-', Cliente: r.cliente_nombre, Vendedor: r.vendedor_nombre, Motivo: r.motivo || '-', Total: r.total_bs.toFixed(2) }));
     this.reporting.imprimirPdf(header, columns, data, `ventas_anuladas_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -713,7 +713,7 @@ export class Reportes {
   imprimirProductosSinRotacionPdf() {
     const d = this.dataProductosSinRotacion();
     if (!d) return;
-    const header: DocHeader = { title: 'PRODUCTOS SIN ROTACION', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'PRODUCTOS SIN ROTACION', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Producto', width: 72 }, { header: 'Categoria', width: 38 }, { header: 'Proveedor', width: 38 }, { header: 'Stock', width: 24 }, { header: 'Valor Stock', width: 28 }];
     const data = d.rows.map(r => ({ Producto: `${r.producto_codigo ? r.producto_codigo + ' - ' : ''}${r.producto_nombre}`, Categoria: r.categoria_nombre || '-', Proveedor: r.proveedor_nombre || '-', Stock: r.stock_total.toFixed(3), 'Valor Stock': r.valor_stock_bs.toFixed(2) }));
     this.reporting.imprimirPdf(header, columns, data, `productos_sin_rotacion_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -739,7 +739,7 @@ export class Reportes {
   imprimirClientesInactivosPdf() {
     const d = this.dataClientesInactivos();
     if (!d) return;
-    const header: DocHeader = { title: 'CLIENTES INACTIVOS', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'CLIENTES INACTIVOS', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Cliente', width: 65 }, { header: 'Documento', width: 30 }, { header: 'Telefono', width: 30 }, { header: 'Ultima compra', width: 30 }, { header: 'Dias', width: 18 }, { header: 'Hist. Bs', width: 28 }];
     const data = d.rows.map(r => ({ Cliente: r.cliente_nombre, Documento: r.cliente_documento || '-', Telefono: r.cliente_telefono || '-', 'Ultima compra': r.ultima_compra || '-', Dias: String(r.dias_inactivo ?? '-'), 'Hist. Bs': r.total_historico_bs.toFixed(2) }));
     this.reporting.imprimirPdf(header, columns, data, `clientes_inactivos_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -765,7 +765,7 @@ export class Reportes {
   imprimirVendedoresPdf() {
     const d = this.dataVendedores();
     if (!d) return;
-    const header: DocHeader = { title: 'RENDIMIENTO DE VENDEDORES', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'RENDIMIENTO DE VENDEDORES', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Vendedor', width: 65 }, { header: 'Tickets', width: 22 }, { header: 'Ventas', width: 30 }, { header: 'Ganancia', width: 30 }, { header: 'Ticket Prom.', width: 28 }, { header: 'Margen', width: 22 }];
     const data = d.rows.map(r => ({ Vendedor: r.vendedor_nombre, Tickets: String(r.tickets), Ventas: r.ventas_bs.toFixed(2), Ganancia: r.ganancia_bs.toFixed(2), 'Ticket Prom.': r.ticket_promedio_bs.toFixed(2), Margen: `${r.margen_pct.toFixed(1)}%` }));
     this.reporting.imprimirPdf(header, columns, data, `vendedores_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -791,7 +791,7 @@ export class Reportes {
   imprimirDescuentosPdf() {
     const d = this.dataDescuentos();
     if (!d) return;
-    const header: DocHeader = { title: 'DESCUENTOS OTORGADOS', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'DESCUENTOS OTORGADOS', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Nota', width: 18 }, { header: 'Fecha', width: 25 }, { header: 'Cliente', width: 55 }, { header: 'Vendedor', width: 38 }, { header: 'Total', width: 26 }, { header: 'Desc.', width: 24 }];
     const data = d.rows.map(r => ({ Nota: String(r.numero_nota), Fecha: r.creado_en, Cliente: r.cliente_nombre, Vendedor: r.vendedor_nombre, Total: r.total_bs.toFixed(2), 'Desc.': r.descuento_bs.toFixed(2) }));
     this.reporting.imprimirPdf(header, columns, data, `descuentos_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -817,7 +817,7 @@ export class Reportes {
   imprimirRentabilidadCategoriasPdf() {
     const d = this.dataRentabilidadCategorias();
     if (!d) return;
-    const header: DocHeader = { title: 'RENTABILIDAD POR CATEGORIA', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'RENTABILIDAD POR CATEGORIA', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Categoria', width: 70 }, { header: 'Unidades', width: 28 }, { header: 'Ventas', width: 32 }, { header: 'Costo', width: 32 }, { header: 'Ganancia', width: 32 }, { header: 'Margen', width: 22 }];
     const data = d.rows.map(r => ({ Categoria: r.categoria_nombre, Unidades: r.unidades_total.toFixed(3), Ventas: r.ventas_bs.toFixed(2), Costo: r.costo_bs.toFixed(2), Ganancia: r.ganancia_bs.toFixed(2), Margen: `${r.margen_pct.toFixed(1)}%` }));
     this.reporting.imprimirPdf(header, columns, data, `rentabilidad_categorias_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -842,7 +842,7 @@ export class Reportes {
   imprimirStockCriticoPdf() {
     const d = this.dataStockCritico();
     if (!d) return;
-    const header: DocHeader = { title: 'STOCK CRITICO', subtitle: 'Saavedra Colors' };
+    const header: DocHeader = { title: 'STOCK CRITICO', subtitle: 'Ferretería Unión' };
     const columns = [{ header: 'Producto', width: 72 }, { header: 'Sucursal/Almacen', width: 55 }, { header: 'Stock', width: 24 }, { header: 'Min.', width: 24 }, { header: 'Faltante', width: 24 }];
     const data = d.rows.map(r => ({ Producto: `${r.producto_codigo ? r.producto_codigo + ' - ' : ''}${r.producto_nombre}`, 'Sucursal/Almacen': `${r.sucursal_nombre} / ${r.almacen_nombre}`, Stock: r.stock.toFixed(3), 'Min.': r.stock_minimo.toFixed(3), Faltante: r.faltante.toFixed(3) }));
     this.reporting.imprimirPdf(header, columns, data, 'stock_critico.pdf', 'landscape');
@@ -868,7 +868,7 @@ export class Reportes {
   imprimirMetodosPagoPdf() {
     const d = this.dataMetodosPago();
     if (!d) return;
-    const header: DocHeader = { title: 'METODOS DE PAGO', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'METODOS DE PAGO', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Metodo', width: 55 }, { header: 'Ventas', width: 28 }, { header: 'Total', width: 35 }, { header: 'Ticket Prom.', width: 35 }];
     const data = d.rows.map(r => ({ Metodo: r.metodo_pago, Ventas: String(r.ventas_count), Total: r.total_bs.toFixed(2), 'Ticket Prom.': r.ticket_promedio_bs.toFixed(2) }));
     this.reporting.imprimirPdf(header, columns, data, `metodos_pago_${d.desde}_${d.hasta}.pdf`, 'portrait');
@@ -894,7 +894,7 @@ export class Reportes {
   imprimirDevolucionesPdf() {
     const d = this.dataDevoluciones();
     if (!d) return;
-    const header: DocHeader = { title: 'DEVOLUCIONES', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'DEVOLUCIONES', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Nota', width: 18 }, { header: 'Venta', width: 18 }, { header: 'Fecha', width: 24 }, { header: 'Cliente', width: 50 }, { header: 'Motivo', width: 58 }, { header: 'Total', width: 24 }];
     const data = d.rows.map(r => ({ Nota: String(r.numero_nota), Venta: r.venta_numero_nota ? String(r.venta_numero_nota) : '-', Fecha: r.creado_en, Cliente: r.cliente_nombre, Motivo: r.motivo, Total: r.total_bs.toFixed(2) }));
     this.reporting.imprimirPdf(header, columns, data, `devoluciones_${d.desde}_${d.hasta}.pdf`, 'landscape');
@@ -920,7 +920,7 @@ export class Reportes {
   imprimirSolicitudesReportePdf() {
     const d = this.dataSolicitudes();
     if (!d) return;
-    const header: DocHeader = { title: 'SOLICITUDES POR MODULO', subtitle: 'Saavedra Colors', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
+    const header: DocHeader = { title: 'SOLICITUDES POR MODULO', subtitle: 'Ferretería Unión', filters: [{ label: 'Desde', value: d.desde }, { label: 'Hasta', value: d.hasta }] };
     const columns = [{ header: 'Modulo', width: 50 }, { header: 'Estado', width: 35 }, { header: 'Prioridad', width: 30 }, { header: 'Solicitudes', width: 30 }, { header: 'Resueltas', width: 30 }];
     const data = d.rows.map(r => ({ Modulo: r.modulo, Estado: r.estado, Prioridad: r.prioridad, Solicitudes: String(r.solicitudes_count), Resueltas: String(r.resueltas_count) }));
     this.reporting.imprimirPdf(header, columns, data, `solicitudes_${d.desde}_${d.hasta}.pdf`, 'landscape');

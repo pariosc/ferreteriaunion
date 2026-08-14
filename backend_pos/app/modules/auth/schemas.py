@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 from typing import Optional
 from uuid import UUID
 from datetime import datetime
@@ -33,7 +33,7 @@ class Rol(RolBase):
 class UsuarioBase(BaseModel):
     nombre_usuario: str
     nombre_completo: Optional[str] = None
-    correo: EmailStr
+    correo: str
     telefono: Optional[str] = None
     direccion: Optional[str] = None
     rol_id: UUID
@@ -45,7 +45,7 @@ class UsuarioCreate(UsuarioBase):
 class UsuarioUpdate(BaseModel):
     nombre_usuario: Optional[str] = None
     nombre_completo: Optional[str] = None
-    correo: Optional[EmailStr] = None
+    correo: Optional[str] = None
     telefono: Optional[str] = None
     direccion: Optional[str] = None
     rol_id: Optional[UUID] = None

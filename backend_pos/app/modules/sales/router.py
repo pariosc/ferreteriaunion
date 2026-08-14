@@ -613,7 +613,6 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
         'almacen_id': str(venta.almacen_id) if venta.almacen_id else None,
         'usuario_id': str(venta.usuario_id),
         'sesion_caja_id': str(venta.sesion_caja_id) if venta.sesion_caja_id else None,
-        'acuenta_aplicado': 0,
         'total_bruto': float(venta.total_bruto or venta.total),
         'total': float(venta.total),
         'descuento': float(venta.descuento) if venta.descuento else 0,

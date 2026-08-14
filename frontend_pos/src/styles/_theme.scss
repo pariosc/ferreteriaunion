@@ -1,0 +1,49 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  background:
+    radial-gradient(circle at 10% 0%, rgba(253, 123, 65, 0.08), transparent 28rem),
+    linear-gradient(135deg, var(--fu-bg-deep), var(--fu-bg));
+  color: var(--fu-text-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+a { color: var(--fu-primary-soft); }
+
+::selection {
+  background: rgba(253, 123, 65, 0.35);
+  color: var(--fu-text-primary);
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--fu-bg-deep); }
+::-webkit-scrollbar-thumb { background: var(--fu-border-hover); border-radius: var(--fu-radius-pill); }
+::-webkit-scrollbar-thumb:hover { background: var(--fu-primary-hover); }
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--fu-primary);
+  outline-offset: 2px;
+}
+
+.light-content {
+  background: transparent !important;
+  color: var(--fu-text-primary) !important;
+}

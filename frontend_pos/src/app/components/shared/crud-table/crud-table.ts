@@ -165,7 +165,7 @@ export interface CrudAction {
       color: #fff;
       
       mat-icon {
-        color: #E8000E;
+        color: #FD7B41;
       }
     }
 
@@ -181,7 +181,7 @@ export interface CrudAction {
     }
 
     .header-actions button {
-      background: linear-gradient(135deg, #E8000E 0%, #C40010 100%);
+      background: linear-gradient(135deg, #FD7B41 0%, #E66A32 100%);
       color: white;
     }
 
@@ -236,7 +236,7 @@ export interface CrudAction {
       background: rgba(20, 20, 20, 0.9) !important;
       color: rgba(255,255,255,0.8) !important;
       font-weight: 600;
-      border-bottom: 1px solid rgba(232,0,14,0.3) !important;
+      border-bottom: 1px solid rgba(253, 123, 65, 0.12) !important;
     }
 
     ::ng-deep .mat-mdc-cell {
@@ -246,7 +246,7 @@ export interface CrudAction {
     }
 
     ::ng-deep .mat-mdc-row:hover .mat-mdc-cell {
-      background: rgba(232,0,14,0.08) !important;
+      background: rgba(253, 123, 65, 0.12) !important;
     }
 
     ::ng-deep .mat-mdc-paginator {
@@ -276,7 +276,7 @@ export interface CrudAction {
     }
 
     .actions-cell button:hover {
-      color: #E8000E !important;
+      color: #FD7B41 !important;
     }
 
     .no-data {

@@ -107,7 +107,7 @@ export interface Categoria {
   id: string;
   nombre: string;
   controlar_stock_default?: boolean;
-  tipo_uso?: 'preparado' | 'base' | 'catalizador' | null;
+  tipo_uso?: 'catalizador' | null;
   color_pastel?: string;
 }
 

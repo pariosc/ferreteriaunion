@@ -89,7 +89,7 @@ type RolDialogInput = RolDialogData | Rol | null;
 export class RolDialog implements OnInit {
   private readonly visiblePageCodes = new Set([
     'dashboard', 'ventas', 'clientes', 'ventas_historial', 'inventario',
-    'personas', 'sucursales', 'caja', 'operaciones', 'configuracion', 'reportes', 'calculadora', 'preparados'
+    'personas', 'sucursales', 'caja', 'operaciones', 'configuracion', 'reportes'
   ]);
 
   private readonly visibleActionCodes = new Set([

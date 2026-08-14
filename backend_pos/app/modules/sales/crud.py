@@ -311,7 +311,6 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         cliente_id=venta.cliente_id,
         sesion_caja_id=sesion.id,
         total_bruto=total_bruto,
-        acuenta_aplicado=Decimal("0"),
         total=total,
         descuento=venta.descuento or Decimal("0"),
         descuento_tipo=venta.descuento_tipo or "bs",

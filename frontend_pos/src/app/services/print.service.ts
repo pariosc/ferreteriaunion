@@ -11,9 +11,9 @@ export interface DocHeader {
 
 @Injectable({ providedIn: 'root' })
 export class PrintService {
-  private readonly EMPRESA = 'Saavedra Colors';
-  private readonly SLOGAN = 'Matizado de Pinturas Automotrices';
-  private readonly COLOR_BRAND = '#E8000E';
+  private readonly EMPRESA = 'Ferretería Unión';
+  private readonly SLOGAN = 'Materiales y suministros de ferretería';
+  private readonly COLOR_BRAND = '#FD7B41';
   private readonly FONT = 'helvetica';
 
   constructor(private auth: AuthService) {}
@@ -32,7 +32,7 @@ export class PrintService {
     const margin = 14;
     let y = margin;
 
-    doc.setFillColor(232, 0, 14);
+    doc.setFillColor(253, 123, 65);
     doc.rect(0, 0, pageW, 18, 'F');
 
     doc.setFont(this.FONT, 'bold');
@@ -62,7 +62,7 @@ export class PrintService {
     doc.text(`Usuario: ${info.usuario}`, pageW - margin, 12, { align: 'right' });
 
     y = 22;
-    doc.setDrawColor(232, 0, 14);
+    doc.setDrawColor(253, 123, 65);
     doc.setLineWidth(0.8);
     doc.line(margin, y, pageW - margin, y);
     y += 5;
@@ -113,7 +113,7 @@ export class PrintService {
       doc.text(`Pág. ${i} de ${totalPages}`, pageW - margin, pageH - 14, { align: 'right' });
       doc.text('Firma Responsable: _________________', margin, pageH - 14);
       doc.text(`Fecha de Emisión: ${new Date().toLocaleDateString('es-BO')}`, margin, pageH - 10);
-      doc.text('Saavedra Colors — Sistema POS', pageW / 2, pageH - 10, { align: 'center' });
+      doc.text('Ferretería Unión — Sistema POS', pageW / 2, pageH - 10, { align: 'center' });
     }
   }
 
