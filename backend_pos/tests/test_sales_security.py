@@ -62,7 +62,6 @@ class SalesSecurityTests(unittest.TestCase):
             [detalle],
             Decimal("0"),
             "bs",
-            Decimal("0"),
         )
 
         self.assertEqual(total_bruto, Decimal("200.00"))

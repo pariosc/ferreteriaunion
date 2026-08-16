@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import is_admin
+from app.core.scope import assert_cuenta_admin_access, is_admin, is_superadmin, require_user_cuenta_admin
 from app.core.timezone import utc_now, utc_to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
@@ -20,13 +20,13 @@ PRIORIDADES = {"baja", "normal", "alta", "urgente"}
 
 
 def _permisos(user: Usuario) -> set[str]:
-    if is_admin(user):
+    if is_admin(user) or is_superadmin(user):
         return {"*"}
     return {p.codigo for p in (getattr(getattr(user, "rol", None), "permisos", []) or [])}
 
 
 def _require_solicitudes(user: Usuario):
-    if is_admin(user):
+    if is_admin(user) or is_superadmin(user):
         return
     if "solicitudes" not in _permisos(user):
         raise HTTPException(status_code=403, detail="No autorizado: solicitudes")
@@ -78,7 +78,11 @@ def listar_solicitudes(
     current_user: Usuario = Depends(get_current_user),
 ):
     query = db.query(models.Solicitud)
-    if not is_admin(current_user):
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        query = query.outerjoin(Sucursal, models.Solicitud.sucursal_id == Sucursal.id).filter(Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
+    else:
         query = query.filter(models.Solicitud.solicitante_id == current_user.id)
     if estado and estado != "todos":
         query = query.filter(models.Solicitud.estado == estado)
@@ -127,7 +131,15 @@ def actualizar_estado(solicitud_id: UUID, data: schemas.SolicitudStatusUpdate, b
     solicitud = db.query(models.Solicitud).filter(models.Solicitud.id == solicitud_id).first()
     if not solicitud:
         raise HTTPException(status_code=404, detail="Solicitud no encontrada")
-    if not is_admin(current_user):
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if solicitud.sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == solicitud.sucursal_id).first()
+            if not sucursal:
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if solicitud.solicitante_id != current_user.id or data.estado != "cancelada" or solicitud.estado not in {"pendiente", "en_revision"}:
             raise HTTPException(status_code=403, detail="Solo administración puede resolver solicitudes")
     if data.estado not in ESTADOS:
@@ -135,7 +147,7 @@ def actualizar_estado(solicitud_id: UUID, data: schemas.SolicitudStatusUpdate, b
     solicitud.estado = data.estado
     if data.respuesta is not None:
         solicitud.respuesta = data.respuesta
-    if is_admin(current_user) or data.estado in {"cancelada", "aprobada", "rechazada", "ejecutada"}:
+    if is_admin(current_user) or is_superadmin(current_user) or data.estado in {"cancelada", "aprobada", "rechazada", "ejecutada"}:
         solicitud.resuelto_por = current_user.id
         solicitud.resuelto_en = utc_now()
     db.commit()

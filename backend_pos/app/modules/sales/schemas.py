@@ -5,6 +5,7 @@ from datetime import datetime, date
 from decimal import Decimal
 
 class ClienteBase(BaseModel):
+    cuenta_admin_id: Optional[UUID] = None
     nombre_completo: str
     nit: Optional[str] = None
     telefono: Optional[str] = None
@@ -14,19 +15,29 @@ class ClienteCreate(ClienteBase):
 
 
 class ClienteUpdate(BaseModel):
+    cuenta_admin_id: Optional[UUID] = None
     nombre_completo: Optional[str] = None
     nit: Optional[str] = None
     telefono: Optional[str] = None
 
 class Cliente(ClienteBase):
     id: UUID
+    cuenta_admin_id: UUID
     esta_activo: bool
     class Config:
         from_attributes = True
 
 class DetalleVentaBase(BaseModel):
     producto_id: UUID
+    presentacion_id: Optional[UUID] = None
     cantidad: Decimal
+    cantidad_presentacion: Optional[Decimal] = None
+    cantidad_base: Optional[Decimal] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
+    unidad_base_snapshot: Optional[str] = None
+    presentacion_nombre_snapshot: Optional[str] = None
+    producto_nombre_snapshot: Optional[str] = None
+    producto_codigo_snapshot: Optional[str] = None
     cantidad_devuelta: Optional[Decimal] = Decimal("0")
     costo_unitario: Optional[Decimal] = None
     precio_unitario: Decimal
@@ -270,7 +281,11 @@ class OrdenEnEsperaDestinatario(BaseModel):
 
 class PosSessionItemCreate(BaseModel):
     producto_id: UUID
+    presentacion_id: Optional[UUID] = None
     cantidad: Decimal
+    cantidad_base: Optional[Decimal] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
+    presentacion_nombre_snapshot: Optional[str] = None
     costo_unitario: Optional[Decimal] = Decimal("0")
     precio_unitario: Decimal
     subtotal: Decimal
@@ -285,6 +300,10 @@ class PosSessionItemCreate(BaseModel):
 
 class PosSessionItemUpdate(BaseModel):
     cantidad: Optional[Decimal] = None
+    presentacion_id: Optional[UUID] = None
+    cantidad_base: Optional[Decimal] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
+    presentacion_nombre_snapshot: Optional[str] = None
     costo_unitario: Optional[Decimal] = None
     precio_unitario: Optional[Decimal] = None
     subtotal: Optional[Decimal] = None
@@ -317,7 +336,11 @@ class PosSessionReplace(BaseModel):
 class PosSessionItemResponse(BaseModel):
     id: UUID
     producto_id: UUID
+    presentacion_id: Optional[UUID] = None
     cantidad: Decimal
+    cantidad_base: Optional[Decimal] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
+    presentacion_nombre_snapshot: Optional[str] = None
     costo_unitario: Decimal
     precio_unitario: Decimal
     subtotal: Decimal

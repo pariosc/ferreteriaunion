@@ -1,8 +1,9 @@
+import os
 from sqlalchemy.orm import Session
 import bcrypt
 from app.core.database import Base, engine
-from app.modules.auth.models import Permiso, Rol, Usuario
-from app.modules.inventory.models import Sucursal, Almacen
+from app.modules.auth.models import CuentaAdmin, Permiso, Rol, Usuario
+from app.modules.inventory.models import Sucursal, Almacen, SucursalAlmacen
 from app.modules.auth.crud import get_rol_by_nombre, get_usuario_by_username
 
 def hash_password(password: str) -> str:
@@ -44,16 +45,16 @@ ROLES_BASE = [
     ]},
     {"nombre": "vendedor", "descripcion": "Vendedor de piso", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "caja_abrir", "caja_cerrar",
-        "operaciones", "stock_ajustar", "solicitudes",
+        "operaciones", "solicitudes",
+    ]},
+    {"nombre": "superadmin", "descripcion": "Superadministrador global", "permisos": [
+        "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
+        "caja", "operaciones", "configuracion", "reportes", "solicitudes",
+        "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular", "ventas_devolucion",
     ]},
 ]
 
-USUARIO_ADMIN = {
-    "nombre_usuario": "admin",
-    "correo": "admin@ferreteriaunion.example.com",
-    "password": "admin",
-    "rol": "admin"
-}
+CUENTA_ADMIN_DEFAULT = {"nombre": "Ferretería Unión", "codigo": "ferreteria-union"}
 
 SUCURSAL_DEFAULT = {
     "nombre": "Tienda Principal",
@@ -64,6 +65,17 @@ SUCURSAL_DEFAULT = {
 ALMACEN_DEFAULT = {
     "nombre": "Bodega Principal"
 }
+
+
+def get_or_create_cuenta_admin_default(db: Session) -> CuentaAdmin:
+    cuenta = db.query(CuentaAdmin).filter(CuentaAdmin.codigo == CUENTA_ADMIN_DEFAULT["codigo"]).first()
+    if cuenta:
+        return cuenta
+    cuenta = CuentaAdmin(**CUENTA_ADMIN_DEFAULT)
+    db.add(cuenta)
+    db.commit()
+    db.refresh(cuenta)
+    return cuenta
 
 def seed_permisos(db: Session):
     for p in PERMISOS_BASE:
@@ -91,49 +103,79 @@ def seed_roles(db: Session):
             db_rol.permisos = permisos
             db.add(db_rol)
         elif r["nombre"] != "admin":
-            actuales = {p.codigo for p in existe.permisos}
-            faltantes = [p for p in permisos if p.codigo not in actuales]
-            if faltantes:
-                existe.permisos.extend(faltantes)
+            existe.permisos = permisos
     db.commit()
 
 def seed_usuarios(db: Session):
     seed_roles(db)
-
-    admin_rol = get_rol_by_nombre(db, USUARIO_ADMIN["rol"])
-    default_sucursal = db.query(Sucursal).filter(Sucursal.nombre == SUCURSAL_DEFAULT["nombre"]).first()
-    admin_existente = get_usuario_by_username(db, USUARIO_ADMIN["nombre_usuario"])
-    if admin_rol and not admin_existente:
-        db_admin = Usuario(
-            nombre_usuario=USUARIO_ADMIN["nombre_usuario"],
-            correo=USUARIO_ADMIN["correo"],
-            password_hash=hash_password(USUARIO_ADMIN["password"]),
-            rol_id=admin_rol.id,
-            sucursal_id=default_sucursal.id if default_sucursal else None,
-            esta_activo=True
-        )
-        db.add(db_admin)
-    elif admin_existente and default_sucursal and not getattr(admin_existente, 'sucursal_id', None):
-        admin_existente.sucursal_id = default_sucursal.id
+    superadmin_username = os.getenv("SUPERADMIN_USERNAME")
+    superadmin_email = os.getenv("SUPERADMIN_EMAIL")
+    superadmin_password = os.getenv("SUPERADMIN_PASSWORD")
+    if superadmin_username and superadmin_email and superadmin_password:
+        superadmin_rol = get_rol_by_nombre(db, "superadmin")
+        if superadmin_rol and not get_usuario_by_username(db, superadmin_username):
+            db.add(Usuario(
+                nombre_usuario=superadmin_username,
+                correo=superadmin_email,
+                password_hash=hash_password(superadmin_password),
+                rol_id=superadmin_rol.id,
+                cuenta_admin_id=None,
+                sucursal_id=None,
+                esta_activo=True,
+                debe_cambiar_password=False,
+            ))
     db.commit()
 
 def seed_sucursales(db: Session):
+    cuenta = get_or_create_cuenta_admin_default(db)
     existe = db.query(Sucursal).filter(Sucursal.nombre == SUCURSAL_DEFAULT["nombre"]).first()
     if not existe:
-        db_sucursal = Sucursal(**SUCURSAL_DEFAULT)
+        db_sucursal = Sucursal(**SUCURSAL_DEFAULT, cuenta_admin_id=cuenta.id)
         db.add(db_sucursal)
         db.commit()
         db.refresh(db_sucursal)
 
-        db_almacen = Almacen(sucursal_id=db_sucursal.id, nombre=ALMACEN_DEFAULT["nombre"])
+        db_almacen = Almacen(sucursal_id=db_sucursal.id, cuenta_admin_id=cuenta.id, nombre=ALMACEN_DEFAULT["nombre"])
         db.add(db_almacen)
+        db.flush()
+        db.add(SucursalAlmacen(
+            sucursal_id=db_sucursal.id,
+            almacen_id=db_almacen.id,
+            cuenta_admin_id=cuenta.id,
+            es_principal=True,
+        ))
+        db_sucursal.almacen_principal_id = db_almacen.id
         db.commit()
     else:
+        if not existe.cuenta_admin_id:
+            existe.cuenta_admin_id = cuenta.id
         existe_almacen = db.query(Almacen).filter(Almacen.sucursal_id == existe.id).first()
         if not existe_almacen:
-            db_almacen = Almacen(sucursal_id=existe.id, nombre=ALMACEN_DEFAULT["nombre"])
+            db_almacen = Almacen(sucursal_id=existe.id, cuenta_admin_id=cuenta.id, nombre=ALMACEN_DEFAULT["nombre"])
             db.add(db_almacen)
-            db.commit()
+            db.flush()
+            db.add(SucursalAlmacen(
+                sucursal_id=existe.id,
+                almacen_id=db_almacen.id,
+                cuenta_admin_id=cuenta.id,
+                es_principal=True,
+            ))
+            existe.almacen_principal_id = db_almacen.id
+        elif not existe_almacen.cuenta_admin_id:
+            existe_almacen.cuenta_admin_id = cuenta.id
+        if existe_almacen:
+            relacion = db.query(SucursalAlmacen).filter(
+                SucursalAlmacen.sucursal_id == existe.id,
+                SucursalAlmacen.almacen_id == existe_almacen.id,
+            ).first()
+            if not relacion:
+                db.add(SucursalAlmacen(
+                    sucursal_id=existe.id,
+                    almacen_id=existe_almacen.id,
+                    cuenta_admin_id=cuenta.id,
+                    es_principal=existe.almacen_principal_id == existe_almacen.id,
+                ))
+        db.commit()
 
 def run_seed():
     from app.core.database import SessionLocal

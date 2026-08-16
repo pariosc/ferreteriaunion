@@ -19,6 +19,7 @@ from app.core.database import get_db, SessionLocal
 from app.core.websocket_manager import manager
 from pydantic import BaseModel
 from app.modules.config.models import ConfiguracionSistema
+from app.core.scope import assert_superadmin, is_admin, is_superadmin
 
 router = APIRouter(prefix="/config", tags=["Configuración del Sistema"])
 
@@ -86,7 +87,7 @@ def _get_config_values(db: Session, keys: list[str]) -> dict[str, str]:
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
-    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+    if user.rol and (user.rol.nombre or '').lower() in {'admin', 'superadmin'}:
         return True
     perms = getattr(getattr(user, 'rol', None), 'permisos', None)
     if not perms:
@@ -101,8 +102,12 @@ def _require_any_perm(user: Usuario, required: list[str], detail: str):
 
 
 def _require_admin(user: Usuario, detail: str = "No autorizado"):
-    if not (user.rol and (user.rol.nombre or '').lower() == 'admin'):
+    if not (is_admin(user) or is_superadmin(user)):
         raise HTTPException(status_code=403, detail=detail)
+
+
+def _require_superadmin(user: Usuario, detail: str = "No autorizado"):
+    assert_superadmin(user)
 
 
 def get_db_url() -> str:
@@ -291,7 +296,7 @@ def descargar_backup(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ): 
-    _require_admin(current_user, "Solo el administrador puede descargar respaldos")
+    _require_superadmin(current_user, "Solo el superadmin puede descargar respaldos")
     if not verify_password(body.password, str(current_user.password_hash)):
         raise HTTPException(status_code=403, detail="Contraseña de administrador incorrecta")
     admin_id = str(current_user.id)
@@ -316,7 +321,7 @@ def obtener_backup_settings(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    _require_admin(current_user, "Solo el administrador puede ver configuración de respaldos")
+    _require_superadmin(current_user, "Solo el superadmin puede ver configuración de respaldos")
     return _backup_settings_response(db)
 
 
@@ -327,7 +332,7 @@ def guardar_backup_settings(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    _require_admin(current_user, "Solo el administrador puede modificar configuración de respaldos")
+    _require_superadmin(current_user, "Solo el superadmin puede modificar configuración de respaldos")
     data = _validate_backup_settings(data)
     try:
         Path(data.directory).expanduser().mkdir(parents=True, exist_ok=True)
@@ -348,7 +353,7 @@ def generar_backup_configurado(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    _require_admin(current_user, "Solo el administrador puede generar respaldos")
+    _require_superadmin(current_user, "Solo el superadmin puede generar respaldos")
     if not verify_password(body.password, str(current_user.password_hash)):
         raise HTTPException(status_code=403, detail="Contraseña de administrador incorrecta")
     settings_data = _backup_settings_response(db)
@@ -375,7 +380,7 @@ async def restaurar_backup(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ): 
-    _require_admin(current_user, "Solo el administrador puede restaurar respaldos")
+    _require_superadmin(current_user, "Solo el superadmin puede restaurar respaldos")
     if not settings.ENABLE_DB_RESTORE:
         raise HTTPException(status_code=403, detail="Restauración deshabilitada en este servidor")
     if not verify_password(password, str(current_user.password_hash)):

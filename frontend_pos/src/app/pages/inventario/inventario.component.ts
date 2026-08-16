@@ -11,7 +11,7 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatCheckboxModule } from '@angular/material/checkbox';
-import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial, ConteoFisico, ConteoDetalleItem } from '../../services/inventario.service';
+import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial, ConteoFisico, ConteoDetalleItem, ProductoComercialConfig, ProductoPresentacion, AjusteInventario } from '../../services/inventario.service';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AuthService } from '../../services/auth.service';
@@ -44,7 +44,7 @@ export interface Categoria { id: string; nombre: string; controlar_stock_default
 export interface Proveedor  { id: string; nombre: string; }
 export interface Almacen    { id: string; nombre: string; sucursal_id: string; sucursal?: string; }
 
-export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes' | 'conteo' | 'actualizar-precios';
+export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes' | 'conteo' | 'ajustes' | 'actualizar-precios';
 
 export interface FormEntrada {
   producto_id: string;
@@ -135,10 +135,17 @@ export class InventarioComponent implements OnInit, OnDestroy {
   showModalAjustes = signal(false);
   ajusteAlmacenId = '';
   ajusteMotivo = '';
+  ajusteObservacion = '';
   ajusteBusqueda = signal('');
   ajusteFiltroCat = signal('todas');
-  ajusteItems = signal<{ producto_id: string; nombre: string; codigo: string; codigo_barras?: string; categoria_id?: string; categoria?: string; stock_actual: number; stock_real: number }[]>([]);
+  ajusteItems = signal<{ producto_id: string; nombre: string; codigo: string; codigo_barras?: string; categoria_id?: string; categoria?: string; stock_actual: number; cantidad_ajuste: number; costo_unitario: number | null }[]>([]);
   loadingAjustes = signal(false);
+  ajustesHistorial = signal<AjusteInventario[]>([]);
+  cargandoAjustesHistorial = signal(false);
+  ajusteHistorialExpandido = signal<string | null>(null);
+  ajusteDetalleHistorial = signal<AjusteInventario | null>(null);
+  showModalAjusteDetalle = signal(false);
+  readonly MOTIVOS_AJUSTE = ['merma', 'rotura', 'pérdida', 'error de registro', 'sobrante físico', 'corrección administrativa', 'otro'];
 
   // Lotes
   lotes = signal<Lote[]>([]);
@@ -199,6 +206,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
   movimientos   = signal<MovimientoStock[]>([]);
 
   productoForm: Partial<Producto> = {};
+  comercialConfig = signal<ProductoComercialConfig | null>(null);
+  nuevaPresentacion: Partial<ProductoPresentacion> = { nombre: '', factor_unidad_base: 1, permite_compra: true, permite_venta: true, es_base: false, esta_activo: true };
   productoEditando: (Producto & { color?: string }) | null = null;
   productoDeleting: Producto | null = null;
   imagenFile: File | null = null;
@@ -522,6 +531,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (t === 'productos' || t === 'stock' || t === 'alertas' || t === 'movimientos' || t === 'categorias') return this.canVerProductos();
     if (t === 'lotes') return this.canVerStock();
     if (t === 'conteo') return this.canVerConteo();
+    if (t === 'ajustes') return this.canStockAjustar();
     if (t === 'actualizar-precios') return this.canActualizarPrecios();
     return false;
   }
@@ -564,7 +574,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.route.queryParams.subscribe(params => {
       const raw = params['tab'] as string | undefined;
       if (!raw) return;
-      const valid = ['productos', 'stock', 'alertas', 'movimientos', 'categorias', 'lotes', 'conteo', 'actualizar-precios'] as string[];
+      const valid = ['productos', 'stock', 'alertas', 'movimientos', 'categorias', 'lotes', 'conteo', 'ajustes', 'actualizar-precios'] as string[];
       const tab = (raw === 'precios' ? 'actualizar-precios' : raw) as TabId | undefined;
       if (tab && valid.includes(tab as string)) {
         this.setTab(tab);
@@ -639,6 +649,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (t === 'movimientos' && this.movimientos().length === 0) this.loadMovimientos();
     if (t === 'lotes') this.cargarLotes();
     if (t === 'conteo') this.cargarConteos();
+    if (t === 'ajustes') this.cargarAjustesHistorial();
   }
 
   cargarLotes() {
@@ -987,12 +998,17 @@ export class InventarioComponent implements OnInit, OnDestroy {
     detalle.diferencia = val !== null ? Math.round((val - detalle.stock_sistema) * 100) / 100 : null;
   }
 
+  actualizarCostoLineaConteo(detalle: ConteoDetalleItem, valor: any) {
+    const raw = (valor === null || valor === undefined || valor === '' || isNaN(Number(valor))) ? null : Number(valor);
+    detalle.costo_unitario = raw !== null ? Math.round(raw * 100) / 100 : null;
+  }
+
   guardarConteoProgreso() {
     const conteo = this.conteoActivo();
     if (!conteo) return;
     const lineas = conteo.detalles
       .filter(d => d.cantidad_contada !== null)
-      .map(d => ({ producto_id: d.producto_id, cantidad_contada: d.cantidad_contada }));
+      .map(d => ({ producto_id: d.producto_id, cantidad_contada: d.cantidad_contada, costo_unitario: d.costo_unitario }));
     if (lineas.length === 0) { this.toast('No hay productos contados para guardar', 'warning'); return; }
     this.conteoGuardando = true;
     this.inventarioService.guardarLineasConteo(conteo.id, lineas).subscribe({
@@ -1013,11 +1029,18 @@ export class InventarioComponent implements OnInit, OnDestroy {
     const contados = conteo.detalles.filter(d => d.cantidad_contada !== null).length;
     const sinContar = total - contados;
     const conDiferencia = conteo.detalles.filter(d => d.diferencia !== null && d.diferencia !== 0).length;
+    const sobrantes = conteo.detalles.filter(d => d.diferencia !== null && d.diferencia > 0);
+    const sobrantesSinCosto = sobrantes.filter(d => !d.costo_unitario);
 
     let mensaje = `Productos contados: ${contados} de ${total}`;
     if (sinContar > 0) mensaje += `\nSin contar: ${sinContar} (no se ajustarán)`;
     if (conDiferencia > 0) mensaje += `\n\nSe aplicarán ${conDiferencia} ajustes de stock.`;
     else if (conDiferencia === 0 && contados > 0) mensaje += `\n\nNo hay diferencias. El stock no cambiará.`;
+
+    if (sobrantesSinCosto.length > 0) {
+      this.toast(`${sobrantesSinCosto.length} sobrante(s) sin costo unitario. Indica el costo en cada producto sobrante.`, 'warning');
+      return;
+    }
 
     this.dialog.open(ConfirmDialog, {
       width: '440px',
@@ -1098,6 +1121,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
       componentes_venta: [],
       esta_activo: true,
     };
+    this.comercialConfig.set(null);
     this.showModal.set(true);
   }
 
@@ -1128,7 +1152,87 @@ export class InventarioComponent implements OnInit, OnDestroy {
       esta_activo:   p.esta_activo,
       imagen_url:    p.imagen_url || '',
     };
+    this.cargarComercialProducto(p.id);
     this.showModal.set(true);
+  }
+
+  cargarComercialProducto(productoId: string) {
+    this.inventarioService.getProductoComercial(productoId).subscribe({
+      next: cfg => this.comercialConfig.set(cfg),
+      error: err => this.toast(getErrorMessage(err, 'No se pudo cargar presentaciones/precios'), 'error'),
+    });
+  }
+
+  guardarNuevaPresentacion() {
+    if (!this.productoForm.id) return;
+    const factor = Number(this.nuevaPresentacion.factor_unidad_base || 0);
+    if (!this.nuevaPresentacion.nombre?.trim() || !Number.isFinite(factor) || factor <= 0) {
+      this.toast('Nombre y factor mayor a 0 son requeridos', 'error');
+      return;
+    }
+    this.inventarioService.createPresentacion(this.productoForm.id, {
+      ...this.nuevaPresentacion,
+      factor_unidad_base: factor,
+      permite_compra: this.nuevaPresentacion.permite_compra !== false,
+      permite_venta: this.nuevaPresentacion.permite_venta !== false,
+      esta_activo: this.nuevaPresentacion.esta_activo !== false,
+    }).subscribe({
+      next: () => {
+        this.nuevaPresentacion = { nombre: '', factor_unidad_base: 1, permite_compra: true, permite_venta: true, es_base: false, esta_activo: true };
+        this.cargarComercialProducto(this.productoForm.id!);
+        this.toast('Presentación guardada');
+      },
+      error: err => this.toast(getErrorMessage(err, 'Error al guardar presentación'), 'error'),
+    });
+  }
+
+  actualizarPresentacion(pres: ProductoPresentacion) {
+    if (!this.productoForm.id) return;
+    this.inventarioService.updatePresentacion(this.productoForm.id, pres.id, pres).subscribe({
+      next: () => {
+        this.cargarComercialProducto(this.productoForm.id!);
+        this.toast('Presentación actualizada');
+      },
+      error: err => this.toast(getErrorMessage(err, 'Error al actualizar presentación'), 'error'),
+    });
+  }
+
+  toggleSucursalProducto(sucursalId: string, enabled: boolean) {
+    if (!this.productoForm.id) return;
+    this.inventarioService.configurarSucursalProducto({ sucursal_id: sucursalId, producto_id: this.productoForm.id, esta_habilitado_venta: enabled }).subscribe({
+      next: () => this.cargarComercialProducto(this.productoForm.id!),
+      error: err => this.toast(getErrorMessage(err, 'Error al actualizar tienda'), 'error'),
+    });
+  }
+
+  getSucursalProductoEnabled(sucursalId: string): boolean {
+    const cfg = this.comercialConfig();
+    const rel = cfg?.sucursal_productos.find(r => r.sucursal_id === sucursalId);
+    return rel?.esta_habilitado_venta !== false;
+  }
+
+  getPrecioConfig(sucursalId: string, presentacionId: string) {
+    return this.comercialConfig()?.precios.find(p => p.sucursal_id === sucursalId && p.presentacion_id === presentacionId);
+  }
+
+  guardarPrecioPresentacion(sucursalId: string, presentacionId: string, field: 'precio_venta' | 'precio_minimo' | 'esta_activo', value: any) {
+    const actual = this.getPrecioConfig(sucursalId, presentacionId);
+    const payload: any = {
+      sucursal_id: sucursalId,
+      presentacion_id: presentacionId,
+      precio_venta: Number(actual?.precio_venta || 0),
+      precio_minimo: actual?.precio_minimo ?? null,
+      esta_activo: actual?.esta_activo !== false,
+    };
+    payload[field] = field === 'esta_activo' ? !!value : (value === '' || value === null ? null : Number(value));
+    if (payload.precio_venta === null || !Number.isFinite(Number(payload.precio_venta)) || Number(payload.precio_venta) < 0) {
+      this.toast('Precio venta inválido', 'error');
+      return;
+    }
+    this.inventarioService.configurarPrecioPresentacion(payload).subscribe({
+      next: () => this.productoForm.id && this.cargarComercialProducto(this.productoForm.id),
+      error: err => this.toast(getErrorMessage(err, 'Error al guardar precio'), 'error'),
+    });
   }
 
   guardar(skipEquivalenciaConfirm = false) {
@@ -2216,6 +2320,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (!this.canStockAjustar()) return;
     this.ajusteAlmacenId = '';
     this.ajusteMotivo = '';
+    this.ajusteObservacion = '';
     this.ajusteBusqueda.set('');
     this.ajusteFiltroCat.set('todas');
     this.ajusteItems.set([]);
@@ -2237,7 +2342,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
           categoria_id: p?.categoria_id,
           categoria: (s as any).categoria,
           stock_actual: s.cantidad,
-          stock_real: s.cantidad,
+          cantidad_ajuste: 0,
+          costo_unitario: null,
         };
       });
     this.ajusteItems.set(items);
@@ -2255,11 +2361,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
     });
   });
 
-  getDiferencia(item: { stock_actual: number; stock_real: number }): number {
-    return item.stock_real - item.stock_actual;
+  getDiferencia(item: { stock_actual: number; cantidad_ajuste: number }): number {
+    return item.cantidad_ajuste;
   }
 
-  getIconoAjuste(item: { stock_actual: number; stock_real: number }): string {
+  getIconoAjuste(item: { stock_actual: number; cantidad_ajuste: number }): string {
     const d = this.getDiferencia(item);
     if (d > 0) return 'add_circle';
     if (d < 0) return 'remove_circle';
@@ -2270,20 +2376,29 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (!this.canStockAjustar()) return;
     const almId = this.ajusteAlmacenId;
     const motivo = this.ajusteMotivo.trim();
-    if (!almId || !motivo) { this.toast('Selecciona almacén y escribe un motivo', 'error'); return; }
-    const items = this.ajusteItems().filter(i => i.stock_real !== i.stock_actual);
+    if (!almId || !motivo) { this.toast('Selecciona almacén y motivo', 'error'); return; }
+    if (motivo === 'otro' && !this.ajusteObservacion.trim()) { this.toast('El motivo "otro" requiere una observación', 'error'); return; }
+    const items = this.ajusteItems().filter(i => i.cantidad_ajuste !== 0);
     if (items.length === 0) { this.toast('No hay cambios para procesar', 'error'); return; }
+    const positivosSinCosto = items.some(i => i.cantidad_ajuste > 0 && !i.costo_unitario);
+    if (positivosSinCosto) { this.toast('Los ajustes positivos requieren un costo unitario', 'error'); return; }
 
     this.loadingAjustes.set(true);
     this.inventarioService.ajustarStock({
       almacen_id: almId,
       motivo,
-      items: items.map(i => ({ producto_id: i.producto_id, stock_real: i.stock_real })),
+      observacion: motivo === 'otro' ? this.ajusteObservacion.trim() : undefined,
+      items: items.map(i => ({
+        producto_id: i.producto_id,
+        cantidad_base: i.cantidad_ajuste,
+        costo_unitario: i.cantidad_ajuste > 0 ? i.costo_unitario! : undefined,
+      })),
     }).subscribe({
       next: (res) => {
         this.loadingAjustes.set(false);
         this.showModalAjustes.set(false);
         this.loadData();
+        this.cargarAjustesHistorial();
         const msg = `Ajuste ${res.numero_operacion}: ${res.exitosos} ok${res.fallidos ? `, ${res.fallidos} fallos` : ''}`;
         this.toast(msg);
       },
@@ -2292,6 +2407,25 @@ export class InventarioComponent implements OnInit, OnDestroy {
         this.toast(getErrorMessage(err, 'Error en ajuste masivo'), 'error');
       },
     });
+  }
+
+  cargarAjustesHistorial() {
+    this.cargandoAjustesHistorial.set(true);
+    this.inventarioService.listarAjustes().subscribe({
+      next: d => { this.ajustesHistorial.set(d || []); this.cargandoAjustesHistorial.set(false); },
+      error: () => { this.ajustesHistorial.set([]); this.cargandoAjustesHistorial.set(false); },
+    });
+  }
+
+  verDetalleAjuste(id: string) {
+    this.inventarioService.obtenerAjuste(id).subscribe({
+      next: d => { this.ajusteDetalleHistorial.set(d); this.showModalAjusteDetalle.set(true); },
+      error: () => this.toast('No se pudo cargar el detalle del ajuste', 'error'),
+    });
+  }
+
+  ajusteMotivoLabel(motivo: string): string {
+    return motivo || '—';
   }
 
   toast(msg: string, icon = 'check_circle') {

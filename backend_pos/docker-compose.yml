@@ -29,7 +29,7 @@ services:
     environment:
       DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
       SECRET_KEY: ${SECRET_KEY}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4300,http://127.0.0.1:4300}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4300,http://127.0.0.1:4300,http://192.168.0.24:4300,https://localhost:4443,https://127.0.0.1:4443,https://192.168.0.24:4443}
       ENABLE_DB_RESTORE: ${ENABLE_DB_RESTORE:-false}
       BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
     ports:
@@ -46,10 +46,14 @@ services:
       - ferreteria_union_network
 
   frontend:
-    build: ../frontend_pos
+    build:
+      context: ../frontend_pos
+      args:
+        HTTPS_LOCAL_IP: ${HTTPS_LOCAL_IP:-192.168.0.24}
     restart: always
     ports:
       - "4300:80"
+      - "4443:443"
     depends_on:
       - backend
     networks:

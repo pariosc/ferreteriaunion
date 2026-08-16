@@ -9,6 +9,7 @@ from app.core.database import Base
 class Sucursal(Base):
     __tablename__ = "sucursales"
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
     nombre = Column(String(100), nullable=False)
     direccion = Column(Text)
     telefono = Column(String(20))
@@ -16,34 +17,74 @@ class Sucursal(Base):
     meta_ganancia = Column(Numeric(12, 2), nullable=True, default=None)
     esta_activo = Column(Boolean, default=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    cuenta_admin = relationship("CuentaAdmin")
+    almacenes_relacionados = relationship("SucursalAlmacen", back_populates="sucursal")
 
 
 class Almacen(Base):
     __tablename__ = "almacenes"
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
     nombre = Column(String(100), nullable=False)
+    direccion = Column(Text, nullable=True)
     esta_activo = Column(Boolean, default=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    cuenta_admin = relationship("CuentaAdmin")
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
+    sucursales_relacionadas = relationship("SucursalAlmacen", back_populates="almacen")
+
+
+class SucursalAlmacen(Base):
+    __tablename__ = "sucursal_almacenes"
+    __table_args__ = (
+        UniqueConstraint('sucursal_id', 'almacen_id', name='uq_sucursal_almacen'),
+        Index('ix_sucursal_almacenes_cuenta_admin_id', 'cuenta_admin_id'),
+        Index('ix_sucursal_almacenes_sucursal_id', 'sucursal_id'),
+        Index('ix_sucursal_almacenes_almacen_id', 'almacen_id'),
+        Index('uq_sucursal_almacen_principal', 'sucursal_id', unique=True, postgresql_where=text('es_principal = true')),
+        Index('uq_almacen_principal_unico', 'almacen_id', unique=True, postgresql_where=text('es_principal = true')),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id", ondelete="CASCADE"), nullable=False)
+    almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id", ondelete="CASCADE"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    es_principal = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    esta_activo = Column(Boolean, default=True, server_default=text("true"))
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    sucursal = relationship("Sucursal", back_populates="almacenes_relacionados")
+    almacen = relationship("Almacen", back_populates="sucursales_relacionadas")
+    cuenta_admin = relationship("CuentaAdmin")
 
 
 class Categoria(Base):
     __tablename__ = "categorias"
+    __table_args__ = (
+        UniqueConstraint('cuenta_admin_id', 'nombre', name='uq_categorias_cuenta_nombre'),
+        Index('ix_categorias_cuenta_admin_id', 'cuenta_admin_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
     nombre = Column(String(100), nullable=False)
     controlar_stock_default = Column(Boolean, default=True)
     tipo_uso = Column(String(20), nullable=True)
     color_pastel = Column(String(20), nullable=True)
+    cuenta_admin = relationship("CuentaAdmin")
 
 
 class Proveedor(Base):
     __tablename__ = "proveedores"
+    __table_args__ = (
+        Index('ix_proveedores_cuenta_admin_id', 'cuenta_admin_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
     nombre = Column(String(120), nullable=False)
     nit = Column(String(20))
     telefono = Column(String(20))
     esta_activo = Column(Boolean, default=True)
+    cuenta_admin = relationship("CuentaAdmin")
 
 
 class Lote(Base):
@@ -76,24 +117,33 @@ class LoteItem(Base):
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     costo_unitario = Column(Numeric(12, 2), nullable=False)
     precio_venta = Column(Numeric(12, 2), nullable=True)
-    cantidad_original = Column(Numeric(12, 3), nullable=False)
-    cantidad_restante = Column(Numeric(12, 3), nullable=False)
+    cantidad_original = Column(Numeric(18, 6), nullable=False)
+    cantidad_restante = Column(Numeric(18, 6), nullable=False)
+    presentacion_compra_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
+    cantidad_presentacion_original = Column(Numeric(18, 6), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+    costo_presentacion_original = Column(Numeric(12, 2), nullable=True)
     compra_id = Column(UUID(as_uuid=True), ForeignKey("compras.id"), nullable=True)
     fecha_vencimiento = Column(DateTime(timezone=True), nullable=True)
 
     lote = relationship("Lote", back_populates="items")
     producto = relationship("Producto")
+    presentacion_compra = relationship("ProductoPresentacion")
 
 
 class Producto(Base):
     __tablename__ = "productos"
     __table_args__ = (
+        UniqueConstraint('cuenta_admin_id', 'codigo', name='uq_productos_cuenta_codigo'),
+        Index('ix_productos_cuenta_admin_id', 'cuenta_admin_id'),
         Index('ix_productos_categoria_id', 'categoria_id'),
         Index('ix_productos_proveedor_id', 'proveedor_id'),
         Index('ix_productos_codigo_barras', 'codigo_barras'),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
-    codigo = Column(String(50), unique=True, nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    codigo = Column(String(50), nullable=False)
     codigo_barras = Column(String(50), nullable=True)
     nombre = Column(String(200), nullable=False)
     color = Column(String(20), default="#E8000E")
@@ -113,15 +163,87 @@ class Producto(Base):
     imagen_url = Column(String(500), nullable=True)
     esta_activo = Column(Boolean, default=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    cuenta_admin = relationship("CuentaAdmin")
     historial_precios = relationship("HistorialPrecio", back_populates="producto")
     categoria = relationship("Categoria")
     proveedor = relationship("Proveedor")
+    presentaciones = relationship("ProductoPresentacion", back_populates="producto", cascade="all, delete-orphan")
     componentes_venta = relationship(
         "ProductoComponenteVenta",
         foreign_keys="ProductoComponenteVenta.producto_principal_id",
         back_populates="producto_principal",
         cascade="all, delete-orphan",
     )
+
+
+class ProductoPresentacion(Base):
+    __tablename__ = "producto_presentaciones"
+    __table_args__ = (
+        Index('ix_producto_presentaciones_producto_id', 'producto_id'),
+        Index('ix_producto_presentaciones_cuenta_admin_id', 'cuenta_admin_id'),
+        Index('uq_producto_presentacion_base_activa', 'producto_id', unique=True, postgresql_where=text('es_base = true AND esta_activo = true')),
+        Index('uq_producto_presentaciones_cuenta_barcode_activo', 'cuenta_admin_id', 'codigo_barras', unique=True, postgresql_where=text("codigo_barras IS NOT NULL AND codigo_barras <> '' AND esta_activo = true")),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id", ondelete="CASCADE"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    nombre = Column(String(100), nullable=False)
+    abreviatura = Column(String(20), nullable=True)
+    factor_unidad_base = Column(Numeric(18, 6), nullable=False)
+    codigo_barras = Column(String(50), nullable=True)
+    permite_compra = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    permite_venta = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    es_base = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    esta_activo = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    orden_visual = Column(Numeric(6, 0), nullable=False, default=0, server_default=text("0"))
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    producto = relationship("Producto", back_populates="presentaciones")
+    cuenta_admin = relationship("CuentaAdmin")
+
+
+class SucursalProducto(Base):
+    __tablename__ = "sucursal_productos"
+    __table_args__ = (
+        UniqueConstraint('sucursal_id', 'producto_id', name='uq_sucursal_productos_sucursal_producto'),
+        Index('ix_sucursal_productos_cuenta_admin_id', 'cuenta_admin_id'),
+        Index('ix_sucursal_productos_sucursal_id', 'sucursal_id'),
+        Index('ix_sucursal_productos_producto_id', 'producto_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id", ondelete="CASCADE"), nullable=False)
+    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id", ondelete="CASCADE"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    esta_habilitado_venta = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    sucursal = relationship("Sucursal")
+    producto = relationship("Producto")
+    cuenta_admin = relationship("CuentaAdmin")
+
+
+class SucursalPresentacionPrecio(Base):
+    __tablename__ = "sucursal_presentacion_precios"
+    __table_args__ = (
+        UniqueConstraint('sucursal_id', 'presentacion_id', name='uq_sucursal_presentacion_precio'),
+        Index('ix_sucursal_presentacion_precios_cuenta_admin_id', 'cuenta_admin_id'),
+        Index('ix_sucursal_presentacion_precios_sucursal_id', 'sucursal_id'),
+        Index('ix_sucursal_presentacion_precios_presentacion_id', 'presentacion_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id", ondelete="CASCADE"), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id", ondelete="CASCADE"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    precio_venta = Column(Numeric(12, 2), nullable=False)
+    precio_minimo = Column(Numeric(12, 2), nullable=True)
+    esta_activo = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    sucursal = relationship("Sucursal")
+    presentacion = relationship("ProductoPresentacion")
+    cuenta_admin = relationship("CuentaAdmin")
 
 
 class ProductoComponenteVenta(Base):
@@ -170,7 +292,7 @@ class Stock(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False, default=0)
+    cantidad = Column(Numeric(18, 6), nullable=False, default=0)
     alerta_ignorada = Column(Boolean, default=False, server_default=text("false"))
     alerta_ignorada_en = Column(DateTime(timezone=True), nullable=True)
     actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -185,11 +307,17 @@ class DetalleCompra(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     compra_id = Column(UUID(as_uuid=True), ForeignKey("compras.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
+    cantidad = Column(Numeric(18, 6), nullable=False)
+    cantidad_presentacion = Column(Numeric(18, 6), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+    costo_presentacion_original = Column(Numeric(12, 2), nullable=True)
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
     lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=True)
     compra = relationship("Compra", back_populates="detalles")
+    presentacion = relationship("ProductoPresentacion")
 
 
 class Compra(Base):
@@ -201,12 +329,16 @@ class Compra(Base):
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=True)
     proveedor_id = Column(UUID(as_uuid=True), ForeignKey("proveedores.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
+    origen_borrador_id = Column(UUID(as_uuid=True), ForeignKey("operacion_borradores.id"), nullable=True, unique=True)
     numero_factura = Column(String(50))
     total = Column(Numeric(12, 2), nullable=False)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
     detalles = relationship("DetalleCompra", back_populates="compra", cascade="all, delete-orphan")
+    origen_borrador = relationship("OperacionBorrador", foreign_keys=[origen_borrador_id])
 
 class Transferencia(Base):
     __tablename__ = "transferencias"
@@ -216,6 +348,7 @@ class Transferencia(Base):
         Index('ix_transferencias_creado_en', 'creado_en'),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     almacen_origen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     almacen_destino_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
@@ -224,6 +357,7 @@ class Transferencia(Base):
     numero_operacion = Column(String(20))
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
     completado_en = Column(DateTime(timezone=True))
+    confirmado_en = Column(DateTime(timezone=True), nullable=True)
 
 class DetalleTransferencia(Base):
     __tablename__ = "detalle_transferencias"
@@ -234,7 +368,32 @@ class DetalleTransferencia(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     transferencia_id = Column(UUID(as_uuid=True), ForeignKey("transferencias.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)
+    cantidad = Column(Numeric(18, 6), nullable=False)
+    cantidad_base = Column(Numeric(18, 6), nullable=True)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
+    cantidad_presentacion = Column(Numeric(18, 6), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+
+
+class TransferenciaDetalleLote(Base):
+    __tablename__ = "transferencia_detalle_lotes"
+    __table_args__ = (
+        Index('ix_transferencia_detalle_lotes_detalle_id', 'transferencia_detalle_id'),
+        Index('ix_transferencia_detalle_lotes_origen_id', 'lote_item_origen_id'),
+        Index('ix_transferencia_detalle_lotes_destino_id', 'lote_item_destino_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    transferencia_detalle_id = Column(UUID(as_uuid=True), ForeignKey("detalle_transferencias.id"), nullable=False)
+    lote_item_origen_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    lote_item_destino_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    cantidad_base = Column(Numeric(18, 6), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    transferencia_detalle = relationship("DetalleTransferencia")
+    lote_item_origen = relationship("LoteItem", foreign_keys=[lote_item_origen_id])
+    lote_item_destino = relationship("LoteItem", foreign_keys=[lote_item_destino_id])
 
 class MovimientoStock(Base):
     __tablename__ = "movimientos_stock"
@@ -253,7 +412,7 @@ class MovimientoStock(Base):
     ref_id = Column(UUID(as_uuid=True))
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)  # positivo=entrada, negativo=salida
+    cantidad = Column(Numeric(18, 6), nullable=False)  # positivo=entrada, negativo=salida
     precio_compra = Column(Numeric(12, 2))
     precio_venta = Column(Numeric(12, 2))
     stock_antes = Column(Numeric(12, 3))
@@ -290,7 +449,12 @@ class OperacionBorrador(Base):
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=True)
     revisado_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
+    confirmado_en = Column(DateTime(timezone=True), nullable=True)
+    almacen_destino_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=True)
+    operacion_generada_id = Column(UUID(as_uuid=True), ForeignKey("compras.id"), nullable=True)
     tipo_operacion = Column(String(20), nullable=False)
     estado = Column(String(20), nullable=False, default="borrador")
     titulo = Column(String(160), nullable=False)
@@ -309,16 +473,20 @@ class ConteoFisico(Base):
         Index('ix_conteos_fisicos_estado', 'estado'),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
     estado = Column(String(20), nullable=False, default="borrador")
     numero = Column(String(30), nullable=True)
     nota = Column(Text)
+    motivo = Column(String(50), nullable=True)
+    observacion = Column(Text, nullable=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
     actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     iniciado_en = Column(DateTime(timezone=True))
     completado_en = Column(DateTime(timezone=True))
+    confirmado_en = Column(DateTime(timezone=True))
     anulado_en = Column(DateTime(timezone=True))
 
     almacen = relationship("Almacen")
@@ -334,9 +502,87 @@ class ConteoFisicoDetalle(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     conteo_id = Column(UUID(as_uuid=True), ForeignKey("conteos_fisicos.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+    cantidad_presentacion = Column(Numeric(18, 6), nullable=True)
     stock_sistema = Column(Numeric(12, 3), nullable=False, default=0)
     cantidad_contada = Column(Numeric(12, 3), nullable=True)
     diferencia = Column(Numeric(12, 3), nullable=True)
+    costo_unitario = Column(Numeric(12, 2), nullable=True)
+    motivo = Column(String(50), nullable=True)
 
     conteo = relationship("ConteoFisico", back_populates="detalles")
     producto = relationship("Producto")
+    presentacion = relationship("ProductoPresentacion")
+
+
+class AjusteInventario(Base):
+    __tablename__ = "ajustes_inventario"
+    __table_args__ = (
+        Index('ix_ajustes_inventario_almacen_creado', 'almacen_id', 'creado_en'),
+        Index('ix_ajustes_inventario_cuenta_almacen', 'cuenta_admin_id', 'almacen_id'),
+        Index('ix_ajustes_inventario_estado', 'estado'),
+        Index('ix_ajustes_inventario_conteo_id', 'conteo_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
+    almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=True)
+    conteo_id = Column(UUID(as_uuid=True), ForeignKey("conteos_fisicos.id"), nullable=True)
+    tipo_origen = Column(String(20), nullable=False)  # manual, conteo
+    numero_operacion = Column(String(20), nullable=True)
+    motivo = Column(String(50), nullable=False)
+    observacion = Column(Text, nullable=True)
+    estado = Column(String(20), nullable=False, default="confirmado")
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+    confirmado_en = Column(DateTime(timezone=True))
+
+    almacen = relationship("Almacen")
+    usuario = relationship("Usuario")
+    conteo = relationship("ConteoFisico")
+    items = relationship("AjusteInventarioItem", back_populates="ajuste", cascade="all, delete-orphan")
+
+
+class AjusteInventarioItem(Base):
+    __tablename__ = "ajuste_inventario_items"
+    __table_args__ = (
+        Index('ix_ajuste_inventario_items_ajuste_id', 'ajuste_id'),
+        Index('ix_ajuste_inventario_items_producto_id', 'producto_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    ajuste_id = Column(UUID(as_uuid=True), ForeignKey("ajustes_inventario.id"), nullable=False)
+    producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
+    cantidad_presentacion = Column(Numeric(18, 6), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+    cantidad_base = Column(Numeric(18, 6), nullable=False)  # negativo=salida, positivo=entrada
+    costo_unitario = Column(Numeric(12, 2), nullable=True)
+    stock_sistema_snapshot = Column(Numeric(12, 3), nullable=True)
+    stock_antes = Column(Numeric(12, 3), nullable=True)
+    stock_despues = Column(Numeric(12, 3), nullable=True)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    ajuste = relationship("AjusteInventario", back_populates="items")
+    producto = relationship("Producto")
+    presentacion = relationship("ProductoPresentacion")
+    lotes = relationship("AjusteInventarioLote", back_populates="item", cascade="all, delete-orphan")
+
+
+class AjusteInventarioLote(Base):
+    __tablename__ = "ajuste_inventario_lotes"
+    __table_args__ = (
+        Index('ix_ajuste_inventario_lotes_detalle_id', 'ajuste_detalle_id'),
+        Index('ix_ajuste_inventario_lotes_lote_item_id', 'lote_item_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    ajuste_detalle_id = Column(UUID(as_uuid=True), ForeignKey("ajuste_inventario_items.id"), nullable=False)
+    lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    cantidad_base = Column(Numeric(18, 6), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=True)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    item = relationship("AjusteInventarioItem", back_populates="lotes")
+    lote_item = relationship("LoteItem")

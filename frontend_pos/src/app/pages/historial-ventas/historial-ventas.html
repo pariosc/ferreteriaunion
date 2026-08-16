@@ -260,10 +260,13 @@
         <tbody>
           <tr *ngFor="let item of ventaDetalle?.detalles">
             <td>
-              <div class="producto-nombre">{{ item.producto_nombre || item.producto_id }}</div>
-              <div class="producto-codigo" *ngIf="item.producto_codigo">{{ item.producto_codigo }}</div>
+              <div class="producto-nombre">{{ item.producto_nombre_snapshot || item.producto_nombre || item.producto_id }}</div>
+              <div class="producto-codigo" *ngIf="item.producto_codigo_snapshot || item.producto_codigo">{{ item.producto_codigo_snapshot || item.producto_codigo }}</div>
+              <div class="producto-codigo" *ngIf="item.presentacion_nombre_snapshot">
+                {{ item.presentacion_nombre_snapshot }} x{{ item.factor_unidad_base_snapshot || 1 }}
+              </div>
             </td>
-            <td class="text-right">{{ item.cantidad }}</td>
+            <td class="text-right">{{ item.cantidad_presentacion || item.cantidad }}</td>
             <td class="text-right text-devuelto">{{ item.cantidad_devuelta || 0 }}</td>
             <td class="text-right font-bold">{{ cantidadNeta(item) }}</td>
             <td class="text-right">Bs {{ item.precio_unitario | number:'1.2-2' }}</td>

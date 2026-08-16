@@ -29,6 +29,16 @@ class Rol(Base):
     permisos = relationship("Permiso", secondary=rol_permisos)
     usuarios = relationship("Usuario", back_populates="rol")
 
+class CuentaAdmin(Base):
+    __tablename__ = "cuentas_admin"
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    nombre = Column(String(150), nullable=False)
+    codigo = Column(String(50), unique=True, nullable=False)
+    esta_activo = Column(Boolean, default=True, server_default=text("true"), nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    usuarios = relationship("Usuario", back_populates="cuenta_admin")
+
 class Usuario(Base):
     __tablename__ = "usuarios"
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
@@ -39,6 +49,7 @@ class Usuario(Base):
     direccion = Column(Text)
     password_hash = Column(Text, nullable=False)
     rol_id = Column(UUID(as_uuid=True), ForeignKey("roles.id"), nullable=False)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"))
     esta_activo = Column(Boolean, default=True)
     debe_cambiar_password = Column(Boolean, default=False)
@@ -46,4 +57,5 @@ class Usuario(Base):
     actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     rol = relationship("Rol", back_populates="usuarios")
+    cuenta_admin = relationship("CuentaAdmin", back_populates="usuarios")
     sucursal = relationship("Sucursal")

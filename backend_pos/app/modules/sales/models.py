@@ -5,18 +5,23 @@ from sqlalchemy.orm import relationship
 from decimal import Decimal
 from app.core.database import Base
 from app.modules.auth.models import Usuario
-from app.modules.inventory.models import Almacen, Producto, Sucursal, LoteItem
+from app.modules.inventory.models import Almacen, Producto, ProductoPresentacion, Sucursal, LoteItem
 
 venta_numero_seq = Sequence('venta_numero_seq')
 devolucion_numero_seq = Sequence('devolucion_numero_seq')
 
 class Cliente(Base):
     __tablename__ = "clientes"
+    __table_args__ = (
+        Index('ix_clientes_cuenta_admin_id', 'cuenta_admin_id'),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
     nombre_completo = Column(String(150), nullable=False)
     nit = Column(String(20))
     telefono = Column(String(20))
     esta_activo = Column(Boolean, default=True)
+    cuenta_admin = relationship("CuentaAdmin")
 
 class SesionCaja(Base):
     __tablename__ = "sesiones_caja"
@@ -100,8 +105,16 @@ class DetalleVenta(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)
-    cantidad_devuelta = Column(Numeric(12, 3), default=Decimal("0"), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    cantidad = Column(Numeric(18, 6), nullable=False)
+    cantidad_presentacion = Column(Numeric(18, 6), nullable=True)
+    cantidad_base = Column(Numeric(18, 6), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+    unidad_base_snapshot = Column(String(20), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
+    producto_nombre_snapshot = Column(String(200), nullable=True)
+    producto_codigo_snapshot = Column(String(50), nullable=True)
+    cantidad_devuelta = Column(Numeric(18, 6), default=Decimal("0"), nullable=False)
     costo_unitario = Column(Numeric(12, 2), nullable=False)
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
@@ -111,6 +124,7 @@ class DetalleVenta(Base):
     
     venta = relationship("Venta", back_populates="detalles")
     producto = relationship("Producto", foreign_keys=[producto_id])
+    presentacion = relationship("ProductoPresentacion", foreign_keys=[presentacion_id])
     producto_principal = relationship("Producto", foreign_keys=[producto_principal_id])
     lotes_consumidos = relationship("DetalleVentaLote", back_populates="detalle_venta")
 
@@ -124,7 +138,7 @@ class DetalleVentaLote(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     detalle_venta_id = Column(UUID(as_uuid=True), ForeignKey("detalle_ventas.id"), nullable=False)
     lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)
+    cantidad = Column(Numeric(18, 6), nullable=False)
     costo_unitario = Column(Numeric(12, 2), nullable=False)
 
     detalle_venta = relationship("DetalleVenta", back_populates="lotes_consumidos")
@@ -168,7 +182,7 @@ class DetalleDevolucion(Base):
     devolucion_id = Column(UUID(as_uuid=True), ForeignKey("devoluciones.id"), nullable=False)
     detalle_venta_id = Column(UUID(as_uuid=True), ForeignKey("detalle_ventas.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)
+    cantidad = Column(Numeric(18, 6), nullable=False)
     costo_unitario = Column(Numeric(12, 2), nullable=False)
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
@@ -229,7 +243,11 @@ class PosSessionItem(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     session_id = Column(UUID(as_uuid=True), ForeignKey("pos_sessions.id"), nullable=False)
     producto_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
-    cantidad = Column(Numeric(12, 3), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id"), nullable=True)
+    cantidad = Column(Numeric(18, 6), nullable=False)
+    cantidad_base = Column(Numeric(18, 6), nullable=True)
+    factor_unidad_base_snapshot = Column(Numeric(18, 6), nullable=True)
+    presentacion_nombre_snapshot = Column(String(100), nullable=True)
     costo_unitario = Column(Numeric(12, 2), nullable=False, default=Decimal("0"))
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
@@ -245,4 +263,5 @@ class PosSessionItem(Base):
 
     session = relationship("PosSession", back_populates="items")
     producto = relationship("Producto", foreign_keys=[producto_id])
+    presentacion = relationship("ProductoPresentacion", foreign_keys=[presentacion_id])
     producto_principal = relationship("Producto", foreign_keys=[producto_principal_id])

@@ -30,6 +30,50 @@ export interface Producto {
   imagen_url?: string;
   stock?: number;
   componentes_venta?: ProductoComponenteVenta[];
+  presentaciones?: ProductoPresentacion[];
+}
+
+export interface ProductoPresentacion {
+  id: string;
+  producto_id: string;
+  cuenta_admin_id?: string;
+  nombre: string;
+  abreviatura?: string | null;
+  factor_unidad_base: number;
+  codigo_barras?: string | null;
+  permite_compra: boolean;
+  permite_venta: boolean;
+  es_base: boolean;
+  esta_activo: boolean;
+  orden_visual?: number;
+  creado_en?: string;
+}
+
+export interface SucursalProductoConfig {
+  id?: string;
+  sucursal_id: string;
+  producto_id: string;
+  cuenta_admin_id?: string;
+  esta_habilitado_venta: boolean;
+}
+
+export interface SucursalPresentacionPrecio {
+  id?: string;
+  sucursal_id: string;
+  presentacion_id: string;
+  cuenta_admin_id?: string;
+  precio_venta: number;
+  precio_minimo?: number | null;
+  esta_activo: boolean;
+}
+
+export interface ProductoComercialConfig {
+  producto_id: string;
+  unidad_base: string;
+  sucursales: { id: string; nombre: string; esta_activo: boolean }[];
+  presentaciones: ProductoPresentacion[];
+  sucursal_productos: SucursalProductoConfig[];
+  precios: SucursalPresentacionPrecio[];
 }
 
 export interface ProductoComponenteVenta {
@@ -172,13 +216,15 @@ export interface TransferenciaCreate {
   almacen_origen_id: string;
   almacen_destino_id: string;
   nota?: string;
-  detalles: { producto_id: string; cantidad: number }[];
+  detalles: { producto_id: string; cantidad: number; presentacion_id?: string | null; cantidad_presentacion?: number }[];
 }
 
 // Tipos para operaciones bulk (fuera de la clase)
 interface EntradaBulkItem {
   producto_id: string;
+  presentacion_id?: string;
   cantidad: number;
+  cantidad_presentacion?: number;
   precio_compra?: number;
   precio_venta?: number;
   nota?: string;
@@ -209,12 +255,14 @@ interface SalidaBulkData {
 
 interface AjusteItem {
   producto_id: string;
-  stock_real: number;
+  cantidad_base: number;
+  costo_unitario?: number;
 }
 
 interface AjusteData {
   almacen_id: string;
   motivo: string;
+  observacion?: string;
   items: AjusteItem[];
 }
 
@@ -286,10 +334,13 @@ export interface OperacionBorrador {
   titulo: string;
   payload: OperacionBorradorPayload;
   respuesta?: string;
+  almacen_destino_id?: string;
+  operacion_generada_id?: string;
   creado_en: string;
   actualizado_en: string;
   enviado_en?: string;
   revisado_en?: string;
+  confirmado_en?: string;
 }
 
 @Injectable({
@@ -504,8 +555,10 @@ export class InventarioService {
   // Registrar entrada (ingreso)
   registrarEntrada(data: { 
     producto_id: string; 
+    presentacion_id?: string;
     almacen_id: string; 
     cantidad: number; 
+    cantidad_presentacion?: number;
     precio_compra?: number;
     precio_venta?: number;
     nota?: string;
@@ -549,6 +602,30 @@ export class InventarioService {
 
   registrarEntradasBulk(data: EntradaBulkData): Observable<OperacionBulkResponse> {
     return this.http.post<OperacionBulkResponse>(`${this.apiUrl}/movimientos/entradas-bulk`, data).pipe(tap(() => this.invalidateStockAndProducts()));
+  }
+
+  getPresentaciones(productoId: string): Observable<ProductoPresentacion[]> {
+    return this.http.get<ProductoPresentacion[]>(`${this.apiUrl}/productos/${productoId}/presentaciones`);
+  }
+
+  createPresentacion(productoId: string, data: Partial<ProductoPresentacion>): Observable<ProductoPresentacion> {
+    return this.http.post<ProductoPresentacion>(`${this.apiUrl}/productos/${productoId}/presentaciones`, { ...data, producto_id: productoId }).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  updatePresentacion(productoId: string, presentacionId: string, data: Partial<ProductoPresentacion>): Observable<ProductoPresentacion> {
+    return this.http.put<ProductoPresentacion>(`${this.apiUrl}/productos/${productoId}/presentaciones/${presentacionId}`, data).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  getProductoComercial(productoId: string): Observable<ProductoComercialConfig> {
+    return this.http.get<ProductoComercialConfig>(`${this.apiUrl}/productos/${productoId}/comercial`);
+  }
+
+  configurarSucursalProducto(data: SucursalProductoConfig): Observable<SucursalProductoConfig> {
+    return this.http.post<SucursalProductoConfig>(`${this.apiUrl}/sucursal-productos`, data).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  configurarPrecioPresentacion(data: SucursalPresentacionPrecio): Observable<SucursalPresentacionPrecio> {
+    return this.http.post<SucursalPresentacionPrecio>(`${this.apiUrl}/sucursal-presentacion-precios`, data).pipe(tap(() => this.invalidateProductos()));
   }
 
   registrarSalidasBulk(data: SalidaBulkData): Observable<OperacionBulkResponse> {
@@ -614,8 +691,12 @@ export class InventarioService {
     return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}/enviar`, {});
   }
 
-  aprobarOperacionBorrador(id: string, respuesta?: string): Observable<OperacionBorrador> {
-    return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}/aprobar`, { respuesta });
+  aprobarOperacionBorrador(id: string, respuesta?: string, almacenDestinoId?: string, payloadConfirmado?: OperacionBorradorPayload): Observable<OperacionBorrador> {
+    return this.http.post<OperacionBorrador>(`${this.apiUrl}/operacion-borradores/${id}/aprobar`, {
+      respuesta,
+      almacen_destino_id: almacenDestinoId,
+      payload_confirmado: payloadConfirmado,
+    }).pipe(tap(() => this.invalidateStockAndProducts()));
   }
 
   rechazarOperacionBorrador(id: string, respuesta?: string): Observable<OperacionBorrador> {
@@ -701,14 +782,64 @@ export class InventarioService {
     return this.http.put<ConteoFisico>(`${this.apiUrl}/conteos/${id}/lineas`, { lineas });
   }
 
-  completarConteo(id: string, nota?: string): Observable<ConteoFisico> {
-    return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos/${id}/completar`, { nota: nota || null });
+  completarConteo(id: string, nota?: string, motivo?: string, observacion?: string): Observable<ConteoFisico> {
+    return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos/${id}/completar`, { nota: nota || null, motivo: motivo || null, observacion: observacion || null });
   }
 
   anularConteo(id: string): Observable<ConteoFisico> {
     return this.http.post<ConteoFisico>(`${this.apiUrl}/conteos/${id}/anular`, {});
   }
 
+  listarAjustes(): Observable<AjusteInventario[]> {
+    return this.http.get<AjusteInventario[]>(`${this.apiUrl}/ajustes`);
+  }
+
+  obtenerAjuste(id: string): Observable<AjusteInventario> {
+    return this.http.get<AjusteInventario>(`${this.apiUrl}/ajustes/${id}`);
+  }
+
+}
+
+export interface AjusteInventario {
+  id: string;
+  cuenta_admin_id: string | null;
+  almacen_id: string;
+  almacen_nombre: string;
+  usuario_id: string;
+  usuario_nombre: string;
+  sucursal_id: string | null;
+  conteo_id: string | null;
+  tipo_origen: string;
+  numero_operacion: string | null;
+  motivo: string;
+  observacion: string | null;
+  estado: string;
+  creado_en: string;
+  confirmado_en: string | null;
+  items: AjusteInventarioItem[];
+}
+
+export interface AjusteInventarioItem {
+  id: string;
+  producto_id: string;
+  producto_nombre: string;
+  producto_codigo: string;
+  producto_unidad: string;
+  presentacion_id: string | null;
+  presentacion_nombre_snapshot: string | null;
+  cantidad_base: number;
+  cantidad_presentacion: number | null;
+  costo_unitario: number | null;
+  stock_sistema_snapshot: number | null;
+  stock_antes: number | null;
+  stock_despues: number | null;
+  lotes: AjusteInventarioLote[];
+}
+
+export interface AjusteInventarioLote {
+  lote_item_id: string;
+  cantidad_base: number;
+  costo_unitario: number | null;
 }
 
 export interface ConteoFisico {
@@ -721,10 +852,13 @@ export interface ConteoFisico {
   estado: 'borrador' | 'en_progreso' | 'completado' | 'anulado';
   numero: string | null;
   nota: string | null;
+  motivo: string | null;
+  observacion: string | null;
   creado_en: string;
   actualizado_en: string;
   iniciado_en: string | null;
   completado_en: string | null;
+  confirmado_en: string | null;
   anulado_en: string | null;
   total_productos: number;
   total_contados: number;
@@ -739,12 +873,18 @@ export interface ConteoDetalleItem {
   producto_nombre: string;
   producto_codigo: string;
   producto_unidad: string;
+  presentacion_id: string | null;
+  presentacion_nombre_snapshot: string | null;
+  factor_unidad_base_snapshot: number | null;
+  cantidad_presentacion: number | null;
   stock_sistema: number;
   cantidad_contada: number | null;
   diferencia: number | null;
+  costo_unitario: number | null;
 }
 
 export interface ConteoLineaUpdate {
   producto_id: string;
   cantidad_contada: number | null;
+  costo_unitario?: number | null;
 }

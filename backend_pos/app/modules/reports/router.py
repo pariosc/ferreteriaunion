@@ -10,7 +10,7 @@ from app.modules.reports import schemas as report_schemas
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import assert_almacen_access, assert_sesion_caja_access, assert_sucursal_access, is_admin, require_user_sucursal
+from app.core.scope import assert_almacen_access, assert_cuenta_admin_access, assert_sesion_caja_access, assert_sucursal_access, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.timezone import local_day_to_utc_range as _local_day_to_utc_range, utc_to_local_date
 from app.modules.auth.models import Usuario
 from app.modules.sales.models import Venta, DetalleVenta, SesionCaja, Cliente, Devolucion
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
-    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+    if user.rol and (user.rol.nombre or '').lower() in {'admin', 'superadmin'}:
         return True
     perms = getattr(getattr(user, 'rol', None), 'permisos', None)
     if not perms:
@@ -37,7 +37,17 @@ def _require_any_perm(user: Usuario, required: list[str], detail: str):
 
 
 def _scope_report_filters(db: Session, user: Usuario, sucursal_id: Optional[UUID], almacen_id: Optional[UUID]) -> tuple[Optional[UUID], Optional[UUID]]:
+    if is_superadmin(user):
+        return sucursal_id, almacen_id
     if is_admin(user):
+        if almacen_id:
+            assert_almacen_access(db, user, almacen_id)
+        if sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(user, sucursal.cuenta_admin_id)
         return sucursal_id, almacen_id
     if almacen_id:
         assert_almacen_access(db, user, almacen_id)
@@ -50,6 +60,8 @@ def _scope_report_filters(db: Session, user: Usuario, sucursal_id: Optional[UUID
 def _scoped_almacen_ids(db: Session, user: Usuario, sucursal_id: Optional[UUID], almacen_id: Optional[UUID]) -> list[UUID]:
     sucursal_id, almacen_id = _scope_report_filters(db, user, sucursal_id, almacen_id)
     q = db.query(Almacen.id).filter(Almacen.esta_activo == True)
+    if not is_superadmin(user):
+        q = q.filter(Almacen.cuenta_admin_id == require_user_cuenta_admin(user))
     if almacen_id:
         q = q.filter(Almacen.id == almacen_id)
     elif sucursal_id:
@@ -865,7 +877,16 @@ def reporte_solicitudes(
     if desde > hasta:
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
-    if not is_admin(current_user):
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id:
             assert_sucursal_access(current_user, sucursal_id)
         sucursal_id = require_user_sucursal(current_user)
@@ -885,6 +906,8 @@ def reporte_solicitudes(
     )
     if sucursal_id:
         q = q.filter(Solicitud.sucursal_id == sucursal_id)
+    elif not is_superadmin(current_user):
+        q = q.join(Sucursal, Solicitud.sucursal_id == Sucursal.id).filter(Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
     rows = q.group_by(Solicitud.modulo, Solicitud.estado, Solicitud.prioridad).order_by(func.count(Solicitud.id).desc()).limit(top_n).all()
     out = [report_schemas.SolicitudResumenRow(
         modulo=r.modulo,
@@ -949,13 +972,24 @@ def reporte_ventas(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
-    if not is_admin(current_user):
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id:
             assert_sucursal_access(current_user, sucursal_id)
         sucursal_id = require_user_sucursal(current_user)
     query = db.query(Venta)
     if sucursal_id:
         query = query.join(Almacen, Venta.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
+    elif not is_superadmin(current_user):
+        query = query.join(Almacen, Venta.almacen_id == Almacen.id).filter(Almacen.cuenta_admin_id == require_user_cuenta_admin(current_user))
     if desde:
         query = query.filter(Venta.creado_en >= desde)
     if hasta:
@@ -977,7 +1011,16 @@ def reporte_stock_bajo(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
-    if not is_admin(current_user):
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id:
             assert_sucursal_access(current_user, sucursal_id)
         sucursal_id = require_user_sucursal(current_user)
@@ -990,6 +1033,8 @@ def reporte_stock_bajo(
     )
     if sucursal_id:
         query = query.join(Almacen, Stock.almacen_id == Almacen.id).filter(Almacen.sucursal_id == sucursal_id)
+    elif not is_superadmin(current_user):
+        query = query.join(Almacen, Stock.almacen_id == Almacen.id).filter(Almacen.cuenta_admin_id == require_user_cuenta_admin(current_user))
     query = query.filter(Stock.cantidad < minimo)
     return query.all()
 

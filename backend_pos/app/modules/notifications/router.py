@@ -8,11 +8,6 @@ from app.modules.notifications import models, schemas
 
 router = APIRouter(prefix="/notifications", tags=["Notificaciones"])
 
-
-def _is_admin(current_user: Usuario) -> bool:
-    return current_user.rol == "admin"
-
-
 @router.get("", response_model=schemas.NotificacionesList)
 def listar_notificaciones(
     solo_no_leidas: bool = False,

@@ -5,7 +5,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 
 from app.modules.sales import models, schemas
-from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem, ProductoComponenteVenta
+from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem, ProductoComponenteVenta, ProductoPresentacion, SucursalProducto, SucursalPresentacionPrecio
 from app.modules.config.models import ConfiguracionSistema
 from app.core.timezone import utc_now
 
@@ -60,6 +60,51 @@ def _cantidad_stock_desde_venta(producto: models.Producto | None, cantidad_venta
         if es_preparado:
             return cantidad_venta / Decimal(str(producto.equivalencia_litros))
     return cantidad_venta
+
+
+def _get_presentacion_base(db: Session, producto_id: UUID) -> ProductoPresentacion | None:
+    return db.query(ProductoPresentacion).filter(
+        ProductoPresentacion.producto_id == producto_id,
+        ProductoPresentacion.es_base == True,
+        ProductoPresentacion.esta_activo == True,
+    ).first()
+
+
+def _resolver_item_comercial(db: Session, detalle: schemas.DetalleVentaCreate, sucursal_id: UUID):
+    producto = db.query(models.Producto).filter(models.Producto.id == detalle.producto_id).first()
+    if not producto:
+        raise HTTPException(status_code=404, detail="Uno o más productos no existen")
+    if not producto.esta_activo:
+        raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' está inactivo")
+
+    presentacion = None
+    if detalle.presentacion_id:
+        presentacion = db.query(ProductoPresentacion).filter(ProductoPresentacion.id == detalle.presentacion_id).first()
+    else:
+        presentacion = _get_presentacion_base(db, producto.id)
+    if not presentacion or presentacion.producto_id != producto.id or not presentacion.esta_activo or not presentacion.permite_venta:
+        raise HTTPException(status_code=400, detail=f"Presentación inválida para '{producto.nombre}'")
+
+    habilitado = db.query(SucursalProducto).filter(
+        SucursalProducto.sucursal_id == sucursal_id,
+        SucursalProducto.producto_id == producto.id,
+        SucursalProducto.cuenta_admin_id == producto.cuenta_admin_id,
+        SucursalProducto.esta_habilitado_venta == True,
+    ).first()
+    if not habilitado:
+        raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' no está habilitado en esta tienda")
+
+    precio = db.query(SucursalPresentacionPrecio).filter(
+        SucursalPresentacionPrecio.sucursal_id == sucursal_id,
+        SucursalPresentacionPrecio.presentacion_id == presentacion.id,
+        SucursalPresentacionPrecio.cuenta_admin_id == producto.cuenta_admin_id,
+        SucursalPresentacionPrecio.esta_activo == True,
+    ).first()
+    if not precio and presentacion.es_base:
+        return producto, presentacion, Decimal(str(producto.precio_venta or 0)), producto.precio_venta_minimo
+    if not precio:
+        raise HTTPException(status_code=400, detail=f"La presentación '{presentacion.nombre}' no tiene precio para esta tienda")
+    return producto, presentacion, Decimal(str(precio.precio_venta)), precio.precio_minimo
 
 def get_cliente(db: Session, cliente_id: UUID) -> models.Cliente | None:
     return db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
@@ -173,6 +218,7 @@ def _expandir_componentes_venta(db: Session, detalles: list[schemas.DetalleVenta
             componente = db.query(models.Producto).filter(models.Producto.id == regla.producto_componente_id).first()
             expandidos.append(schemas.DetalleVentaCreate(
                 producto_id=regla.producto_componente_id,
+                presentacion_id=None,
                 cantidad=cantidad,
                 costo_unitario=componente.precio_compra if componente else Decimal("0"),
                 precio_unitario=Decimal("0"),
@@ -202,18 +248,10 @@ def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVent
         raise HTTPException(status_code=400, detail="Tipo de descuento inválido")
 
     total_bruto = Decimal("0")
-    productos = {
-        p.id: p for p in db.query(models.Producto).filter(
-            models.Producto.id.in_({d.producto_id for d in detalles})
-        ).all()
-    }
-
     for detalle in detalles:
-        producto = productos.get(detalle.producto_id)
+        producto = db.query(models.Producto).filter(models.Producto.id == detalle.producto_id).first()
         if not producto:
             raise HTTPException(status_code=404, detail="Uno o más productos no existen")
-        if not producto.esta_activo:
-            raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' está inactivo")
 
         cantidad = Decimal(str(detalle.cantidad))
         if cantidad <= 0:
@@ -242,6 +280,35 @@ def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVent
     if total < 0:
         total = Decimal("0")
     return total_bruto.quantize(Decimal("0.01")), total.quantize(Decimal("0.01"))
+
+
+def _preparar_detalles_autoritativos(db: Session, detalles: list[schemas.DetalleVentaCreate], sucursal_id: UUID) -> tuple[list[schemas.DetalleVentaCreate], Decimal]:
+    preparados: list[schemas.DetalleVentaCreate] = []
+    total_bruto = Decimal("0")
+    for detalle in detalles:
+        producto, presentacion, precio_venta, _precio_minimo = _resolver_item_comercial(db, detalle, sucursal_id)
+        cantidad_presentacion = Decimal(str(detalle.cantidad_presentacion or detalle.cantidad))
+        if cantidad_presentacion <= 0:
+            raise HTTPException(status_code=400, detail=f"La cantidad de '{producto.nombre}' debe ser mayor a cero")
+        factor = Decimal(str(presentacion.factor_unidad_base))
+        cantidad_base = (cantidad_presentacion * factor).quantize(Decimal("0.000001"))
+        precio_unitario = Decimal("0") if detalle.es_componente_auto else precio_venta.quantize(Decimal("0.01"))
+        subtotal = (cantidad_presentacion * precio_unitario).quantize(Decimal("0.01"))
+        if not detalle.es_componente_auto:
+            total_bruto += subtotal
+        detalle.presentacion_id = presentacion.id
+        detalle.cantidad = cantidad_presentacion
+        detalle.cantidad_presentacion = cantidad_presentacion
+        detalle.cantidad_base = cantidad_base
+        detalle.factor_unidad_base_snapshot = factor
+        detalle.unidad_base_snapshot = producto.unidad or "unidad"
+        detalle.presentacion_nombre_snapshot = presentacion.nombre
+        detalle.producto_nombre_snapshot = producto.nombre
+        detalle.producto_codigo_snapshot = producto.codigo
+        detalle.precio_unitario = precio_unitario
+        detalle.subtotal = subtotal
+        preparados.append(detalle)
+    return preparados, total_bruto.quantize(Decimal("0.01"))
 
 def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> models.Venta:
     """Crea una venta con protección contra race conditions en stock y link a caja activa."""
@@ -293,12 +360,22 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         )
 
     detalles_autoritativos = _expandir_componentes_venta(db, venta.detalles)
-    total_bruto, total = _calcular_total_autoritativo(
-        db,
-        detalles_autoritativos,
-        venta.descuento or Decimal("0"),
-        venta.descuento_tipo or "bs",
-    )
+    detalles_autoritativos, total_bruto = _preparar_detalles_autoritativos(db, detalles_autoritativos, venta.sucursal_id)
+    descuento = Decimal(str(venta.descuento or 0)).quantize(Decimal("0.01"))
+    if descuento < 0:
+        raise HTTPException(status_code=400, detail="El descuento no puede ser negativo")
+    descuento_tipo = venta.descuento_tipo or "bs"
+    if descuento_tipo not in ("bs", "%"):
+        raise HTTPException(status_code=400, detail="Tipo de descuento inválido")
+    max_pct = _get_descuento_maximo(db)
+    if max_pct > 0 and descuento > 0 and total_bruto > 0:
+        pct = descuento if descuento_tipo == "%" else (descuento / total_bruto * Decimal("100"))
+        if pct > max_pct:
+            raise HTTPException(status_code=400, detail=f"El descuento máximo permitido es {max_pct}%")
+    descuento_bs = (total_bruto * descuento / Decimal("100")) if descuento_tipo == "%" else descuento
+    total = (total_bruto - descuento_bs).quantize(Decimal("0.01"))
+    if total < 0:
+        total = Decimal("0")
 
     result = db.execute(text("SELECT nextval('venta_numero_seq')"))
     numero = result.scalar()
@@ -330,8 +407,7 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         costo_unitario_final = detalle.costo_unitario or (producto.precio_compra if producto else Decimal("0"))
         lotes_consumidos = []
 
-        # Convertir cantidad si el producto tiene conversión de unidades
-        cantidad_stock = _cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
+        cantidad_stock = Decimal(str(detalle.cantidad_base or detalle.cantidad))
 
         if producto and producto.controlar_stock:
             stock = db.query(Stock).filter(
@@ -365,7 +441,15 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         db_detalle = models.DetalleVenta(
             venta_id=db_venta.id,
             producto_id=detalle.producto_id,
+            presentacion_id=detalle.presentacion_id,
             cantidad=detalle.cantidad,
+            cantidad_presentacion=detalle.cantidad_presentacion,
+            cantidad_base=cantidad_stock,
+            factor_unidad_base_snapshot=detalle.factor_unidad_base_snapshot,
+            unidad_base_snapshot=detalle.unidad_base_snapshot,
+            presentacion_nombre_snapshot=detalle.presentacion_nombre_snapshot,
+            producto_nombre_snapshot=detalle.producto_nombre_snapshot,
+            producto_codigo_snapshot=detalle.producto_codigo_snapshot,
             costo_unitario=costo_unitario_final,
             precio_unitario=detalle.precio_unitario,
             subtotal=detalle.subtotal,
@@ -477,7 +561,10 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
         stock_antes = Decimal("0")
         stock_despues = Decimal("0")
 
-        cantidad_stock = _cantidad_stock_desde_venta(producto, cantidad_dev)
+        if detalle_venta.factor_unidad_base_snapshot is not None:
+            cantidad_stock = (cantidad_dev * Decimal(str(detalle_venta.factor_unidad_base_snapshot))).quantize(Decimal("0.000001"))
+        else:
+            cantidad_stock = _cantidad_stock_desde_venta(producto, cantidad_dev)
 
         if producto and producto.controlar_stock:
             stock = db.query(Stock).filter(
@@ -601,10 +688,13 @@ def get_devoluciones(
     skip: int = 0,
     limit: int = 100,
     venta_id: UUID = None,
+    cuenta_admin_id: UUID = None,
 ) -> list[models.Devolucion]:
     from app.core.timezone import local_day_to_utc_range as local_to_utc_range
 
     query = db.query(models.Devolucion)
+    if cuenta_admin_id:
+        query = query.join(Sucursal, models.Devolucion.sucursal_id == Sucursal.id).filter(Sucursal.cuenta_admin_id == cuenta_admin_id)
     if sucursal_id:
         query = query.filter(models.Devolucion.sucursal_id == sucursal_id)
     if venta_id:
@@ -639,7 +729,10 @@ def anular_devolucion(db: Session, devolucion_id: UUID, usuario_id: UUID, motivo
                 detalle_venta.cantidad_devuelta = Decimal("0")
 
         producto = db.query(models.Producto).filter(models.Producto.id == detalle_dev.producto_id).first()
-        cantidad_stock = _cantidad_stock_desde_venta(producto, Decimal(str(detalle_dev.cantidad)))
+        if detalle_venta and detalle_venta.factor_unidad_base_snapshot is not None:
+            cantidad_stock = (Decimal(str(detalle_dev.cantidad)) * Decimal(str(detalle_venta.factor_unidad_base_snapshot))).quantize(Decimal("0.000001"))
+        else:
+            cantidad_stock = _cantidad_stock_desde_venta(producto, Decimal(str(detalle_dev.cantidad)))
 
         if producto and producto.controlar_stock:
             stock = db.query(Stock).filter(

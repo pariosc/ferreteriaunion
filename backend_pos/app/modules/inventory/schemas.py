@@ -9,6 +9,7 @@ class SucursalBase(BaseModel):
     direccion: Optional[str] = None
     telefono: Optional[str] = None
     almacen_principal_id: Optional[UUID] = None
+    cuenta_admin_id: Optional[UUID] = None
 
 class SucursalCreate(SucursalBase):
     pass
@@ -33,6 +34,8 @@ class Sucursal(SucursalBase):
 class AlmacenBase(BaseModel):
     sucursal_id: UUID
     nombre: str
+    direccion: Optional[str] = None
+    cuenta_admin_id: Optional[UUID] = None
 
 class AlmacenCreate(AlmacenBase):
     pass
@@ -40,7 +43,28 @@ class AlmacenCreate(AlmacenBase):
 class AlmacenUpdate(BaseModel):
     sucursal_id: Optional[UUID] = None
     nombre: Optional[str] = None
+    direccion: Optional[str] = None
     esta_activo: Optional[bool] = None
+
+
+class SucursalAlmacenBase(BaseModel):
+    sucursal_id: UUID
+    almacen_id: UUID
+    es_principal: bool = False
+
+
+class SucursalAlmacenCreate(SucursalAlmacenBase):
+    pass
+
+
+class SucursalAlmacen(SucursalAlmacenBase):
+    id: UUID
+    cuenta_admin_id: UUID
+    esta_activo: bool
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
 
 class Almacen(AlmacenBase):
     id: UUID
@@ -59,6 +83,7 @@ class CategoriaBase(BaseModel):
     controlar_stock_default: bool = True
     tipo_uso: Optional[Literal['catalizador']] = None
     color_pastel: Optional[str] = None
+    cuenta_admin_id: Optional[UUID] = None
 
 class CategoriaCreate(CategoriaBase):
     pass
@@ -80,6 +105,7 @@ class ProveedorBase(BaseModel):
     nombre: str
     nit: Optional[str] = None
     telefono: Optional[str] = None
+    cuenta_admin_id: Optional[UUID] = None
 
 class ProveedorCreate(ProveedorBase):
     pass
@@ -97,6 +123,7 @@ class Proveedor(ProveedorBase):
         from_attributes = True
 
 class ProductoBase(BaseModel):
+    cuenta_admin_id: Optional[UUID] = None
     codigo: str
     nombre: str
     color: Optional[str] = "#E8000E"
@@ -136,10 +163,92 @@ class ProductoComponenteVenta(ProductoComponenteVentaBase):
     class Config:
         from_attributes = True
 
+
+class ProductoPresentacionBase(BaseModel):
+    producto_id: UUID
+    cuenta_admin_id: Optional[UUID] = None
+    nombre: str
+    abreviatura: Optional[str] = None
+    factor_unidad_base: Decimal
+    codigo_barras: Optional[str] = None
+    permite_compra: bool = True
+    permite_venta: bool = True
+    es_base: bool = False
+    esta_activo: bool = True
+    orden_visual: int = 0
+
+
+class ProductoPresentacionCreate(ProductoPresentacionBase):
+    pass
+
+
+class ProductoPresentacionUpdate(BaseModel):
+    nombre: Optional[str] = None
+    abreviatura: Optional[str] = None
+    factor_unidad_base: Optional[Decimal] = None
+    codigo_barras: Optional[str] = None
+    permite_compra: Optional[bool] = None
+    permite_venta: Optional[bool] = None
+    es_base: Optional[bool] = None
+    esta_activo: Optional[bool] = None
+    orden_visual: Optional[int] = None
+
+
+class ProductoPresentacion(ProductoPresentacionBase):
+    id: UUID
+    cuenta_admin_id: UUID
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SucursalProductoBase(BaseModel):
+    sucursal_id: UUID
+    producto_id: UUID
+    cuenta_admin_id: Optional[UUID] = None
+    esta_habilitado_venta: bool = True
+
+
+class SucursalProductoCreate(SucursalProductoBase):
+    pass
+
+
+class SucursalProducto(SucursalProductoBase):
+    id: UUID
+    cuenta_admin_id: UUID
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SucursalPresentacionPrecioBase(BaseModel):
+    sucursal_id: UUID
+    presentacion_id: UUID
+    cuenta_admin_id: Optional[UUID] = None
+    precio_venta: Decimal
+    precio_minimo: Optional[Decimal] = None
+    esta_activo: bool = True
+
+
+class SucursalPresentacionPrecioCreate(SucursalPresentacionPrecioBase):
+    pass
+
+
+class SucursalPresentacionPrecio(SucursalPresentacionPrecioBase):
+    id: UUID
+    cuenta_admin_id: UUID
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
+
 class ProductoCreate(ProductoBase):
     componentes_venta: list[ProductoComponenteVentaCreate] = []
 
 class ProductoUpdate(BaseModel):
+    cuenta_admin_id: Optional[UUID] = None
     codigo: Optional[str] = None
     codigo_barras: Optional[str] = None
     nombre: Optional[str] = None
@@ -174,6 +283,7 @@ class Producto(ProductoBase):
     imagen_url: Optional[str] = None
     categoria: Optional[Categoria] = None
     componentes_venta: list[ProductoComponenteVenta] = []
+    presentaciones: list[ProductoPresentacion] = []
     creado_en: datetime
     class Config:
         from_attributes = True
@@ -300,7 +410,10 @@ class CompraBase(BaseModel):
 
 class CompraDetalleBase(BaseModel):
     producto_id: UUID
+    presentacion_id: Optional[UUID] = None
     cantidad: Decimal
+    cantidad_presentacion: Optional[Decimal] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
     precio_unitario: Decimal
 
 class CompraDetalleCreate(CompraDetalleBase):
@@ -335,17 +448,24 @@ class TransferenciaCreate(TransferenciaBase):
 
 class Transferencia(TransferenciaBase):
     id: UUID
+    cuenta_admin_id: Optional[UUID] = None
     usuario_id: UUID
     estado: str
     numero_operacion: Optional[str] = None
     creado_en: datetime
     completado_en: Optional[datetime] = None
+    confirmado_en: Optional[datetime] = None
     class Config:
         from_attributes = True
 
 class DetalleTransferenciaBase(BaseModel):
     producto_id: UUID
     cantidad: Decimal
+    cantidad_base: Optional[Decimal] = None
+    presentacion_id: Optional[UUID] = None
+    presentacion_nombre_snapshot: Optional[str] = None
+    cantidad_presentacion: Optional[Decimal] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
 
 class DetalleTransferencia(DetalleTransferenciaBase):
     id: UUID
@@ -368,6 +488,8 @@ class MovimientoStockCreate(BaseModel):
     producto_id: UUID
     almacen_id: UUID
     cantidad: Decimal
+    presentacion_id: Optional[UUID] = None
+    cantidad_presentacion: Optional[Decimal] = None
     precio_compra: Optional[Decimal] = None
     precio_venta: Optional[Decimal] = None
     nota: Optional[str] = None
@@ -445,7 +567,9 @@ class EditarItemOperacion(BaseModel):
 # Bulk Operations Schemas
 class EntradaBulkItem(BaseModel):
     producto_id: UUID
+    presentacion_id: Optional[UUID] = None
     cantidad: Decimal
+    cantidad_presentacion: Optional[Decimal] = None
     precio_compra: Optional[Decimal] = None
     precio_venta: Optional[Decimal] = None
     nota: Optional[str] = None
@@ -480,11 +604,13 @@ class OperacionBulkResponse(BaseModel):
 
 class AjusteItem(BaseModel):
     producto_id: UUID
-    stock_real: Decimal
+    cantidad_base: Decimal  # negativo=salida, positivo=entrada
+    costo_unitario: Optional[Decimal] = None
 
 class AjusteRequest(BaseModel):
     almacen_id: UUID
     motivo: str
+    observacion: Optional[str] = None
     items: list[AjusteItem]
 
 class AjusteResponse(BaseModel):
@@ -514,20 +640,27 @@ class OperacionBorradorUpdate(BaseModel):
 
 class OperacionBorradorRevision(BaseModel):
     respuesta: Optional[str] = None
+    almacen_destino_id: Optional[UUID] = None
+    payload_confirmado: Optional[dict[str, Any]] = None
 
 
 class OperacionBorrador(OperacionBorradorBase):
     id: UUID
     usuario_id: UUID
+    cuenta_admin_id: Optional[UUID] = None
+    sucursal_id: Optional[UUID] = None
     usuario_nombre: Optional[str] = None
     revisado_por: Optional[UUID] = None
     revisor_nombre: Optional[str] = None
+    almacen_destino_id: Optional[UUID] = None
+    operacion_generada_id: Optional[UUID] = None
     estado: str
     respuesta: Optional[str] = None
     creado_en: datetime
     actualizado_en: datetime
     enviado_en: Optional[datetime] = None
     revisado_en: Optional[datetime] = None
+    confirmado_en: Optional[datetime] = None
     class Config:
         from_attributes = True
 
@@ -552,12 +685,17 @@ class ConteoFisicoCreate(BaseModel):
 class ConteoFisicoDetalleUpdate(BaseModel):
     producto_id: UUID
     cantidad_contada: Optional[Decimal] = None
+    presentacion_id: Optional[UUID] = None
+    cantidad_presentacion: Optional[Decimal] = None
+    costo_unitario: Optional[Decimal] = None
 
 class ConteoFisicoGuardarLineas(BaseModel):
     lineas: list[ConteoFisicoDetalleUpdate]
 
 class ConteoFisicoCompletar(BaseModel):
     nota: Optional[str] = None
+    motivo: Optional[str] = None
+    observacion: Optional[str] = None
 
 class ConteoFisicoDetalleItem(BaseModel):
     id: UUID
@@ -565,9 +703,14 @@ class ConteoFisicoDetalleItem(BaseModel):
     producto_nombre: str = ""
     producto_codigo: str = ""
     producto_unidad: str = ""
+    presentacion_id: Optional[UUID] = None
+    presentacion_nombre_snapshot: Optional[str] = None
+    factor_unidad_base_snapshot: Optional[Decimal] = None
+    cantidad_presentacion: Optional[Decimal] = None
     stock_sistema: Decimal
     cantidad_contada: Optional[Decimal] = None
     diferencia: Optional[Decimal] = None
+    costo_unitario: Optional[Decimal] = None
     class Config:
         from_attributes = True
 
@@ -581,15 +724,87 @@ class ConteoFisicoResponse(BaseModel):
     estado: str
     numero: Optional[str] = None
     nota: Optional[str] = None
+    motivo: Optional[str] = None
+    observacion: Optional[str] = None
     creado_en: datetime
     actualizado_en: datetime
     iniciado_en: Optional[datetime] = None
     completado_en: Optional[datetime] = None
+    confirmado_en: Optional[datetime] = None
     anulado_en: Optional[datetime] = None
     total_productos: int = 0
     total_contados: int = 0
     total_sobrantes: Decimal = Decimal("0")
     total_faltantes: Decimal = Decimal("0")
     detalles: list[ConteoFisicoDetalleItem] = []
+    class Config:
+        from_attributes = True
+
+
+MOTIVOS_AJUSTE = [
+    "merma",
+    "rotura",
+    "pérdida",
+    "error de registro",
+    "sobrante físico",
+    "corrección administrativa",
+    "otro",
+]
+
+class AjusteInventarioItemInput(BaseModel):
+    producto_id: UUID
+    cantidad_base: Decimal  # negativo=salida, positivo=entrada
+    costo_unitario: Optional[Decimal] = None  # obligatorio para ajustes positivos
+    presentacion_id: Optional[UUID] = None
+    cantidad_presentacion: Optional[Decimal] = None
+
+class AjusteInventarioCreate(BaseModel):
+    almacen_id: UUID
+    motivo: str
+    observacion: Optional[str] = None
+    items: list[AjusteInventarioItemInput]
+
+class AjusteInventarioLoteItem(BaseModel):
+    lote_item_id: UUID
+    cantidad_base: Decimal
+    costo_unitario: Optional[Decimal] = None
+    class Config:
+        from_attributes = True
+
+class AjusteInventarioItemResponse(BaseModel):
+    id: UUID
+    producto_id: UUID
+    producto_nombre: str = ""
+    producto_codigo: str = ""
+    producto_unidad: str = ""
+    presentacion_id: Optional[UUID] = None
+    presentacion_nombre_snapshot: Optional[str] = None
+    cantidad_base: Decimal
+    cantidad_presentacion: Optional[Decimal] = None
+    costo_unitario: Optional[Decimal] = None
+    stock_sistema_snapshot: Optional[Decimal] = None
+    stock_antes: Optional[Decimal] = None
+    stock_despues: Optional[Decimal] = None
+    lotes: list[AjusteInventarioLoteItem] = []
+    class Config:
+        from_attributes = True
+
+class AjusteInventarioResponse(BaseModel):
+    id: UUID
+    cuenta_admin_id: Optional[UUID] = None
+    almacen_id: UUID
+    almacen_nombre: str = ""
+    usuario_id: UUID
+    usuario_nombre: str = ""
+    sucursal_id: Optional[UUID] = None
+    conteo_id: Optional[UUID] = None
+    tipo_origen: str
+    numero_operacion: Optional[str] = None
+    motivo: str
+    observacion: Optional[str] = None
+    estado: str
+    creado_en: datetime
+    confirmado_en: Optional[datetime] = None
+    items: list[AjusteInventarioItemResponse] = []
     class Config:
         from_attributes = True

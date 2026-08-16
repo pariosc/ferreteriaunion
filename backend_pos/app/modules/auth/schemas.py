@@ -37,6 +37,7 @@ class UsuarioBase(BaseModel):
     telefono: Optional[str] = None
     direccion: Optional[str] = None
     rol_id: UUID
+    cuenta_admin_id: Optional[UUID] = None
     sucursal_id: Optional[UUID] = None
 
 class UsuarioCreate(UsuarioBase):

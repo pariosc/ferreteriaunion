@@ -7,9 +7,9 @@ from alembic import context
 
 from app.core.database import Base
 from app.core.config import settings
-from app.modules.auth.models import Permiso, Rol, Usuario
-from app.modules.inventory.models import Sucursal, Almacen, Categoria, Proveedor, Producto, ProductoComponenteVenta, Stock, Compra, DetalleCompra, Transferencia, DetalleTransferencia, MovimientoStock, HistorialPrecio, Lote, LoteItem
-from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, DetalleVentaLote, MovimientoCaja, OrdenEnEspera
+from app.modules.auth.models import CuentaAdmin, Permiso, Rol, Usuario
+from app.modules.inventory.models import Sucursal, Almacen, SucursalAlmacen, Categoria, Proveedor, Producto, ProductoPresentacion, SucursalProducto, SucursalPresentacionPrecio, ProductoComponenteVenta, Stock, Compra, DetalleCompra, Transferencia, DetalleTransferencia, MovimientoStock, HistorialPrecio, Lote, LoteItem
+from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, DetalleVentaLote, MovimientoCaja, OrdenEnEspera, PosSession, PosSessionItem
 from app.modules.config.models import ConfiguracionSistema
 from app.modules.notifications.models import Notificacion
 

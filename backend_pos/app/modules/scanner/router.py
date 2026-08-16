@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.core.deps import get_current_user
-from app.core.scope import assert_sucursal_access, is_admin, require_user_sucursal
+from app.core.scope import assert_sucursal_access, is_admin, is_superadmin, require_user_sucursal
 from app.modules.auth.models import Usuario
 
 
@@ -24,7 +24,7 @@ _scanner_lock = threading.Lock()
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
-    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+    if user.rol and (user.rol.nombre or '').lower() in {'admin', 'superadmin'}:
         return True
     perms = getattr(getattr(user, 'rol', None), 'permisos', None)
     if not perms:
@@ -39,7 +39,7 @@ def _require_any_perm(user: Usuario, required: list[str], detail: str):
 
 
 def _scanner_key(current_user: Usuario, sucursal_id: Optional[UUID] = None) -> str:
-    resolved_sucursal = sucursal_id or (None if is_admin(current_user) else require_user_sucursal(current_user)) or current_user.sucursal_id
+    resolved_sucursal = sucursal_id or (None if is_superadmin(current_user) else require_user_sucursal(current_user)) or current_user.sucursal_id
     if sucursal_id:
         assert_sucursal_access(current_user, sucursal_id)
     return str(resolved_sucursal) if resolved_sucursal else '__global__'

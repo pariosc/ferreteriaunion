@@ -7,7 +7,16 @@ COPY . .
 RUN yarn build --configuration=production
 
 FROM nginx:alpine
+ARG HTTPS_LOCAL_IP=192.168.0.24
+RUN apk add --no-cache openssl \
+    && mkdir -p /etc/nginx/certs \
+    && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+      -keyout /etc/nginx/certs/local.key \
+      -out /etc/nginx/certs/local.crt \
+      -subj "/CN=localhost" \
+      -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:${HTTPS_LOCAL_IP}"
 COPY --from=build /app/dist/frontend_pos/browser /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
+EXPOSE 443
 CMD ["nginx", "-g", "daemon off;"]

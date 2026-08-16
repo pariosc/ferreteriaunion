@@ -22,6 +22,9 @@ import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 interface ItemOperacion {
   id: string;
   producto_id: string;
+  presentacion_id?: string | null;
+  presentacion_nombre?: string;
+  factor_unidad_base?: number;
   codigo: string;
   nombre: string;
   cantidad: number;
@@ -82,8 +85,8 @@ export class Operaciones implements OnDestroy {
     return this.authService.canModuleAction('operaciones', 'stock_ajustar');
   }
   canVerEntradas(): boolean { return this.authService.canAccess(['operaciones']); }
-  canVerSalidas(): boolean { return this.authService.canAccess(['operaciones']); }
-  canVerTransferencias(): boolean { return this.authService.canAccess(['operaciones']); }
+  canVerSalidas(): boolean { return this.canOperarStock(); }
+  canVerTransferencias(): boolean { return this.canOperarStock(); }
   canVerHistorial(): boolean { return this.authService.canAccess(['operaciones']); }
   canRevisarSolicitudes(): boolean { return this.authService.canModuleAction('operaciones', 'stock_ajustar'); }
 
@@ -319,9 +322,9 @@ export class Operaciones implements OnDestroy {
   private buildOperacionBorradorPayload(): OperacionBorradorPayload | null {
     const tipo = this.tipoOperacionActual();
     if (tipo === 'entrada') {
-      if (!this.entradaAlmacen() || this.entradaItems().length === 0) return null;
+      if ((this.canOperarStock() && !this.entradaAlmacen()) || this.entradaItems().length === 0) return null;
       return {
-        almacen_id: this.entradaAlmacen(),
+        almacen_id: this.canOperarStock() ? this.entradaAlmacen() : undefined,
         proveedor_id: this.entradaProveedor() || undefined,
         numero_factura: this.entradaFactura() || undefined,
         observaciones: this.entradaObservacion() || undefined,
@@ -387,6 +390,9 @@ export class Operaciones implements OnDestroy {
       cantidad: Number(item.cantidad) || 1,
       precio_compra: Number(item.precio_compra) || 0,
       precio_venta: Number(item.precio_venta) || 0,
+      presentacion_id: item.presentacion_id || null,
+      presentacion_nombre: item.presentacion_nombre || '',
+      factor_unidad_base: Number(item.factor_unidad_base) || 1,
       stock_actual: Number(item.stock_actual) || 0,
       controlar_stock: item.controlar_stock,
       equivalencia_litros: Number(item.equivalencia_litros) || 0,
@@ -419,10 +425,21 @@ export class Operaciones implements OnDestroy {
   }
 
   aprobarOperacionBorrador(borrador: OperacionBorrador) {
-    this.inventarioService.aprobarOperacionBorrador(borrador.id, 'Aprobado para procesamiento').subscribe({
+    const almacenDestinoId = borrador.tipo_operacion === 'entrada'
+      ? (borrador.payload.almacen_id || borrador.almacen_destino_id || (this.operacionBorradorCargadoId() === borrador.id ? this.entradaAlmacen() : ''))
+      : undefined;
+    if (borrador.tipo_operacion === 'entrada' && !almacenDestinoId) {
+      this.toast('Cargue la solicitud y seleccione el almacén destino antes de aprobar', 'error');
+      return;
+    }
+    const payloadConfirmado = borrador.tipo_operacion === 'entrada' && this.operacionBorradorCargadoId() === borrador.id
+      ? this.buildOperacionBorradorPayload() || undefined
+      : undefined;
+    this.inventarioService.aprobarOperacionBorrador(borrador.id, 'Aprobado para procesamiento', almacenDestinoId, payloadConfirmado).subscribe({
       next: () => {
-        this.toast('Solicitud aprobada', 'success');
+        this.toast(borrador.tipo_operacion === 'entrada' ? 'Entrada confirmada' : 'Solicitud aprobada', 'success');
         this.loadOperacionBorradores();
+        this.loadData();
       },
       error: err => this.toast(getErrorMessage(err, 'Error al aprobar solicitud'), 'error'),
     });
@@ -595,7 +612,10 @@ export class Operaciones implements OnDestroy {
     }
 
     // Verificar si ya existe - sumar cantidad
-    const existente = targetItems.find(item => item.producto_id === producto.id);
+    const presentacionCompra = tab === 0 ? this.presentacionCompraDefault(producto) : null;
+    const presentacionTraslado = tab === 2 ? this.presentacionTrasladoDefault(producto) : null;
+    const presentacionSeleccionada = presentacionCompra || presentacionTraslado;
+    const existente = targetItems.find(item => item.producto_id === producto.id && ((tab !== 0 && tab !== 2) || item.presentacion_id === presentacionSeleccionada?.id));
     if (existente) {
       existente.cantidad += 1;
     } else {
@@ -605,6 +625,9 @@ export class Operaciones implements OnDestroy {
       const nuevoItem: ItemOperacion = {
         id: this.generarItemId(),
         producto_id: producto.id,
+        presentacion_id: presentacionSeleccionada?.id || null,
+        presentacion_nombre: presentacionSeleccionada?.nombre,
+        factor_unidad_base: Number(presentacionSeleccionada?.factor_unidad_base || 1),
         codigo: producto.codigo,
         nombre: producto.nombre,
         cantidad: 1,
@@ -638,6 +661,55 @@ export class Operaciones implements OnDestroy {
     }
 
     return true;
+  }
+
+  presentacionesCompra(productoId: string) {
+    const p = this.productos().find(x => x.id === productoId) as any;
+    return (p?.presentaciones || []).filter((pres: any) => pres.esta_activo !== false && pres.permite_compra !== false);
+  }
+
+  presentacionCompraDefault(producto: Producto): any {
+    const presentaciones = ((producto as any).presentaciones || []).filter((pres: any) => pres.esta_activo !== false && pres.permite_compra !== false);
+    return presentaciones.find((pres: any) => pres.es_base) || presentaciones[0] || null;
+  }
+
+  presentacionesTraslado(productoId: string) {
+    const p = this.productos().find(x => x.id === productoId) as any;
+    return (p?.presentaciones || []).filter((pres: any) => pres.esta_activo !== false);
+  }
+
+  presentacionTrasladoDefault(producto: Producto): any {
+    const presentaciones = ((producto as any).presentaciones || []).filter((pres: any) => pres.esta_activo !== false);
+    return presentaciones.find((pres: any) => pres.es_base) || presentaciones[0] || null;
+  }
+
+  onEntradaPresentacionChange(itemId: string, presentacionId: string) {
+    this.entradaItems.update(items => items.map(item => {
+      if (item.id !== itemId) return item;
+      const pres = this.presentacionesCompra(item.producto_id).find((p: any) => p.id === presentacionId);
+      return { ...item, presentacion_id: presentacionId, presentacion_nombre: pres?.nombre, factor_unidad_base: Number(pres?.factor_unidad_base || 1) };
+    }));
+  }
+
+  onTransferenciaPresentacionChange(itemId: string, presentacionId: string) {
+    this.tfItems.update(items => items.map(item => {
+      if (item.id !== itemId) return item;
+      const pres = this.presentacionesTraslado(item.producto_id).find((p: any) => p.id === presentacionId);
+      return { ...item, presentacion_id: presentacionId, presentacion_nombre: pres?.nombre, factor_unidad_base: Number(pres?.factor_unidad_base || 1) };
+    }));
+  }
+
+  cantidadBaseEntrada(item: ItemOperacion): number {
+    return Number((Number(item.cantidad || 0) * Number(item.factor_unidad_base || 1)).toFixed(6));
+  }
+
+  cantidadBaseTransferencia(item: ItemOperacion): number {
+    return Number((Number(item.cantidad || 0) * Number(item.factor_unidad_base || 1)).toFixed(6));
+  }
+
+  costoBaseEntrada(item: ItemOperacion): number {
+    const factor = Number(item.factor_unidad_base || 1);
+    return factor > 0 ? Number((Number(item.precio_compra || 0) / factor).toFixed(6)) : 0;
   }
 
   cerrarSugerencias() {
@@ -795,7 +867,7 @@ export class Operaciones implements OnDestroy {
 
   validarStockTransferencia(item: ItemOperacion): boolean {
     const stock = this.getStock(item.producto_id, this.tfOrigen());
-    return item.cantidad <= stock;
+    return this.cantidadBaseTransferencia(item) <= stock;
   }
 
   onAlmacenSalidaChange() {
@@ -834,7 +906,9 @@ export class Operaciones implements OnDestroy {
       numero_factura: this.entradaFactura() || undefined,
       items: this.entradaItems().map(item => ({
         producto_id: item.producto_id,
+        presentacion_id: item.presentacion_id || undefined,
         cantidad: item.cantidad,
+        cantidad_presentacion: item.cantidad,
         precio_compra: item.precio_compra,
         precio_venta: item.precio_venta,
         actualizar_precios: this.entradaActualizarPrecios(),
@@ -946,7 +1020,9 @@ export class Operaciones implements OnDestroy {
       nota: this.tfNota() || undefined,
       detalles: this.tfItems().map(item => ({
         producto_id: item.producto_id,
-        cantidad: item.cantidad
+        presentacion_id: item.presentacion_id || undefined,
+        cantidad_presentacion: item.cantidad,
+        cantidad: this.cantidadBaseTransferencia(item)
       }))
     };
 
@@ -1133,6 +1209,11 @@ export class Operaciones implements OnDestroy {
   cerrarDetalleHistorial() {
     this.showModalDetalleHist.set(false);
     this.operacionDetalleHist.set(null);
+  }
+
+  tieneTrazabilidadFifo(op: OperacionAgrupada): boolean {
+    const detalles = (op?.detalles || []) as any[];
+    return detalles.some(d => Array.isArray(d?.lotes) && d.lotes.length > 0);
   }
 
   getProductoNombre(id: string): string {

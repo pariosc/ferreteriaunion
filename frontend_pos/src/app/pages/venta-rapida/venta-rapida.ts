@@ -13,7 +13,7 @@ import { MatInputModule } from '@angular/material/input';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
-import { EnviarOrdenRequest, OrdenDestinatario, VentasService, ClienteBusqueda, OrdenEnEsperaResponse } from '../../services/ventas.service';
+import { EnviarOrdenRequest, OrdenDestinatario, VentasService, ClienteBusqueda, OrdenEnEsperaResponse, PosPresentacionCatalogo } from '../../services/ventas.service';
 import { ReportingService } from '../../services/reporting.service';
 import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
@@ -53,6 +53,9 @@ interface Producto {
   codigo_barras?: string;
   imagen_url?: string;
   componentes_venta?: ProductoComponenteVenta[];
+  presentaciones?: PosPresentacionCatalogo[];
+  presentacionSeleccionadaId?: string | null;
+  unidad_base?: string;
 }
 
 interface ProductoComponenteVenta {
@@ -67,7 +70,9 @@ interface CarritoItem {
   posItemId?: string;
   lineId?: string;
   producto: Producto;
+  presentacion?: PosPresentacionCatalogo | null;
   cantidad: number;
+  cantidadBase?: number;
   subtotal: number;
   precioUnitario: number;
   costoUnitario: number;
@@ -276,29 +281,40 @@ export interface OrdenEnEspera {
           [matTooltip]="p.stock === 0 && p.controlar_stock !== false ? 'Sin stock' : (p.controlar_stock === false ? 'Sin control de stock' : '')"
           (click)="agregarAlCarrito(p)">
 
-          <!-- Header: código + imagen -->
+          <!-- Header: código -->
           <div class="product-header">
             <span class="product-code">{{ p.codigo }}</span>
-            <ng-container *ngIf="p.imagen_url; else sinImg">
-              <img [src]="backendUrl + p.imagen_url" class="product-thumb" alt="{{ p.nombre }}" loading="lazy">
-            </ng-container>
-            <ng-template #sinImg>
-              <div class="product-monogram"
-                [style.background]="p.color_pastel || getCategoriaColor(p.categoria)"
-                [style.color]="getCategoriaTextColor(p.categoria)">
-                {{ getInitials(p.nombre) }}
-              </div>
-            </ng-template>
           </div>
+
+          <!-- Imagen banner -->
+          <ng-container *ngIf="p.imagen_url; else sinImg">
+            <img [src]="backendUrl + p.imagen_url" class="product-thumb" alt="{{ p.nombre }}" loading="lazy">
+          </ng-container>
+          <ng-template #sinImg>
+            <div class="product-monogram"
+              [style.background]="p.color_pastel || getCategoriaColor(p.categoria)"
+              [style.color]="getCategoriaTextColor(p.categoria)">
+              {{ getInitials(p.nombre) }}
+            </div>
+          </ng-template>
 
           <!-- Nombre -->
           <span class="product-name">{{ p.nombre }}</span>
           <span class="product-cat">{{ p.categoria }}</span>
+          <select class="presentation-select" *ngIf="(p.presentaciones?.length || 0) > 1"
+            [ngModel]="p.presentacionSeleccionadaId"
+            (click)="$event.stopPropagation()"
+            (ngModelChange)="onPresentacionProductoChange(p, $event)">
+            <option *ngFor="let pres of p.presentaciones" [value]="pres.id">
+              {{ pres.nombre }} · x{{ pres.factor_unidad_base | number:'1.0-6' }} · Bs {{ pres.precio_venta | number:'1.2-2' }}
+            </option>
+          </select>
+          <span class="product-cat" *ngIf="(p.presentaciones?.length || 0) === 1">{{ descripcionPresentacion(p) }}</span>
 
           <!-- Pie: precio + badges derecha -->
           <div class="product-footer">
             <span class="product-price" [class.precio-variable]="p.precio === 0">
-              {{ p.precio > 0 ? 'Bs ' + (usaConversionUnidad(p) ? (p.precio / (p.factor_conversion || 1) | number:'1.2-2') : p.precio) : 'Precio Variable' }}<span class="price-unit" *ngIf="p.precio > 0 && usaConversionUnidad(p)">/{{ p.unidad_venta || 'u' }}</span>
+              {{ p.precio > 0 ? 'Bs ' + (p.precio | number:'1.2-2') : 'Precio Variable' }}<span class="price-unit" *ngIf="p.precio > 0">/{{ presentacionSeleccionada(p)?.nombre || p.unidad }}</span>
             </span>
             <span class="stock-badge servicio-badge" *ngIf="p.controlar_stock === false">∞ LIBRE</span>
             <span class="stock-badge"
@@ -403,6 +419,7 @@ export interface OrdenEnEspera {
           <div class="item-info">
             <div class="item-name-row">
               <span class="item-name">{{ item.producto.nombre }}</span>
+              <span class="item-code" *ngIf="item.presentacion">{{ item.presentacion.nombre }} x{{ item.presentacion.factor_unidad_base | number:'1.0-6' }}</span>
               <span class="item-code" *ngIf="item.esComponenteAuto">Incluido</span>
               <!-- Nota inline para productos de venta libre -->
               <div class="nota-wrap" *ngIf="item.producto.controlar_stock === false">
@@ -1056,6 +1073,24 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     return p.usa_conversion === true && (p.factor_conversion || 1) > 1;
   }
 
+  presentacionSeleccionada(p: Producto): PosPresentacionCatalogo | null {
+    const presentaciones = p.presentaciones || [];
+    return presentaciones.find(x => x.id === p.presentacionSeleccionadaId) || presentaciones.find(x => x.es_base) || presentaciones[0] || null;
+  }
+
+  onPresentacionProductoChange(p: Producto, presentacionId: string, event?: Event) {
+    event?.stopPropagation();
+    p.presentacionSeleccionadaId = presentacionId;
+    const pres = this.presentacionSeleccionada(p);
+    p.precio = Number(pres?.precio_venta) || 0;
+  }
+
+  descripcionPresentacion(p: Producto): string {
+    const pres = this.presentacionSeleccionada(p);
+    if (!pres) return p.unidad || 'unidad';
+    return `${pres.nombre}${pres.factor_unidad_base !== 1 ? ' x' + this.formatCantidad(pres.factor_unidad_base) : ''}`;
+  }
+
   normalizarUnidad(unidad?: string): string {
     const value = (unidad || '').trim().toLowerCase();
     if (value === 'u' || value === 'unidades' || value === 'envase' || value === 'envases' || value === 'galon' || value === 'galón' || value === 'galones' || value === 'caja' || value === 'cajas' || value === 'rollo' || value === 'rollos') return 'unidad';
@@ -1066,6 +1101,8 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   }
 
   cantidadStockRequerida(p: Producto, cantidadVenta: number): number {
+    const pres = this.presentacionSeleccionada(p);
+    if (pres) return Number((cantidadVenta * Number(pres.factor_unidad_base || 1)).toFixed(6));
     if (this.usaConversionUnidad(p) && p.factor_conversion) {
       return Number((cantidadVenta / p.factor_conversion).toFixed(4));
     }
@@ -1087,6 +1124,12 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   }
 
   stockTexto(p: Producto): string {
+    const pres = this.presentacionSeleccionada(p);
+    const baseStock = Number(p.stock || 0);
+    if (pres) {
+      const completos = Math.floor(baseStock / Number(pres.factor_unidad_base || 1));
+      return `${this.formatCantidad(baseStock)} ${p.unidad_base || p.unidad || 'base'}${pres.factor_unidad_base !== 1 ? ` · ${completos} ${pres.nombre}` : ''}`;
+    }
     const n = this.stockParaMostrar(p);
     if (n <= 0) return 'AGOTADO';
     const base = this.formatCantidad(n);
@@ -1112,6 +1155,9 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   }
 
   calcularSubtotalProducto(p: Producto, cantidad: number, precioUnitario: number): number {
+    if (this.presentacionSeleccionada(p)) {
+      return Number((precioUnitario * cantidad).toFixed(2));
+    }
     if (this.usaConversionUnidad(p)) {
       return Number((precioUnitario * cantidad).toFixed(2));
     }
@@ -1498,14 +1544,11 @@ productos = signal<Producto[]>([]);
         forkJoin({
           productos: this.ventasService.getProductos(),
           categorias: this.ventasService.getCategorias(),
-          stock: this.ventasService.getStock(this.selectedAlmacen),
+          catalogo: this.ventasService.getPosCatalogo(this.sucursalContext.id),
           clientes: this.ventasService.getClientes(),
         }).subscribe({
-          next: ({ productos, categorias, stock, clientes }) => {
-            const stockByProduct = new Map<string, number>();
-            for (const s of stock || []) {
-              stockByProduct.set(s.producto_id, Number(s.cantidad) || 0);
-            }
+          next: ({ productos, categorias, catalogo, clientes }) => {
+            const catalogoByProduct = new Map((catalogo || []).map((p: any) => [p.id, p]));
 
             const cats = (categorias || []).map((c: any) => ({
               id: c.id,
@@ -1515,14 +1558,18 @@ productos = signal<Producto[]>([]);
             }));
             this.categorias.set([{ id: 'todos', nombre: 'Todos', color: '#E5E7EB', cantidad: 0 }, ...cats]);
 
-            const prods = (productos || []).map((p: any) => ({
+            const prods = (productos || []).filter((p: any) => catalogoByProduct.has(p.id)).map((p: any) => {
+              const comercial: any = catalogoByProduct.get(p.id) || {};
+              const presentaciones = (comercial.presentaciones || []) as PosPresentacionCatalogo[];
+              const seleccionada = presentaciones.find(x => x.id === p.presentacionSeleccionadaId) || presentaciones.find(x => x.es_base) || presentaciones[0] || null;
+              return ({
               id: p.id,
               codigo: p.codigo,
               nombre: p.nombre,
               color: p.color || '#888888',
-              precio: Number(p.precio_venta) || 0,
+              precio: Number(seleccionada?.precio_venta) || 0,
               costo: Number(p.precio_compra) || 0,
-              stock: stockByProduct.get(p.id) ?? 0,
+              stock: Number(comercial.stock_base) || 0,
               categoria: p.categoria?.nombre || 'Sin categoría',
               color_pastel: p.categoria?.color_pastel || null,
               categoria_id: p.categoria_id,
@@ -1536,7 +1583,11 @@ productos = signal<Producto[]>([]);
               codigo_barras: p.codigo_barras,
               imagen_url: p.imagen_url,
               componentes_venta: p.componentes_venta || [],
-            }));
+              presentaciones,
+              presentacionSeleccionadaId: seleccionada?.id || null,
+              unidad_base: comercial.unidad_base || p.unidad || 'unidad',
+            });
+            });
             this.productos.set(prods);
             this.actualizarConteoCategorias(prods);
             this.clientes.set(clientes || []);
@@ -1615,6 +1666,7 @@ productos = signal<Producto[]>([]);
     const data = {
       carrito: this.carrito.map(item => ({
         producto_id: item.producto.id,
+        presentacion_id: item.presentacion?.id || null,
         cantidad: item.cantidad,
         precioUnitario: item.precioUnitario,
         subtotal: item.subtotal,
@@ -1684,6 +1736,7 @@ productos = signal<Producto[]>([]);
       } as Producto;
 return {
         producto: prod,
+        presentacion: prod.presentaciones?.find(x => x.id === d.presentacion_id) || null,
         cantidad: d.cantidad,
         precioUnitario: d.precioUnitario,
         subtotal: d.subtotal,
@@ -1814,7 +1867,15 @@ return {
         posItemId: item.id,
         lineId: item.line_id || this.makeLineId(),
         producto: prod,
+        presentacion: prod.presentaciones?.find(x => x.id === item.presentacion_id) || (item.presentacion_nombre_snapshot ? {
+          id: item.presentacion_id || '',
+          nombre: item.presentacion_nombre_snapshot,
+          factor_unidad_base: Number(item.factor_unidad_base_snapshot) || 1,
+          precio_venta: Number(item.precio_unitario) || 0,
+          precio_minimo: null,
+        } as PosPresentacionCatalogo : null),
         cantidad: Number(item.cantidad) || 0,
+        cantidadBase: Number(item.cantidad_base) || undefined,
         precioUnitario: Number(item.precio_unitario) || 0,
         subtotal: Number(item.subtotal) || 0,
         costoUnitario: Number(item.costo_unitario) || 0,
@@ -1833,6 +1894,7 @@ return {
   private posItemPayload(item: CarritoItem) {
     return {
       producto_id: item.producto.id,
+      presentacion_id: item.presentacion?.id || item.producto.presentacionSeleccionadaId || null,
       cantidad: item.cantidad,
       costo_unitario: item.costoUnitario || 0,
       precio_unitario: item.precioUnitario,
@@ -2021,8 +2083,9 @@ return {
   }
 
   getCantidadEnCarrito(p: Producto): number {
+    const presId = this.presentacionSeleccionada(p)?.id || null;
     return this.carrito
-      .filter(c => c.producto.id === p.id)
+      .filter(c => c.producto.id === p.id && ((c.presentacion?.id || null) === presId))
       .reduce((sum, c) => sum + c.cantidad, 0);
   }
 
@@ -2100,9 +2163,10 @@ return {
   }
 
   agregarAlCarrito(p: Producto) {
+    const presentacion = this.presentacionSeleccionada(p);
     const delta = this.getPasoCantidad(p);
     const esLineaNueva = p.controlar_stock === false;
-    const item = esLineaNueva ? null : this.carrito.find(c => c.producto.id === p.id);
+    const item = esLineaNueva ? null : this.carrito.find(c => c.producto.id === p.id && ((c.presentacion?.id || null) === (presentacion?.id || null)));
     if (item) {
       const nuevaCant = item.cantidad + delta;
       if (!this.tieneStockDisponible(p, nuevaCant)) {
@@ -2121,10 +2185,13 @@ return {
         this.mostrarToast('Stock máximo alcanzado', 'warning');
         return;
       }
-      const precioUnitario = this.usaConversionUnidad(p) ? (p.precio / (p.factor_conversion || 1)) : p.precio;
+      const precioUnitario = Number(presentacion?.precio_venta ?? p.precio ?? 0);
       const nuevoItem = {
         lineId: this.makeLineId(),
-        producto: p, cantidad: cantidadInicial,
+        producto: p,
+        presentacion,
+        cantidad: cantidadInicial,
+        cantidadBase: this.cantidadStockRequerida(p, cantidadInicial),
         subtotal: this.calcularSubtotalProducto(p, cantidadInicial, precioUnitario), precioUnitario: precioUnitario, costoUnitario: p.costo || 0
       } as CarritoItem;
       this.carrito = [...this.carrito, nuevoItem];
@@ -2142,6 +2209,7 @@ return {
       this.eliminarItem(this.carrito.indexOf(item));
     } else if (this.tieneStockDisponible(item.producto, nueva)) {
       item.cantidad = nueva;
+      item.cantidadBase = this.cantidadStockRequerida(item.producto, nueva);
       item.subtotal = this.calcularSubtotalProducto(item.producto, nueva, item.precioUnitario);
       this.actualizarPosItem(item);
       this.sincronizarComponentesVenta(item);
@@ -2152,6 +2220,7 @@ return {
   setCantidad(item: CarritoItem, cantidad: number) {
     if (this.tieneStockDisponible(item.producto, cantidad)) {
       item.cantidad = cantidad;
+      item.cantidadBase = this.cantidadStockRequerida(item.producto, cantidad);
       item.subtotal = this.calcularSubtotalProducto(item.producto, cantidad, item.precioUnitario);
       this.actualizarPosItem(item);
       this.sincronizarComponentesVenta(item);
@@ -2170,6 +2239,7 @@ return {
     }
     if (this.tieneStockDisponible(item.producto, nueva)) {
       item.cantidad = nueva;
+      item.cantidadBase = this.cantidadStockRequerida(item.producto, nueva);
       item.subtotal = this.calcularSubtotalProducto(item.producto, nueva, item.precioUnitario);
       this.actualizarPosItem(item);
       this.sincronizarComponentesVenta(item);
@@ -2519,8 +2589,41 @@ return {
     barcode = (barcode || '').trim();
     if (!barcode || barcode.length < 3) return;
 
+    const sucursalId = this.sucursalContext.id;
+    if (sucursalId) {
+      this.ventasService.resolverPosBarcode(sucursalId, barcode).subscribe({
+        next: comercial => {
+          const found = this.productos().find(p => p.id === comercial.id);
+          if (!found) return;
+          const pres = comercial.presentaciones?.[0];
+          if (pres) {
+            found.presentaciones = comercial.presentaciones;
+            found.presentacionSeleccionadaId = pres.id;
+            found.precio = Number(pres.precio_venta) || 0;
+            found.stock = Number(comercial.stock_base) || found.stock || 0;
+          }
+          this.agregarAlCarrito(found);
+          this.busqueda = '';
+          this.mostrarToast(`Escaneado: ${found.nombre}${pres ? ' · ' + pres.nombre : ''}`, 'check_circle');
+        },
+        error: () => this._buscarPorBarcodeLocal(barcode),
+      });
+      return;
+    }
+
+    this._buscarPorBarcodeLocal(barcode);
+  }
+
+  private _buscarPorBarcodeLocal(barcode: string) {
+
     const prods = this.productos();
-    let found = prods.find(p => p.codigo_barras && p.codigo_barras.trim() === barcode);
+    let found = prods.find(p => (p.presentaciones || []).some(pr => pr.codigo_barras?.trim() === barcode));
+    if (found) {
+      const pres = (found.presentaciones || []).find(pr => pr.codigo_barras?.trim() === barcode);
+      found.presentacionSeleccionadaId = pres?.id || found.presentacionSeleccionadaId;
+      found.precio = Number(pres?.precio_venta) || found.precio;
+    }
+    if (!found) found = prods.find(p => p.codigo_barras && p.codigo_barras.trim() === barcode);
     if (!found) {
       found = prods.find(p => p.codigo && p.codigo.trim().toLowerCase() === barcode.toLowerCase());
     }

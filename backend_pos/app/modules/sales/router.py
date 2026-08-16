@@ -8,7 +8,7 @@ import json
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import assert_almacen_access, assert_sesion_caja_access, assert_sucursal_access, assert_venta_access, is_admin, require_user_sucursal
+from app.core.scope import assert_almacen_access, assert_catalog_entity_access, assert_cuenta_admin_access, assert_sesion_caja_access, assert_sucursal_access, assert_venta_access, filter_query_by_cuenta, get_target_cuenta_admin_id, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_now, utc_to_local_date, utc_to_local_iso as to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.sales import models, schemas
@@ -32,7 +32,7 @@ def _clamp_limit(limit: int, max_limit: int = 500) -> int:
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
-    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+    if user.rol and (user.rol.nombre or '').lower() in {'admin', 'superadmin'}:
         return True
     perms = getattr(getattr(user, 'rol', None), 'permisos', None)
     if not perms:
@@ -120,6 +120,61 @@ def _get_pos_session(db: Session, session_id: UUID, current_user: Usuario) -> mo
     if session.estado != "abierta":
         raise HTTPException(status_code=400, detail="La sesión POS no está abierta")
     return session
+
+
+def _assert_pos_catalog_item(db: Session, session: models.PosSession, producto_id: UUID, producto_principal_id: UUID | None = None) -> inv_models.Producto:
+    producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == producto_id).first()
+    if not producto:
+        raise HTTPException(status_code=404, detail="Producto no encontrado")
+    if not session.sucursal or producto.cuenta_admin_id != session.sucursal.cuenta_admin_id:
+        raise HTTPException(status_code=400, detail="Producto inválido para la cuenta de la sesión POS")
+    if producto_principal_id:
+        principal = db.query(inv_models.Producto).filter(inv_models.Producto.id == producto_principal_id).first()
+        if not principal or principal.cuenta_admin_id != session.sucursal.cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="Producto principal inválido para la cuenta de la sesión POS")
+    return producto
+
+
+def _build_pos_item_values(db: Session, session: models.PosSession, data, producto_principal_id: UUID | None = None) -> dict:
+    producto, presentacion, precio, precio_minimo = crud._resolver_item_comercial(db, data, session.sucursal_id)
+    if producto_principal_id:
+        principal = db.query(inv_models.Producto).filter(inv_models.Producto.id == producto_principal_id).first()
+        if not principal or principal.cuenta_admin_id != producto.cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="Producto principal inválido para la cuenta de la sesión POS")
+    cantidad_presentacion = Decimal(str(getattr(data, "cantidad_presentacion", None) or data.cantidad))
+    if cantidad_presentacion <= 0:
+        raise HTTPException(status_code=400, detail="La cantidad debe ser mayor a cero")
+    factor = Decimal(str(presentacion.factor_unidad_base))
+    cantidad_base = (cantidad_presentacion * factor).quantize(Decimal("0.000001"))
+    precio_unitario = Decimal("0") if getattr(data, "es_componente_auto", False) else Decimal(str(precio)).quantize(Decimal("0.01"))
+    if not is_admin(session.usuario) and precio_minimo is not None and precio_unitario < Decimal(str(precio_minimo)):
+        raise HTTPException(status_code=400, detail=f"El precio de '{producto.nombre}' no puede ser menor a Bs {float(precio_minimo):,.2f}")
+    return {
+        "producto_id": producto.id,
+        "presentacion_id": presentacion.id,
+        "cantidad": cantidad_presentacion,
+        "cantidad_base": cantidad_base,
+        "factor_unidad_base_snapshot": factor,
+        "presentacion_nombre_snapshot": presentacion.nombre,
+        "costo_unitario": producto.precio_compra or Decimal("0"),
+        "precio_unitario": precio_unitario,
+        "subtotal": (cantidad_presentacion * precio_unitario).quantize(Decimal("0.01")),
+        "nota_adicional": getattr(data, "nota_adicional", None),
+        "codigo_manual": getattr(data, "codigo_manual", None),
+        "cantidad_libre_litros": getattr(data, "cantidad_libre_litros", False) or False,
+        "es_componente_auto": getattr(data, "es_componente_auto", False) or False,
+        "producto_principal_id": producto_principal_id,
+        "componente_desemparejado": getattr(data, "componente_desemparejado", False) or False,
+        "line_id": getattr(data, "line_id", None),
+    }
+
+
+def _assert_pos_cliente(db: Session, session: models.PosSession, cliente_id: UUID | None) -> None:
+    if not cliente_id:
+        return
+    cliente = db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
+    if not cliente or not session.sucursal or cliente.cuenta_admin_id != session.sucursal.cuenta_admin_id:
+        raise HTTPException(status_code=400, detail="Cliente inválido para la cuenta de la sesión POS")
 
 
 def _check_pos_version(session: models.PosSession, version: Optional[int]):
@@ -256,25 +311,10 @@ def agregar_pos_session_item(
 ):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
     session = _get_pos_session(db, session_id, current_user)
-    producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == data.producto_id).first()
-    if not producto:
-        raise HTTPException(status_code=404, detail="Producto no encontrado")
-    if not is_admin(current_user):
-        _validar_precio_minimo_item(producto, data.precio_unitario, db)
+    values = _build_pos_item_values(db, session, data, data.producto_principal_id)
     item = models.PosSessionItem(
         session_id=session.id,
-        producto_id=data.producto_id,
-        cantidad=data.cantidad,
-        costo_unitario=data.costo_unitario or Decimal("0"),
-        precio_unitario=data.precio_unitario,
-        subtotal=data.subtotal,
-        nota_adicional=data.nota_adicional,
-        codigo_manual=data.codigo_manual,
-        cantidad_libre_litros=data.cantidad_libre_litros or False,
-        es_componente_auto=data.es_componente_auto or False,
-        producto_principal_id=data.producto_principal_id,
-        componente_desemparejado=data.componente_desemparejado or False,
-        line_id=data.line_id,
+        **values,
     )
     db.add(item)
     _touch_pos_session(session)
@@ -303,10 +343,23 @@ def actualizar_pos_session_item(
     if not item:
         raise HTTPException(status_code=404, detail="Item no encontrado")
     values = data.model_dump(exclude_unset=True, exclude={"version"})
-    if "precio_unitario" in values and not is_admin(current_user):
-        producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == item.producto_id).first()
-        if producto:
-            _validar_precio_minimo_item(producto, values["precio_unitario"], db)
+    if "cantidad" in values or "presentacion_id" in values:
+        merged = schemas.PosSessionItemCreate(
+            producto_id=item.producto_id,
+            presentacion_id=values.get("presentacion_id", item.presentacion_id),
+            cantidad=values.get("cantidad", item.cantidad),
+            nota_adicional=values.get("nota_adicional", item.nota_adicional),
+            codigo_manual=values.get("codigo_manual", item.codigo_manual),
+            cantidad_libre_litros=values.get("cantidad_libre_litros", item.cantidad_libre_litros),
+            es_componente_auto=values.get("es_componente_auto", item.es_componente_auto),
+            producto_principal_id=values.get("producto_principal_id", item.producto_principal_id),
+            componente_desemparejado=values.get("componente_desemparejado", item.componente_desemparejado),
+            line_id=item.line_id,
+            precio_unitario=item.precio_unitario,
+            subtotal=item.subtotal,
+        )
+        values.update(_build_pos_item_values(db, session, merged, merged.producto_principal_id))
+    values.pop("cantidad_presentacion", None)
     for key, value in values.items():
         setattr(item, key, value)
     item.actualizado_en = utc_now()
@@ -378,22 +431,16 @@ def reemplazar_pos_session(
 
     producto_ids = {item.producto_id for item in data.items}
     if producto_ids:
-        existentes = {
-            p.id for p in db.query(inv_models.Producto.id).filter(inv_models.Producto.id.in_(producto_ids)).all()
-        }
-        faltantes = producto_ids - existentes
-        if faltantes:
-            raise HTTPException(status_code=404, detail="Uno o más productos no existen")
+        for item in data.items:
+            _build_pos_item_values(db, session, item, item.producto_principal_id)
+    _assert_pos_cliente(db, session, data.cliente_id)
 
     if not is_admin(current_user):
         total_bruto = sum((item.subtotal or Decimal("0")) for item in data.items)
         descuento = data.descuento or Decimal("0")
         _validar_descuento_maximo(descuento, data.descuento_tipo or "bs", total_bruto, db)
-        productos_map = {p.id: p for p in db.query(inv_models.Producto).filter(inv_models.Producto.id.in_(producto_ids)).all()}
         for item in data.items:
-            producto = productos_map.get(item.producto_id)
-            if producto:
-                _validar_precio_minimo_item(producto, item.precio_unitario, db)
+            _build_pos_item_values(db, session, item, item.producto_principal_id)
 
     db.query(models.PosSessionItem).filter(models.PosSessionItem.session_id == session.id).delete()
     session.cliente_id = data.cliente_id
@@ -402,20 +449,10 @@ def reemplazar_pos_session(
     session.descuento_tipo = data.descuento_tipo or "bs"
 
     for item in data.items:
+        values = _build_pos_item_values(db, session, item, item.producto_principal_id)
         db.add(models.PosSessionItem(
             session_id=session.id,
-            producto_id=item.producto_id,
-            cantidad=item.cantidad,
-            costo_unitario=item.costo_unitario or Decimal("0"),
-            precio_unitario=item.precio_unitario,
-            subtotal=item.subtotal,
-            nota_adicional=item.nota_adicional,
-            codigo_manual=item.codigo_manual,
-            cantidad_libre_litros=item.cantidad_libre_litros or False,
-            es_componente_auto=item.es_componente_auto or False,
-            producto_principal_id=item.producto_principal_id,
-            componente_desemparejado=item.componente_desemparejado or False,
-            line_id=item.line_id,
+            **values,
         ))
 
     _touch_pos_session(session)
@@ -462,9 +499,8 @@ def cobrar_pos_session(
     if not is_admin(current_user):
         _validar_descuento_maximo(descuento, session.descuento_tipo or "bs", total_bruto, db)
         for item in session.items:
-            producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == item.producto_id).first()
-            if producto:
-                _validar_precio_minimo_item(producto, item.precio_unitario, db)
+            producto = _assert_pos_catalog_item(db, session, item.producto_id, item.producto_principal_id)
+            _validar_precio_minimo_item(producto, item.precio_unitario, db)
 
     total = total_bruto
     if descuento > 0:
@@ -487,7 +523,12 @@ def cobrar_pos_session(
         detalles=[
             schemas.DetalleVentaCreate(
                 producto_id=item.producto_id,
+                presentacion_id=item.presentacion_id,
                 cantidad=item.cantidad,
+                cantidad_presentacion=item.cantidad,
+                cantidad_base=item.cantidad_base,
+                factor_unidad_base_snapshot=item.factor_unidad_base_snapshot,
+                presentacion_nombre_snapshot=item.presentacion_nombre_snapshot,
                 costo_unitario=item.costo_unitario,
                 precio_unitario=item.precio_unitario,
                 subtotal=item.subtotal,
@@ -525,7 +566,7 @@ def cobrar_pos_session(
 @router.get("/clientes", response_model=List[schemas.Cliente])
 def listar_clientes(q: Optional[str] = None, incluir_inactivos: bool = False, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas", "clientes", "personas"], "No autorizado: clientes_leer")
-    query = db.query(models.Cliente)
+    query = filter_query_by_cuenta(db.query(models.Cliente), models.Cliente, current_user)
     if not incluir_inactivos:
         query = query.filter(models.Cliente.esta_activo == True)
     if q and q.strip():
@@ -534,18 +575,117 @@ def listar_clientes(q: Optional[str] = None, incluir_inactivos: bool = False, db
         )
     return query.order_by(models.Cliente.nombre_completo.asc()).all()
 
+
+def _pos_catalog_rows(db: Session, sucursal_id: UUID, barcode: str | None = None):
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    almacen_id = sucursal.almacen_principal_id
+    if not almacen_id:
+        almacen = db.query(inv_models.Almacen).filter(
+            inv_models.Almacen.sucursal_id == sucursal_id,
+            inv_models.Almacen.esta_activo == True,
+        ).order_by(inv_models.Almacen.creado_en.asc(), inv_models.Almacen.id.asc()).first()
+        almacen_id = almacen.id if almacen else None
+    query = db.query(
+        inv_models.Producto,
+        inv_models.ProductoPresentacion,
+        inv_models.SucursalPresentacionPrecio,
+        inv_models.Stock.cantidad.label("stock_base"),
+    ).join(
+        inv_models.SucursalProducto,
+        inv_models.SucursalProducto.producto_id == inv_models.Producto.id,
+    ).join(
+        inv_models.ProductoPresentacion,
+        inv_models.ProductoPresentacion.producto_id == inv_models.Producto.id,
+    ).join(
+        inv_models.SucursalPresentacionPrecio,
+        inv_models.SucursalPresentacionPrecio.presentacion_id == inv_models.ProductoPresentacion.id,
+    ).outerjoin(
+        inv_models.Stock,
+        (inv_models.Stock.producto_id == inv_models.Producto.id) & (inv_models.Stock.almacen_id == almacen_id),
+    ).filter(
+        inv_models.Producto.cuenta_admin_id == sucursal.cuenta_admin_id,
+        inv_models.Producto.esta_activo == True,
+        inv_models.SucursalProducto.sucursal_id == sucursal_id,
+        inv_models.SucursalProducto.esta_habilitado_venta == True,
+        inv_models.ProductoPresentacion.esta_activo == True,
+        inv_models.ProductoPresentacion.permite_venta == True,
+        inv_models.SucursalPresentacionPrecio.sucursal_id == sucursal_id,
+        inv_models.SucursalPresentacionPrecio.esta_activo == True,
+    )
+    if barcode:
+        query = query.filter(inv_models.ProductoPresentacion.codigo_barras == barcode)
+    return query.order_by(inv_models.Producto.nombre.asc(), inv_models.ProductoPresentacion.orden_visual.asc()).all()
+
+
+def _format_pos_catalog(rows):
+    productos = {}
+    for producto, presentacion, precio, stock_base in rows:
+        entry = productos.setdefault(str(producto.id), {
+            "id": str(producto.id),
+            "codigo": producto.codigo,
+            "nombre": producto.nombre,
+            "imagen_url": producto.imagen_url,
+            "unidad_base": producto.unidad or "unidad",
+            "stock_base": float(stock_base or 0),
+            "presentaciones": [],
+        })
+        entry["presentaciones"].append({
+            "id": str(presentacion.id),
+            "nombre": presentacion.nombre,
+            "abreviatura": presentacion.abreviatura,
+            "factor_unidad_base": float(presentacion.factor_unidad_base),
+            "codigo_barras": presentacion.codigo_barras,
+            "precio_venta": float(precio.precio_venta),
+            "precio_minimo": float(precio.precio_minimo) if precio.precio_minimo is not None else None,
+            "es_base": bool(presentacion.es_base),
+        })
+    return list(productos.values())
+
+
+@router.get("/pos/catalogo")
+def catalogo_pos(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    if not is_admin(current_user):
+        user_sucursal = require_user_sucursal(current_user)
+        if str(user_sucursal) != str(sucursal_id):
+            raise HTTPException(status_code=403, detail="No autorizado para esta sucursal")
+    else:
+        assert_sucursal_access(current_user, sucursal_id)
+    return _format_pos_catalog(_pos_catalog_rows(db, sucursal_id))
+
+
+@router.get("/pos/barcode/{barcode}")
+def resolver_barcode_pos(barcode: str, sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    if not is_admin(current_user):
+        user_sucursal = require_user_sucursal(current_user)
+        if str(user_sucursal) != str(sucursal_id):
+            raise HTTPException(status_code=403, detail="No autorizado para esta sucursal")
+    else:
+        assert_sucursal_access(current_user, sucursal_id)
+    productos = _format_pos_catalog(_pos_catalog_rows(db, sucursal_id, barcode=barcode))
+    if not productos:
+        raise HTTPException(status_code=404, detail="Código de barras no encontrado o no habilitado en esta tienda")
+    if len(productos) != 1 or len(productos[0]["presentaciones"]) != 1:
+        raise HTTPException(status_code=409, detail="Código de barras ambiguo")
+    return productos[0]
+
 @router.get("/clientes/{cliente_id}", response_model=schemas.Cliente)
 def obtener_cliente(cliente_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas", "clientes", "personas"], "No autorizado: clientes_leer")
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    assert_catalog_entity_access(current_user, cliente, "cliente")
     return cliente
 
 @router.post("/clientes", response_model=schemas.Cliente, status_code=status.HTTP_201_CREATED)
 def crear_cliente(data: schemas.ClienteCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     if not _has_any_perm(current_user, ["ventas"]):
         _require_module_action(current_user, ["clientes", "personas"], "editar", "No autorizado: clientes_crear")
+    data.cuenta_admin_id = get_target_cuenta_admin_id(current_user, data.cuenta_admin_id)
     cliente = crud.crear_cliente(db, data)
     background_tasks.add_task(manager.broadcast, "cliente_creado", {"cliente_id": str(cliente.id), "usuario_id": str(current_user.id)})
     return cliente
@@ -556,7 +696,10 @@ def actualizar_cliente(cliente_id: UUID, data: schemas.ClienteUpdate, background
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
-    for key, value in data.model_dump(exclude_unset=True).items():
+    assert_catalog_entity_access(current_user, cliente, "cliente")
+    update_data = data.model_dump(exclude_unset=True)
+    update_data.pop('cuenta_admin_id', None)
+    for key, value in update_data.items():
         setattr(cliente, key, value)
     db.commit()
     db.refresh(cliente)
@@ -569,6 +712,7 @@ def toggle_cliente_activo(cliente_id: UUID, background_tasks: BackgroundTasks, d
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    assert_catalog_entity_access(current_user, cliente, "cliente")
     cliente.esta_activo = not cliente.esta_activo
     db.commit()
     db.refresh(cliente)
@@ -581,6 +725,7 @@ def eliminar_cliente(cliente_id: UUID, background_tasks: BackgroundTasks, db: Se
     cliente = crud.get_cliente(db, cliente_id)
     if not cliente:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    assert_catalog_entity_access(current_user, cliente, "cliente")
     cliente.esta_activo = False
     db.commit()
     background_tasks.add_task(manager.broadcast, "cliente_eliminado", {"cliente_id": str(cliente_id), "usuario_id": str(current_user.id)})
@@ -595,6 +740,26 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
         assert_sucursal_access(current_user, data.sucursal_id)
     if data.almacen_id:
         assert_almacen_access(db, current_user, data.almacen_id)
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == data.sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    almacen_id = data.almacen_id or sucursal.almacen_principal_id
+    almacen = db.query(inv_models.Almacen).filter(inv_models.Almacen.id == almacen_id).first() if almacen_id else None
+    if not almacen or almacen.cuenta_admin_id != sucursal.cuenta_admin_id:
+        raise HTTPException(status_code=400, detail="Almacén inválido para la cuenta de la venta")
+    if data.cliente_id:
+        cliente = db.query(models.Cliente).filter(models.Cliente.id == data.cliente_id).first()
+        if not cliente or cliente.cuenta_admin_id != sucursal.cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="Cliente inválido para la cuenta de la venta")
+    for detalle in data.detalles:
+        producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == detalle.producto_id).first()
+        if not producto or producto.cuenta_admin_id != sucursal.cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="Producto inválido para la cuenta de la venta")
+        if detalle.producto_principal_id:
+            principal = db.query(inv_models.Producto).filter(inv_models.Producto.id == detalle.producto_principal_id).first()
+            if not principal or principal.cuenta_admin_id != sucursal.cuenta_admin_id:
+                raise HTTPException(status_code=400, detail="Producto principal inválido para la cuenta de la venta")
     venta = crud.crear_venta(db, data, current_user.id)
     background_tasks.add_task(manager.broadcast, "venta_creada", {"venta_id": str(venta.id)})
     for n in notificar_admins(
@@ -768,8 +933,15 @@ def listar_ventas(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_leer")
-    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
-    if not es_admin:
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if sucursal_id:
+            sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id and sucursal_id != current_user.sucursal_id:
             raise HTTPException(status_code=403, detail="Solo puede consultar ventas de su sucursal asignada")
         sucursal_id = require_user_sucursal(current_user)
@@ -780,6 +952,8 @@ def listar_ventas(
     )
     if sucursal_id:
         query = query.filter(models.Venta.sucursal_id == sucursal_id)
+    elif not is_superadmin(current_user):
+        query = query.join(inv_models.Sucursal, models.Venta.sucursal_id == inv_models.Sucursal.id).filter(inv_models.Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
     if fecha_inicio:
         local_start, _ = local_to_utc_range(fecha_inicio)
         query = query.filter(models.Venta.creado_en >= local_start)
@@ -847,7 +1021,7 @@ def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: U
     ).filter(models.Venta.id == venta_id).first()
     if not venta:
         raise HTTPException(status_code=404, detail="Venta no encontrada")
-    assert_sucursal_access(current_user, venta.sucursal_id)
+    assert_venta_access(db, current_user, venta_id)
     
     result = {
         **schemas.Venta.model_validate(venta).model_dump(),
@@ -910,7 +1084,7 @@ def anular_venta(
 
         stock_antes = float(stock.cantidad) if stock else 0
 
-        cantidad_stock = crud._cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
+        cantidad_stock = Decimal(str(detalle.cantidad_base)) if getattr(detalle, "cantidad_base", None) is not None else crud._cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
 
         if producto and producto.controlar_stock and stock:
             stock.cantidad = Decimal(str(stock_antes + float(cantidad_stock)))
@@ -968,8 +1142,14 @@ def anular_venta(
 @router.post("/sesiones-caja", response_model=schemas.SesionCajaSchema, status_code=status.HTTP_201_CREATED)
 def abrir_caja(data: schemas.SesionCajaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["caja"], "caja_abrir", "No autorizado: caja_abrir")
-    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
-    if not es_admin:
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == data.sucursal_id).first()
+        if not sucursal:
+            raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+        assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if not current_user.sucursal_id:
             raise HTTPException(status_code=403, detail="El usuario no tiene sucursal asignada")
         if current_user.sucursal_id != data.sucursal_id:
@@ -997,6 +1177,10 @@ def abrir_caja(data: schemas.SesionCajaCreate, background_tasks: BackgroundTasks
 @router.get("/sesiones-caja/activa", response_model=schemas.SesionCajaSchema | None)
 def sesion_activa(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
     assert_sucursal_access(current_user, sucursal_id)
     sesion = crud.get_sesion_caja_abierta(db, sucursal_id, current_user.id)
     if not sesion:
@@ -1019,6 +1203,10 @@ def sesion_activa(sucursal_id: UUID, db: Session = Depends(get_db), current_user
 @router.get("/sesiones-caja/activas", response_model=List[schemas.SesionCajaSchema])
 def sesiones_activas(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
     assert_sucursal_access(current_user, sucursal_id)
     sesiones = crud.get_sesiones_caja_abiertas(db, sucursal_id)
     resultado = []
@@ -1065,6 +1253,10 @@ def _calcular_resumen_caja(db: Session, sesion_id: UUID) -> dict:
 @router.get("/sesiones-caja/activas-resumen", response_model=List[schemas.SesionCajaConResumen])
 def sesiones_activas_con_resumen(sucursal_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
     assert_sucursal_access(current_user, sucursal_id)
     sesiones = crud.get_sesiones_caja_abiertas(db, sucursal_id)
     resultado = []
@@ -1317,7 +1509,15 @@ def obtener_reporte_ventas_diarias(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["reportes", "ventas"], "No autorizado: reportes")
-    if not is_admin(current_user):
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if sucursal_id:
+            sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id and sucursal_id != current_user.sucursal_id:
             raise HTTPException(status_code=403, detail="Solo puede consultar reportes de su sucursal asignada")
         sucursal_id = require_user_sucursal(current_user)
@@ -1353,6 +1553,8 @@ def obtener_reporte_ventas_diarias(
     # Apply sucursal filter if provided
     if sucursal_id:
         query = query.filter(models.Sucursal.id == sucursal_id)
+    elif not is_superadmin(current_user):
+        query = query.filter(models.Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
     
     # Execute query and get results
     results = query.all()
@@ -1441,8 +1643,16 @@ def historial_cajas(skip: int = 0, limit: int = 100, sucursal_id: Optional[UUID]
     db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     from app.modules.inventory.models import Sucursal
 
-    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
-    if not es_admin:
+    es_admin = is_admin(current_user) or is_superadmin(current_user)
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        if sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id and sucursal_id != current_user.sucursal_id:
             raise HTTPException(status_code=403, detail="Solo puede consultar historial de caja de su sucursal asignada")
         sucursal_id = require_user_sucursal(current_user)
@@ -1452,6 +1662,8 @@ def historial_cajas(skip: int = 0, limit: int = 100, sucursal_id: Optional[UUID]
         query = query.filter(models.SesionCaja.usuario_id == current_user.id)
     if sucursal_id:
         query = query.filter(models.SesionCaja.sucursal_id == sucursal_id)
+    elif not is_superadmin(current_user):
+        query = query.filter(Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
     if fecha_desde:
         s, _ = local_to_utc_range(fecha_desde)
         query = query.filter(models.SesionCaja.apertura_en >= s)
@@ -1532,8 +1744,17 @@ def listar_devoluciones(
     current_user: Usuario = Depends(get_current_user)
 ):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
-    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
-    if not es_admin:
+    cuenta_admin_id = None
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        cuenta_admin_id = require_user_cuenta_admin(current_user)
+        if sucursal_id:
+            sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+            if not sucursal:
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
+    else:
         if sucursal_id and sucursal_id != current_user.sucursal_id:
             raise HTTPException(status_code=403, detail="Solo puede consultar devoluciones de su sucursal asignada")
         sucursal_id = require_user_sucursal(current_user)
@@ -1547,6 +1768,7 @@ def listar_devoluciones(
         skip=skip,
         limit=limit,
         venta_id=venta_id,
+        cuenta_admin_id=cuenta_admin_id,
     )
 
     result = []
@@ -1583,6 +1805,7 @@ def obtener_devolucion(devolucion_id: UUID, db: Session = Depends(get_db), curre
 
     if not d:
         raise HTTPException(status_code=404, detail="Devolución no encontrada")
+    assert_cuenta_admin_access(current_user, d.sucursal.cuenta_admin_id if d.sucursal else None)
     assert_sucursal_access(current_user, d.sucursal_id)
 
     detalles = []

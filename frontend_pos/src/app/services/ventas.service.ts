@@ -5,6 +5,7 @@ import { CacheInvalidationService } from './cache-invalidation.service';
 
 export interface ItemVenta {
   producto_id: string;
+  presentacion_id?: string | null;
   nombre?: string;
   cantidad: number;
   costo_unitario?: number;
@@ -12,6 +13,27 @@ export interface ItemVenta {
   subtotal: number;
   nota_adicional?: string;
   codigo_manual?: string;
+}
+
+export interface PosPresentacionCatalogo {
+  id: string;
+  nombre: string;
+  abreviatura?: string | null;
+  factor_unidad_base: number;
+  codigo_barras?: string | null;
+  precio_venta: number;
+  precio_minimo?: number | null;
+  es_base?: boolean;
+}
+
+export interface PosProductoCatalogo {
+  id: string;
+  codigo: string;
+  nombre: string;
+  imagen_url?: string | null;
+  unidad_base: string;
+  stock_base: number;
+  presentaciones: PosPresentacionCatalogo[];
 }
 
 export interface VentaRequest {
@@ -56,7 +78,14 @@ export interface Venta {
 
 export interface VentaDetalle {
   producto_id: string;
+  presentacion_id?: string | null;
   producto_nombre?: string;
+  producto_nombre_snapshot?: string | null;
+  producto_codigo_snapshot?: string | null;
+  presentacion_nombre_snapshot?: string | null;
+  factor_unidad_base_snapshot?: number | null;
+  cantidad_presentacion?: number | null;
+  cantidad_base?: number | null;
   cantidad: number;
   precio_unitario: number;
   subtotal: number;
@@ -155,6 +184,16 @@ export class VentasService {
     return this.productos$ ??= this.http.get<any[]>(`${this.invUrl}/productos`).pipe(shareReplay(1));
   }
 
+  getPosCatalogo(sucursalId: string): Observable<PosProductoCatalogo[]> {
+    const params = new HttpParams().set('sucursal_id', sucursalId);
+    return this.http.get<PosProductoCatalogo[]>(`${this.apiUrl}/pos/catalogo`, { params });
+  }
+
+  resolverPosBarcode(sucursalId: string, barcode: string): Observable<PosProductoCatalogo> {
+    const params = new HttpParams().set('sucursal_id', sucursalId);
+    return this.http.get<PosProductoCatalogo>(`${this.apiUrl}/pos/barcode/${encodeURIComponent(barcode)}`, { params });
+  }
+
   getStock(almacenId?: string): Observable<any[]> {
     const key = almacenId || 'all';
     if (!this.stockCache.has(key)) {
@@ -203,6 +242,7 @@ export class VentasService {
       metodo_pago: venta.metodo_pago,
       detalles: venta.detalles.map(d => ({
         producto_id: d.producto_id,
+        presentacion_id: d.presentacion_id || undefined,
         cantidad: d.cantidad,
         costo_unitario: d.costo_unitario,
         precio_unitario: d.precio_unitario,

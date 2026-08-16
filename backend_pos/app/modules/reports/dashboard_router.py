@@ -8,7 +8,7 @@ import json
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import require_user_sucursal
+from app.core.scope import assert_cuenta_admin_access, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.timezone import TZ, local_day_to_utc_range, utc_now
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
-    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+    if user.rol and (user.rol.nombre or '').lower() in {'admin', 'superadmin'}:
         return True
     perms = getattr(getattr(user, 'rol', None), 'permisos', None)
     if not perms:
@@ -324,7 +324,7 @@ def get_dashboard(
     current_user: Usuario = Depends(get_current_user),
 ):
     _require_any_perm(current_user, ["dashboard"], "No autorizado: dashboard")
-    es_admin = bool(current_user.rol and (current_user.rol.nombre or '').lower() == 'admin')
+    es_admin = is_admin(current_user) or is_superadmin(current_user)
     custom_start, custom_end = _parse_custom_range(desde, hasta)
     if custom_start and custom_end:
         start, end = custom_start, custom_end
@@ -345,8 +345,16 @@ def get_dashboard(
         group_unit = {"today": "day", "week": "day", "month": "week", "year": "month"}[period]
 
     selected_sucursal_id = None
-    if es_admin:
+    if is_superadmin(current_user):
         selected_sucursal_id = sucursal_id
+    elif is_admin(current_user):
+        selected_sucursal_id = sucursal_id
+        if selected_sucursal_id:
+            sucursal = db.query(Sucursal).filter(Sucursal.id == selected_sucursal_id).first()
+            if not sucursal:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+            assert_cuenta_admin_access(current_user, sucursal.cuenta_admin_id)
     else:
         selected_sucursal_id = str(require_user_sucursal(current_user))
 
@@ -357,7 +365,10 @@ def get_dashboard(
         ).all()
         almacen_ids = [a.id for a in almacenes]
     else:
-        almacenes = db.query(Almacen).filter(Almacen.esta_activo == True).all()
+        query_almacenes = db.query(Almacen).filter(Almacen.esta_activo == True)
+        if not is_superadmin(current_user):
+            query_almacenes = query_almacenes.filter(Almacen.cuenta_admin_id == require_user_cuenta_admin(current_user))
+        almacenes = query_almacenes.all()
         almacen_ids = [a.id for a in almacenes]
 
     if not almacen_ids:

@@ -15,6 +15,7 @@ from app.core.seed import seed_permisos
 from app.core.websocket_manager import manager
 from app.modules.auth import models, schemas
 from app.modules.inventory.models import Sucursal
+from app.core.scope import assert_cuenta_admin_access, assert_superadmin, is_admin, is_superadmin, require_user_cuenta_admin
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -30,7 +31,7 @@ MAX_IP_LOGIN_ATTEMPTS = 20
 
 def _has_any_perm(user: models.Usuario, required: list[str]) -> bool:
     # Admin bypass
-    if user.rol and (user.rol.nombre or '').lower() == 'admin':
+    if user.rol and (user.rol.nombre or '').lower() in {'admin', 'superadmin'}:
         return True
     if not user.rol or not getattr(user.rol, 'permisos', None):
         return False
@@ -209,6 +210,14 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
     # El usuario debe cambiarla en su primer ingreso.
     debe_cambiar = True
     
+    cuenta_admin_id = usuario.cuenta_admin_id if is_superadmin(current_user) else require_user_cuenta_admin(current_user)
+    if usuario.sucursal_id:
+        sucursal = db.query(Sucursal).filter(Sucursal.id == usuario.sucursal_id).first()
+        if not sucursal:
+            raise HTTPException(status_code=400, detail="Sucursal no encontrada")
+        if sucursal.cuenta_admin_id != cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="La sucursal no pertenece a la cuenta administradora del usuario")
+
     db_usuario = models.Usuario(
         nombre_usuario=usuario.nombre_usuario,
         nombre_completo=usuario.nombre_completo,
@@ -217,6 +226,7 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
         direccion=usuario.direccion,
         password_hash=get_password_hash(temp_password),
         rol_id=usuario.rol_id,
+        cuenta_admin_id=cuenta_admin_id,
         sucursal_id=usuario.sucursal_id,
         debe_cambiar_password=debe_cambiar
     )
@@ -232,6 +242,7 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
         "telefono": db_usuario.telefono,
         "direccion": db_usuario.direccion,
         "rol_id": db_usuario.rol_id,
+        "cuenta_admin_id": db_usuario.cuenta_admin_id,
         "sucursal_id": db_usuario.sucursal_id,
         "esta_activo": db_usuario.esta_activo,
         "debe_cambiar_password": db_usuario.debe_cambiar_password,
@@ -243,7 +254,10 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
 @router.get("/usuarios", response_model=List[schemas.Usuario])
 def listar_usuarios(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_perm(current_user, "personas", "No autorizado: usuarios")
-    return db.query(models.Usuario).offset(0).limit(100).all()
+    query = db.query(models.Usuario)
+    if not is_superadmin(current_user):
+        query = query.filter(models.Usuario.cuenta_admin_id == require_user_cuenta_admin(current_user))
+    return query.offset(0).limit(100).all()
 
 @router.get("/usuarios/con-rol", response_model=List[schemas.UsuarioConRol])
 def listar_usuarios_con_rol(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
@@ -252,7 +266,10 @@ def listar_usuarios_con_rol(db: Session = Depends(get_db), current_user: models.
     usuarios = db.query(models.Usuario).options(
         selectinload(models.Usuario.rol).selectinload(models.Rol.permisos),
         selectinload(models.Usuario.sucursal)
-    ).offset(0).limit(100).all()
+    )
+    if not is_superadmin(current_user):
+        usuarios = usuarios.filter(models.Usuario.cuenta_admin_id == require_user_cuenta_admin(current_user))
+    usuarios = usuarios.offset(0).limit(100).all()
 
     # Convert to schema-compatible format
     result = []
@@ -265,6 +282,7 @@ def listar_usuarios_con_rol(db: Session = Depends(get_db), current_user: models.
             "telefono": u.telefono,
             "direccion": u.direccion,
             "rol_id": str(u.rol_id),
+            "cuenta_admin_id": str(u.cuenta_admin_id) if u.cuenta_admin_id else None,
             "sucursal_id": str(u.sucursal_id) if u.sucursal_id else None,
             "esta_activo": u.esta_activo,
             "debe_cambiar_password": u.debe_cambiar_password,
@@ -295,6 +313,8 @@ def listar_usuarios_con_rol(db: Session = Depends(get_db), current_user: models.
 def listar_sucursales(incluir_inactivos: bool = False, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["personas", "sucursales"], "No autorizado: sucursales")
     query = db.query(Sucursal)
+    if not is_superadmin(current_user):
+        query = query.filter(Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
     if not incluir_inactivos:
         query = query.filter(Sucursal.esta_activo == True)
     sucursales = query.all()
@@ -306,6 +326,7 @@ def obtener_usuario(usuario_id: UUID, db: Session = Depends(get_db), current_use
     usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    assert_cuenta_admin_access(current_user, usuario.cuenta_admin_id)
     return usuario
 
 @router.put("/usuarios/{usuario_id}", response_model=schemas.Usuario)
@@ -315,14 +336,18 @@ def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, backgro
     db_usuario = db.query(models.Usuario).options(selectinload(models.Usuario.rol)).filter(models.Usuario.id == usuario_id).first()
     if not db_usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    assert_cuenta_admin_access(current_user, db_usuario.cuenta_admin_id)
     
     # Verificar si el usuario objetivo es admin (proteger edición)
     if db_usuario.rol and db_usuario.rol.nombre == "admin":
         # Solo permitir si el usuario actual también es admin
-        if not (current_user.rol and current_user.rol.nombre == "admin"):
+        if not (is_admin(current_user) or is_superadmin(current_user)):
             raise HTTPException(status_code=403, detail="Solo un administrador puede modificar a otro administrador")
     
-    for key, value in usuario.model_dump(exclude_unset=True).items():
+    data = usuario.model_dump(exclude_unset=True)
+    if not is_superadmin(current_user):
+        data.pop('cuenta_admin_id', None)
+    for key, value in data.items():
         setattr(db_usuario, key, value)
     
     db.commit()
@@ -336,10 +361,11 @@ def eliminar_usuario(usuario_id: UUID, background_tasks: BackgroundTasks, db: Se
     db_usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not db_usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    assert_cuenta_admin_access(current_user, db_usuario.cuenta_admin_id)
     
     # Verificar si el usuario objetivo es admin
     usuario_es_admin = db_usuario.rol and db_usuario.rol.nombre == "admin"
-    current_es_admin = current_user.rol and current_user.rol.nombre == "admin"
+    current_es_admin = is_admin(current_user) or is_superadmin(current_user)
     
     if usuario_es_admin and not current_es_admin:
         raise HTTPException(status_code=403, detail="Solo un administrador puede eliminar a otro administrador")
@@ -359,13 +385,14 @@ def toggle_activo(usuario_id: UUID, background_tasks: BackgroundTasks, db: Sessi
     usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    assert_cuenta_admin_access(current_user, usuario.cuenta_admin_id)
     
     if usuario.id == current_user.id:
         raise HTTPException(status_code=400, detail="No puedes desactivar tu propia cuenta")
     
     # Verificar si el usuario objetivo es admin
     usuario_es_admin = usuario.rol and usuario.rol.nombre == "admin"
-    current_es_admin = current_user.rol and current_user.rol.nombre == "admin"
+    current_es_admin = is_admin(current_user) or is_superadmin(current_user)
     
     if usuario_es_admin and not current_es_admin:
         raise HTTPException(status_code=403, detail="Solo un administrador puede cambiar el estado de otro administrador")
@@ -384,8 +411,7 @@ def listar_roles(db: Session = Depends(get_db), current_user: models.Usuario = D
 
 @router.post("/roles", response_model=schemas.Rol, status_code=status.HTTP_201_CREATED)
 def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede crear roles")
+    assert_superadmin(current_user)
     existente = db.query(models.Rol).filter(models.Rol.nombre == rol.nombre).first()
     if existente:
         raise HTTPException(status_code=400, detail="Rol ya existe")
@@ -403,8 +429,7 @@ def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Ses
 
 @router.delete("/roles/{rol_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_rol(rol_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede eliminar roles")
+    assert_superadmin(current_user)
     db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
     if not db_rol:
         raise HTTPException(status_code=404, detail="Rol no encontrado")
@@ -421,8 +446,7 @@ def eliminar_rol(rol_id: UUID, background_tasks: BackgroundTasks, db: Session = 
 
 @router.put("/roles/{rol_id}", response_model=schemas.Rol)
 def actualizar_rol(rol_id: UUID, rol: schemas.RolUpdate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede editar roles")
+    assert_superadmin(current_user)
     db_rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
     if not db_rol:
         raise HTTPException(status_code=404, detail="Rol no encontrado")
@@ -450,8 +474,7 @@ def listar_permisos(db: Session = Depends(get_db), current_user: models.Usuario 
 
 @router.post("/permisos", response_model=schemas.Permiso, status_code=status.HTTP_201_CREATED)
 def crear_permiso(permiso: schemas.PermisoCreate, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    if not (current_user.rol and (current_user.rol.nombre or '').lower() == 'admin'):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede crear permisos")
+    assert_superadmin(current_user)
     
     # Verificar si ya existe
     existe = db.query(models.Permiso).filter(models.Permiso.codigo == permiso.codigo).first()
@@ -467,12 +490,13 @@ def crear_permiso(permiso: schemas.PermisoCreate, db: Session = Depends(get_db),
 @router.post("/usuarios/{usuario_id}/reset-password", response_model=schemas.PasswordResetResponse)
 def reset_password(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     from app.core.security import get_password_hash
-    if not (current_user.rol and current_user.rol.nombre and current_user.rol.nombre.lower() == 'admin'):
+    if not (is_admin(current_user) or is_superadmin(current_user)):
         raise HTTPException(status_code=403, detail="Solo el administrador puede resetear contraseñas")
     
     usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    assert_cuenta_admin_access(current_user, usuario.cuenta_admin_id)
     
     temp_password = generate_temporary_password()
     usuario.password_hash = get_password_hash(temp_password)

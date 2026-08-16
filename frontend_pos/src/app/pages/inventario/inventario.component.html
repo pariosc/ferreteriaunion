@@ -98,13 +98,16 @@
       <button class="tab-btn" *ngIf="canVerConteo()" [class.active]="tabActivo()==='conteo'" (click)="setTab('conteo')">
         <mat-icon>checklist</mat-icon> Conteo
       </button>
+      <button class="tab-btn" *ngIf="canStockAjustar()" [class.active]="tabActivo()==='ajustes'" (click)="setTab('ajustes')">
+        <mat-icon>swap_calls</mat-icon> Ajustes
+      </button>
       <button class="tab-btn" *ngIf="canActualizarPrecios()" [class.active]="tabActivo()==='actualizar-precios'" (click)="setTab('actualizar-precios')">
         <mat-icon>price_change</mat-icon> Precios
       </button>
     </div>
 
     <!-- TOOLBAR (tabs productos / stock) -->
-    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias' && tabActivo() !== 'lotes' && tabActivo() !== 'conteo' && tabActivo() !== 'actualizar-precios'">
+    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias' && tabActivo() !== 'lotes' && tabActivo() !== 'conteo' && tabActivo() !== 'actualizar-precios' && tabActivo() !== 'ajustes'">
       <div class="toolbar-left-inner">
         <div class="search-box" [class.focused]="searchFocused">
           <mat-icon>search</mat-icon>
@@ -499,6 +502,8 @@
               <mat-option value="salida">Salidas</mat-option>
               <mat-option value="transferencia_out">Transferencias</mat-option>
               <mat-option value="ajuste">Ajustes</mat-option>
+              <mat-option value="ajuste_entrada">Ajustes entrada</mat-option>
+              <mat-option value="ajuste_salida">Ajustes salida</mat-option>
             </mat-select>
           </mat-form-field>
           <mat-form-field appearance="outline" subscriptSizing="dynamic" class="tipo-filter-select">
@@ -664,6 +669,15 @@
                 </select>
               </div>
             </div>
+            <div class="form-group full">
+              <label>Código de barras</label>
+              <div class="input-btn-row">
+                <input class="form-input mono" [(ngModel)]="productoForm.codigo_barras" placeholder="Escáner o manual" maxlength="50" />
+                <button type="button" class="btn-outline-xs" (click)="escanearCodigoBarrasProducto()" matTooltip="Escanear QR o código de barras"><mat-icon>photo_camera</mat-icon></button>
+                <button type="button" class="btn-outline-xs" *ngIf="!productoForm.codigo_barras && productoForm.codigo" (click)="generarCodigoBarras()" matTooltip="Generar desde código"><mat-icon>qr_code</mat-icon></button>
+                <button type="button" class="btn-outline-xs" *ngIf="productoForm.codigo_barras" (click)="imprimirEtiqueta()" matTooltip="Imprimir etiqueta"><mat-icon>print</mat-icon></button>
+              </div>
+            </div>
             <div class="form-row">
               <div class="form-group">
                 <label>Proveedor <button type="button" class="link-btn" (click)="abrirNuevoProveedor()">+ Nuevo</button></label>
@@ -678,6 +692,124 @@
               </div>
             </div>
           </section>
+
+          <details class="advanced-panel" [open]="modoEdicion() && ((productoForm.componentes_venta?.length || 0) > 0 || !!productoForm.imagen_url)">
+            <summary><mat-icon>tune</mat-icon><span>Opciones avanzadas</span><small>Componentes e imagen</small></summary>
+            <div class="advanced-grid">
+              <section class="prod-section">
+                <div class="prod-section-title"><mat-icon>link</mat-icon><span>Componentes relacionados</span></div>
+                <small class="form-hint" style="margin:0 0 4px;">Se descuentan automáticamente al vender este producto.</small>
+                <div class="input-btn-row">
+                  <select class="form-input" #componenteSelect>
+                    <option value="">Seleccionar componente</option>
+                    <option *ngFor="let p of productosDisponiblesComoComponente()" [value]="p.id">{{ p.codigo }} - {{ p.nombre }}</option>
+                  </select>
+                  <button type="button" class="btn-outline-xs" (click)="agregarComponenteVenta(componenteSelect.value); componenteSelect.value=''">
+                    <mat-icon>add</mat-icon>
+                  </button>
+                </div>
+                <div class="componentes-list" *ngIf="productoForm.componentes_venta?.length; else sinComponentesVenta">
+                  <div class="componente-row" *ngFor="let c of productoForm.componentes_venta">
+                    <span>{{ c.producto_componente_codigo ? c.producto_componente_codigo + ' - ' + c.producto_componente_nombre : nombreComponenteVenta(c.producto_componente_id) }}</span>
+                    <input class="form-input mono" type="number" min="0.001" step="0.001" [(ngModel)]="c.cantidad_por_unidad" matTooltip="Cantidad por cada unidad vendida">
+                    <button type="button" class="btn-outline-xs" (click)="quitarComponenteVenta(c.producto_componente_id)"><mat-icon>close</mat-icon></button>
+                  </div>
+                </div>
+                <ng-template #sinComponentesVenta><small class="form-hint">Sin catalizador emparejado todavía.</small></ng-template>
+              </section>
+
+              <section class="prod-section">
+                <div class="prod-section-title"><mat-icon>image</mat-icon><span>Imagen</span></div>
+                <div class="imagen-upload-wrap">
+                  <input type="file" id="imgInput" accept="image/*" style="display:none" (change)="onSeleccionarImagen($event)">
+                  <ng-container *ngIf="productoForm.imagen_url; else sinImgForm">
+                    <img [src]="productoForm.imagen_url" class="preview-img" alt="preview">
+                    <button class="btn-icon-remove" type="button" [disabled]="subiendoImagen()" (click)="quitarImagenSeleccionada()" title="Quitar imagen"><mat-icon>close</mat-icon></button>
+                    <label class="upload-zone upload-zone--replace" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>photo_camera</mat-icon><span>Cambiar imagen</span></label>
+                  </ng-container>
+                  <ng-template #sinImgForm>
+                    <label class="upload-zone" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>add_photo_alternate</mat-icon><span>Subir imagen</span></label>
+                  </ng-template>
+                </div>
+              </section>
+            </div>
+          </details>
+
+          <details class="advanced-panel" *ngIf="modoEdicion()" open>
+            <summary><mat-icon>sell</mat-icon><span>Presentaciones, tiendas y precios</span><small>Fuente comercial nueva del POS</small></summary>
+            <div class="advanced-grid" *ngIf="comercialConfig() as cfg; else cargandoComercialTpl">
+              <section class="prod-section">
+                <div class="prod-section-title"><mat-icon>category</mat-icon><span>Presentaciones</span></div>
+                <div class="componentes-list">
+                  <div class="componente-row" *ngFor="let pres of cfg.presentaciones">
+                    <input class="form-input" [(ngModel)]="pres.nombre" placeholder="Nombre">
+                    <input class="form-input mono" type="number" [(ngModel)]="pres.factor_unidad_base" min="0.000001" step="0.000001" [disabled]="pres.es_base">
+                    <input class="form-input mono" [(ngModel)]="pres.codigo_barras" placeholder="Barcode">
+                    <label><input type="checkbox" [(ngModel)]="pres.permite_compra"> Compra</label>
+                    <label><input type="checkbox" [(ngModel)]="pres.permite_venta"> Venta</label>
+                    <label><input type="checkbox" [(ngModel)]="pres.es_base"> Base</label>
+                    <label><input type="checkbox" [(ngModel)]="pres.esta_activo"> Activa</label>
+                    <button type="button" class="btn-outline-xs" (click)="actualizarPresentacion(pres)"><mat-icon>save</mat-icon></button>
+                  </div>
+                </div>
+                <div class="componentes-list">
+                  <div class="componente-row">
+                    <input class="form-input" [(ngModel)]="nuevaPresentacion.nombre" placeholder="Nueva presentación">
+                    <input class="form-input mono" type="number" [(ngModel)]="nuevaPresentacion.factor_unidad_base" min="0.000001" step="0.000001" placeholder="Factor">
+                    <input class="form-input mono" [(ngModel)]="nuevaPresentacion.codigo_barras" placeholder="Barcode">
+                    <label><input type="checkbox" [(ngModel)]="nuevaPresentacion.permite_compra"> Compra</label>
+                    <label><input type="checkbox" [(ngModel)]="nuevaPresentacion.permite_venta"> Venta</label>
+                    <button type="button" class="btn-outline-xs" (click)="guardarNuevaPresentacion()"><mat-icon>add</mat-icon></button>
+                  </div>
+                </div>
+                <small class="form-hint">1 presentación = X {{ cfg.unidad_base }}. Factores fraccionarios legacy son válidos si son mayores a 0.</small>
+              </section>
+
+              <section class="prod-section">
+                <div class="prod-section-title"><mat-icon>store</mat-icon><span>Tiendas donde se vende</span></div>
+                <div class="componentes-list">
+                  <label class="componente-row" *ngFor="let suc of cfg.sucursales">
+                    <span>{{ suc.nombre }}</span>
+                    <input type="checkbox" [ngModel]="getSucursalProductoEnabled(suc.id)" (ngModelChange)="toggleSucursalProducto(suc.id, $event)">
+                    <span>{{ getSucursalProductoEnabled(suc.id) ? 'Habilitado' : 'Deshabilitado' }}</span>
+                  </label>
+                </div>
+              </section>
+
+              <section class="prod-section" style="grid-column:1/-1">
+                <div class="prod-section-title"><mat-icon>price_change</mat-icon><span>Precios por tienda y presentación</span></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Presentación</th>
+                        <th *ngFor="let suc of cfg.sucursales">{{ suc.nombre }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr *ngFor="let pres of cfg.presentaciones">
+                        <td>{{ pres.nombre }} <small>x{{ pres.factor_unidad_base | number:'1.0-6' }}</small></td>
+                        <td *ngFor="let suc of cfg.sucursales">
+                          <input class="form-input mono" type="number" min="0" step="0.01"
+                            [ngModel]="getPrecioConfig(suc.id, pres.id)?.precio_venta || 0"
+                            (blur)="guardarPrecioPresentacion(suc.id, pres.id, 'precio_venta', $any($event.target).value)">
+                          <input class="form-input mono" type="number" min="0" step="0.01" placeholder="Mín."
+                            [ngModel]="getPrecioConfig(suc.id, pres.id)?.precio_minimo"
+                            (blur)="guardarPrecioPresentacion(suc.id, pres.id, 'precio_minimo', $any($event.target).value)">
+                          <label class="text-sm"><input type="checkbox" [ngModel]="getPrecioConfig(suc.id, pres.id)?.esta_activo !== false" (ngModelChange)="guardarPrecioPresentacion(suc.id, pres.id, 'esta_activo', $event)"> Activo</label>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+            <ng-template #cargandoComercialTpl>
+              <div class="prod-section">
+                <small class="form-hint">Cargando presentaciones, tiendas y precios...</small>
+              </div>
+            </ng-template>
+          </details>
 
           <section class="prod-section">
             <div class="prod-section-title"><mat-icon>payments</mat-icon><span>Precios</span></div>
@@ -805,58 +937,6 @@
           </section>
         </div>
       </div>
-
-      <details class="advanced-panel" [open]="modoEdicion() && ((productoForm.componentes_venta?.length || 0) > 0 || !!productoForm.imagen_url || !!productoForm.codigo_barras)">
-        <summary><mat-icon>tune</mat-icon><span>Opciones avanzadas</span><small>Código de barras, componentes e imagen</small></summary>
-        <div class="advanced-grid">
-          <section class="prod-section">
-            <div class="prod-section-title"><mat-icon>qr_code</mat-icon><span>Código de barras</span></div>
-            <div class="input-btn-row">
-              <input class="form-input mono" [(ngModel)]="productoForm.codigo_barras" placeholder="Escáner o manual" maxlength="50" />
-              <button type="button" class="btn-outline-xs" (click)="escanearCodigoBarrasProducto()" matTooltip="Escanear QR o código de barras"><mat-icon>photo_camera</mat-icon></button>
-              <button type="button" class="btn-outline-xs" *ngIf="!productoForm.codigo_barras && productoForm.codigo" (click)="generarCodigoBarras()" matTooltip="Generar desde código"><mat-icon>qr_code</mat-icon></button>
-              <button type="button" class="btn-outline-xs" *ngIf="productoForm.codigo_barras" (click)="imprimirEtiqueta()" matTooltip="Imprimir etiqueta"><mat-icon>print</mat-icon></button>
-            </div>
-          </section>
-
-          <section class="prod-section">
-            <div class="prod-section-title"><mat-icon>link</mat-icon><span>Componentes relacionados</span></div>
-            <small class="form-hint" style="margin:0 0 4px;">Se descuentan automáticamente al vender este producto.</small>
-            <div class="input-btn-row">
-              <select class="form-input" #componenteSelect>
-                <option value="">Seleccionar componente</option>
-                <option *ngFor="let p of productosDisponiblesComoComponente()" [value]="p.id">{{ p.codigo }} - {{ p.nombre }}</option>
-              </select>
-              <button type="button" class="btn-outline-xs" (click)="agregarComponenteVenta(componenteSelect.value); componenteSelect.value=''">
-                <mat-icon>add</mat-icon>
-              </button>
-            </div>
-            <div class="componentes-list" *ngIf="productoForm.componentes_venta?.length; else sinComponentesVenta">
-              <div class="componente-row" *ngFor="let c of productoForm.componentes_venta">
-                <span>{{ c.producto_componente_codigo ? c.producto_componente_codigo + ' - ' + c.producto_componente_nombre : nombreComponenteVenta(c.producto_componente_id) }}</span>
-                <input class="form-input mono" type="number" min="0.001" step="0.001" [(ngModel)]="c.cantidad_por_unidad" matTooltip="Cantidad por cada unidad vendida">
-                <button type="button" class="btn-outline-xs" (click)="quitarComponenteVenta(c.producto_componente_id)"><mat-icon>close</mat-icon></button>
-              </div>
-            </div>
-            <ng-template #sinComponentesVenta><small class="form-hint">Sin catalizador emparejado todavía.</small></ng-template>
-          </section>
-
-          <section class="prod-section">
-            <div class="prod-section-title"><mat-icon>image</mat-icon><span>Imagen</span></div>
-            <div class="imagen-upload-wrap">
-              <input type="file" id="imgInput" accept="image/*" style="display:none" (change)="onSeleccionarImagen($event)">
-              <ng-container *ngIf="productoForm.imagen_url; else sinImgForm">
-                <img [src]="productoForm.imagen_url" class="preview-img" alt="preview">
-                <button class="btn-icon-remove" type="button" [disabled]="subiendoImagen()" (click)="quitarImagenSeleccionada()" title="Quitar imagen"><mat-icon>close</mat-icon></button>
-                <label class="upload-zone upload-zone--replace" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>photo_camera</mat-icon><span>Cambiar imagen</span></label>
-              </ng-container>
-              <ng-template #sinImgForm>
-                <label class="upload-zone" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>add_photo_alternate</mat-icon><span>Subir imagen</span></label>
-              </ng-template>
-            </div>
-          </section>
-        </div>
-      </details>
     </div>
     <div class="modal-footer">
       <button class="btn-secondary" [disabled]="subiendoImagen()" (click)="showModal.set(false)">Cancelar</button>
@@ -1428,6 +1508,7 @@
             <th class="num">Stock sistema</th>
             <th class="num">Cantidad contada</th>
             <th class="num">Diferencia</th>
+            <th class="num" *ngIf="conteo.estado === 'en_progreso'">Costo unitario (sobrante)</th>
           </tr>
         </thead>
         <tbody>
@@ -1452,9 +1533,205 @@
             <td class="num" [class.text-success]="d.diferencia && d.diferencia > 0" [class.text-danger]="d.diferencia && d.diferencia < 0">
               {{ d.diferencia !== null ? ((d.diferencia > 0 ? '+' : '') + (d.diferencia | number:'1.0-2')) : '—' }}
             </td>
+            <td class="num" *ngIf="conteo.estado === 'en_progreso'">
+              <input type="number" class="conteo-input" min="0" step="0.01"
+                [ngModel]="d.costo_unitario"
+                (ngModelChange)="actualizarCostoLineaConteo(d, $event)"
+                placeholder="—"
+                [disabled]="!(d.diferencia !== null && d.diferencia > 0)"
+                [class.input-warn]="d.diferencia !== null && d.diferencia > 0 && !d.costo_unitario">
+            </td>
           </tr>
         </tbody>
       </table>
+    </div>
+  </div>
+</div>
+
+<!-- TAB: AJUSTES -->
+<div *ngIf="tabActivo()==='ajustes' && canStockAjustar()">
+  <div class="conteo-header">
+    <h3>Ajustes de inventario</h3>
+    <button class="btn-primary" (click)="abrirModalAjustes()">
+      <mat-icon>add</mat-icon> Nuevo ajuste
+    </button>
+  </div>
+
+  <div class="loading-state" *ngIf="cargandoAjustesHistorial()" style="text-align:center;padding:40px;color:var(--muted)">
+    <mat-icon>hourglass_top</mat-icon>
+    <p>Cargando ajustes...</p>
+  </div>
+
+  <div class="conteo-list" *ngIf="!cargandoAjustesHistorial() && ajustesHistorial().length > 0; else sinAjustes">
+    <div class="conteo-card" *ngFor="let a of ajustesHistorial()">
+      <div class="conteo-card-top">
+        <div>
+          <span class="conteo-num">{{ a.numero_operacion || 'Sin número' }}</span>
+          <span class="conteo-badge">{{ a.tipo_origen === 'conteo' ? 'Conteo' : 'Manual' }}</span>
+          <span class="conteo-badge" *ngIf="a.conteo_id">Vinculado a conteo</span>
+        </div>
+        <span class="conteo-fecha">{{ a.creado_en | date:'dd/MM/yyyy HH:mm' }}</span>
+      </div>
+      <div class="conteo-card-body">
+        <div class="conteo-info"><mat-icon>warehouse</mat-icon> {{ a.almacen_nombre }}</div>
+        <div class="conteo-info"><mat-icon>person</mat-icon> {{ a.usuario_nombre || a.usuario_id }}</div>
+        <div class="conteo-info"><mat-icon>label</mat-icon> Motivo: <strong>{{ ajusteMotivoLabel(a.motivo) }}</strong></div>
+        <div class="conteo-info" *ngIf="a.observacion"><mat-icon>notes</mat-icon> {{ a.observacion }}</div>
+        <div class="conteo-stats">
+          <span class="conteo-stat">{{ a.items?.length || 0 }} producto(s)</span>
+        </div>
+      </div>
+      <div class="conteo-card-actions">
+        <button class="btn-outline-sm" (click)="verDetalleAjuste(a.id)">
+          <mat-icon>visibility</mat-icon> Ver detalle
+        </button>
+      </div>
+    </div>
+  </div>
+  <ng-template #sinAjustes>
+    <div class="empty-state" *ngIf="!cargandoAjustesHistorial()">
+      <mat-icon>swap_calls</mat-icon>
+      <h3>Sin ajustes todavía</h3>
+      <p>Crea un ajuste manual (merma, rotura, sobrante...) o confirma un conteo físico.</p>
+    </div>
+  </ng-template>
+</div>
+
+<!-- MODAL: Nuevo Ajuste -->
+<div class="modal-overlay" *ngIf="showModalAjustes()" (click)="showModalAjustes.set(false)">
+  <div class="modal-box modal-lg" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title"><mat-icon>swap_calls</mat-icon> Nuevo ajuste de inventario</div>
+      <button class="modal-close" (click)="showModalAjustes.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group full">
+        <label>Almacén</label>
+        <select class="form-input" [(ngModel)]="ajusteAlmacenId" (ngModelChange)="cargarItemsAjuste()">
+          <option value="">Seleccionar almacén</option>
+          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}{{ a.sucursal ? ' · ' + a.sucursal : '' }}</option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Motivo (obligatorio)</label>
+        <select class="form-input" [(ngModel)]="ajusteMotivo">
+          <option value="">Seleccionar motivo</option>
+          <option *ngFor="let m of MOTIVOS_AJUSTE" [value]="m">{{ ajusteMotivoLabel(m) }}</option>
+        </select>
+      </div>
+      <div class="form-group full" *ngIf="ajusteMotivo === 'otro'">
+        <label>Observación (obligatoria para "otro")</label>
+        <textarea class="form-input" rows="2" [(ngModel)]="ajusteObservacion" placeholder="Describe el motivo..."></textarea>
+      </div>
+
+      <div class="conteo-search-bar" style="margin:10px 0;">
+        <div class="search-box" style="flex:1;">
+          <mat-icon>search</mat-icon>
+          <input placeholder="Buscar producto..." [ngModel]="ajusteBusqueda()" (ngModelChange)="ajusteBusqueda.set($event)">
+        </div>
+      </div>
+
+      <div class="conteo-tabla-wrap" style="max-height:320px;">
+        <table class="conteo-tabla">
+          <thead>
+            <tr>
+              <th>Producto</th>
+              <th class="num">Stock actual</th>
+              <th class="num">Cantidad a ajustar</th>
+              <th class="num">Costo unitario</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let item of ajusteItemsFiltrados()">
+              <td>
+                <span class="prod-name">{{ item.nombre }}</span>
+                <span class="prod-code">{{ item.codigo }}</span>
+              </td>
+              <td class="num">{{ item.stock_actual | number:'1.0-2' }}</td>
+              <td class="num">
+                <input type="number" class="conteo-input" step="0.01"
+                  [(ngModel)]="item.cantidad_ajuste"
+                  placeholder="0">
+              </td>
+              <td class="num">
+                <input type="number" class="conteo-input" step="0.01" min="0"
+                  [(ngModel)]="item.costo_unitario"
+                  placeholder="—"
+                  [disabled]="item.cantidad_ajuste <= 0"
+                  [class.input-warn]="item.cantidad_ajuste > 0 && !item.costo_unitario">
+              </td>
+              <td class="num" [class.text-success]="item.cantidad_ajuste > 0" [class.text-danger]="item.cantidad_ajuste < 0">
+                {{ getIconoAjuste(item) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <small class="form-hint">Negativo reduce stock (FIFO), positivo lo aumenta y requiere costo unitario.</small>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalAjustes.set(false)">Cancelar</button>
+      <button class="btn-primary" [disabled]="loadingAjustes()" (click)="procesarAjustes()">
+        <mat-icon>check</mat-icon> Aplicar ajuste
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Detalle de Ajuste -->
+<div class="modal-overlay" *ngIf="showModalAjusteDetalle()" (click)="showModalAjusteDetalle.set(false)">
+  <div class="modal-box modal-lg" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title"><mat-icon>visibility</mat-icon> Ajuste {{ ajusteDetalleHistorial()?.numero_operacion }}</div>
+      <button class="modal-close" (click)="showModalAjusteDetalle.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body" *ngIf="ajusteDetalleHistorial() as a">
+      <div class="conteo-activo-info">
+        <span><mat-icon>warehouse</mat-icon> {{ a.almacen_nombre }}</span>
+        <span><mat-icon>person</mat-icon> {{ a.usuario_nombre || a.usuario_id }}</span>
+        <span><mat-icon>label</mat-icon> {{ ajusteMotivoLabel(a.motivo) }}</span>
+        <span><mat-icon>calendar_today</mat-icon> {{ a.creado_en | date:'dd/MM/yyyy HH:mm' }}</span>
+      </div>
+      <div class="conteo-tabla-wrap">
+        <table class="conteo-tabla">
+          <thead>
+            <tr>
+              <th>Producto</th>
+              <th class="num">Cantidad</th>
+              <th class="num">Costo</th>
+              <th class="num">Stock antes</th>
+              <th class="num">Stock después</th>
+              <th>Trazabilidad (lotes)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let it of a.items">
+              <td>
+                <span class="prod-name">{{ it.producto_nombre }}</span>
+                <span class="prod-code">{{ it.producto_codigo }}</span>
+              </td>
+              <td class="num" [class.text-success]="it.cantidad_base > 0" [class.text-danger]="it.cantidad_base < 0">
+                {{ (it.cantidad_base > 0 ? '+' : '') + (it.cantidad_base | number:'1.0-2') }}
+              </td>
+              <td class="num">{{ it.costo_unitario ? (it.costo_unitario | number:'1.0-2') : '—' }}</td>
+              <td class="num">{{ it.stock_antes | number:'1.0-2' }}</td>
+              <td class="num">{{ it.stock_despues | number:'1.0-2' }}</td>
+              <td>
+                <ng-container *ngIf="it.lotes && it.lotes.length > 0; else sinLotes">
+                  <div *ngFor="let l of it.lotes" class="lote-trace">
+                    {{ l.cantidad_base | number:'1.0-2' }} @ {{ l.costo_unitario | number:'1.0-2' }}
+                  </div>
+                </ng-container>
+                <ng-template #sinLotes><span class="muted">—</span></ng-template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" (click)="showModalAjusteDetalle.set(false)">Cerrar</button>
     </div>
   </div>
 </div>

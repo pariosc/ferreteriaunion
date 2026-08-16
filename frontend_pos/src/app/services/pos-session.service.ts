@@ -6,7 +6,11 @@ import { WebSocketService, WsMessage } from './websocket.service';
 export interface PosSessionItem {
   id: string;
   producto_id: string;
+  presentacion_id?: string | null;
   cantidad: number;
+  cantidad_base?: number | null;
+  factor_unidad_base_snapshot?: number | null;
+  presentacion_nombre_snapshot?: string | null;
   costo_unitario: number;
   precio_unitario: number;
   subtotal: number;
@@ -35,6 +39,7 @@ export interface PosSession {
 
 export interface PosSessionItemPayload {
   producto_id: string;
+  presentacion_id?: string | null;
   cantidad: number;
   costo_unitario?: number;
   precio_unitario: number;
