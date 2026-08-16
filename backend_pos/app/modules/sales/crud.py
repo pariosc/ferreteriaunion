@@ -310,8 +310,11 @@ def _preparar_detalles_autoritativos(db: Session, detalles: list[schemas.Detalle
         preparados.append(detalle)
     return preparados, total_bruto.quantize(Decimal("0.01"))
 
-def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> models.Venta:
-    """Crea una venta con protección contra race conditions en stock y link a caja activa."""
+def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID, commit: bool = True, venta_original_id: UUID = None) -> models.Venta:
+    """Crea una venta con protección contra race conditions en stock y link a caja activa.
+
+    Con commit=False permite composición atómica (ej. corrección: reversión + nueva venta).
+    """
 
     # Buscar sesión de caja abierta del usuario actual para la sucursal
     sesion = db.query(models.SesionCaja).filter(
@@ -391,7 +394,8 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID) -> mo
         total=total,
         descuento=venta.descuento or Decimal("0"),
         descuento_tipo=venta.descuento_tipo or "bs",
-        metodo_pago=venta.metodo_pago
+        metodo_pago=venta.metodo_pago,
+        venta_original_id=venta_original_id,
     )
     db.add(db_venta)
     db.flush()
@@ -499,19 +503,187 @@ def get_venta_by_numero_nota(db: Session, numero_nota: int) -> models.Venta | No
     return db.query(models.Venta).filter(models.Venta.numero_nota == numero_nota).first()
 
 
+def _sesion_caja_abierta(db: Session, sucursal_id: UUID, usuario_id: UUID) -> models.SesionCaja | None:
+    return db.query(models.SesionCaja).filter(
+        models.SesionCaja.sucursal_id == sucursal_id,
+        models.SesionCaja.usuario_id == usuario_id,
+        models.SesionCaja.estado == "abierta",
+    ).with_for_update().first()
+
+
+def _reversion_numero(db: Session) -> int:
+    db.execute(text("CREATE SEQUENCE IF NOT EXISTS venta_reversion_numero_seq START 1"))
+    db.execute(text("SELECT setval('venta_reversion_numero_seq', GREATEST(COALESCE((SELECT MAX(numero_operacion::int) FROM venta_reversiones WHERE numero_operacion ~ '^[0-9]+$'), 0) + 1, 1), false)"))
+    result = db.execute(text("SELECT nextval('venta_reversion_numero_seq')"))
+    return result.scalar()
+
+
+def reversar_venta(
+    db: Session,
+    venta_id: UUID,
+    tipo: str,
+    motivo: str,
+    usuario_id: UUID,
+    solicitud_id: UUID = None,
+    observacion: str = None,
+    commit: bool = True,
+) -> models.VentaReversion:
+    """Revierte una venta confirmada de forma idempotente y atómica.
+
+    - Una reversión completa activa por venta (unique venta_id + lock de fila).
+    - Restaura stock y los LoteItems exactos consumidos (DetalleVentaLote es la
+      fuente de verdad), con guardrail cantidad_restante <= cantidad_original.
+    - Registra MovimientoStock compensatorio de entrada.
+    - Efecto de caja: si la venta es efectivo y su sesión ya fue cerrada, registra
+      un MovimientoCaja egreso compensatorio en la sesión abierta actual del
+      aprobador (la sesión cerrada no se reabre ni se altera). Si la sesión aún
+      está abierta, el efecto se refleja por exclusión de la venta del resumen.
+    - Marca venta.anulada (campo legacy) para compatibilidad con reportes.
+    """
+    venta = db.query(models.Venta).filter(models.Venta.id == venta_id).with_for_update().first()
+    if not venta:
+        raise HTTPException(status_code=404, detail="Venta no encontrada")
+    if venta.anulada or venta.reversion:
+        raise HTTPException(status_code=400, detail="La venta ya fue revertida/anulada")
+
+    es_efectivo = (venta.metodo_pago or "efectivo").lower() == "efectivo"
+    sesion_venta = None
+    if venta.sesion_caja_id:
+        sesion_venta = db.query(models.SesionCaja).filter(models.SesionCaja.id == venta.sesion_caja_id).first()
+
+    # Política de caja: sesión cerrada -> egreso compensatorio en sesión abierta actual.
+    sesion_compensacion = None
+    if es_efectivo and sesion_venta and sesion_venta.estado == "cerrada":
+        sesion_compensacion = _sesion_caja_abierta(db, venta.sucursal_id, usuario_id)
+        if not sesion_compensacion:
+            raise HTTPException(
+                status_code=400,
+                detail="La venta afectó efectivo y su turno de caja ya fue cerrado. Debe abrir la caja (iniciar turno) para registrar la reversión de efectivo."
+            )
+
+    numero = _reversion_numero(db)
+    db_reversion = models.VentaReversion(
+        venta_id=venta.id,
+        tipo=tipo,
+        estado="completada",
+        motivo=motivo,
+        observacion=observacion,
+        numero_operacion=str(numero),
+        usuario_id=usuario_id,
+        solicitud_id=solicitud_id,
+        completado_en=utc_now(),
+    )
+    db.add(db_reversion)
+    db.flush()
+
+    for detalle in venta.detalles:
+        producto = db.query(models.Producto).filter(models.Producto.id == detalle.producto_id).first()
+        cantidad_stock = Decimal(str(detalle.cantidad_base)) if getattr(detalle, "cantidad_base", None) is not None else _cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
+        cantidad_stock = cantidad_stock.quantize(Decimal("0.000001"))
+
+        stock_antes = Decimal("0")
+        stock_despues = stock_antes
+        if producto and producto.controlar_stock:
+            stock = db.query(Stock).filter(
+                Stock.producto_id == detalle.producto_id,
+                Stock.almacen_id == venta.almacen_id,
+            ).with_for_update().first()
+            if stock:
+                stock_antes = Decimal(str(stock.cantidad))
+                stock.cantidad = (stock.cantidad + cantidad_stock).quantize(Decimal("0.0001"))
+                stock_despues = Decimal(str(stock.cantidad))
+
+            # Restaurar exactamente los LoteItems consumidos por esta venta.
+            dvls = db.query(models.DetalleVentaLote).filter(
+                models.DetalleVentaLote.detalle_venta_id == detalle.id,
+            ).order_by(models.DetalleVentaLote.id.asc()).all()
+            for dvl in dvls:
+                item = db.query(LoteItem).with_for_update().filter(LoteItem.id == dvl.lote_item_id).first()
+                if not item:
+                    continue
+                original = Decimal(str(item.cantidad_original or 0))
+                actual = Decimal(str(item.cantidad_restante or 0))
+                devolver = min(Decimal(str(dvl.cantidad)), max(Decimal("0"), original - actual))
+                if devolver <= Decimal("0"):
+                    continue
+                item.cantidad_restante = (actual + devolver).quantize(Decimal("0.000001"))
+                db.add(models.VentaReversionLote(
+                    reversion_id=db_reversion.id,
+                    detalle_venta_id=detalle.id,
+                    lote_item_id=item.id,
+                    cantidad=devolver,
+                    costo_unitario=dvl.costo_unitario,
+                ))
+
+        db.add(MovimientoStock(
+            id=uuid4(),
+            operacion_id=db_reversion.id,
+            tipo="entrada",
+            ref_id=db_reversion.id,
+            producto_id=detalle.producto_id,
+            almacen_id=venta.almacen_id,
+            cantidad=cantidad_stock,
+            precio_venta=detalle.precio_unitario,
+            precio_compra=detalle.costo_unitario,
+            stock_antes=stock_antes,
+            stock_despues=stock_despues,
+            usuario_id=usuario_id,
+            nota=f"Reversión Venta N° {venta.numero_nota} ({tipo})",
+            numero_operacion=f"REV-{numero}",
+        ))
+
+    if sesion_compensacion:
+        db.add(models.MovimientoCaja(
+            sesion_caja_id=sesion_compensacion.id,
+            tipo="egreso",
+            monto=venta.total,
+            concepto=f"Reversión Venta #{venta.numero_nota} ({tipo}) — turno cerrado",
+            usuario_id=usuario_id,
+        ))
+
+    venta.anulada = True
+    venta.anulada_en = utc_now()
+    venta.anulada_por = usuario_id
+    venta.anulada_motivo = motivo
+
+    if commit:
+        db.commit()
+        db.refresh(db_reversion)
+    else:
+        db.flush()
+    return db_reversion
+
+
+def corregir_venta(
+    db: Session,
+    venta_id: UUID,
+    motivo: str,
+    data: schemas.VentaCreate,
+    usuario_id: UUID,
+    solicitud_id: UUID = None,
+) -> tuple[models.VentaReversion, models.Venta]:
+    """Corrección atómica: revierte la venta original y crea la venta corregida vinculada."""
+    reversion = reversar_venta(
+        db, venta_id, tipo="correccion", motivo=motivo, usuario_id=usuario_id,
+        solicitud_id=solicitud_id, commit=False,
+    )
+    nueva_venta = crear_venta(db, data, usuario_id, commit=False, venta_original_id=venta_id)
+    reversion.venta_corregida_id = nueva_venta.id
+    db.commit()
+    db.refresh(reversion)
+    db.refresh(nueva_venta)
+    return reversion, nueva_venta
+
+
 def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UUID) -> models.Devolucion:
-    venta = db.query(models.Venta).filter(models.Venta.id == data.venta_id).first()
+    venta = db.query(models.Venta).filter(models.Venta.id == data.venta_id).with_for_update().first()
     if not venta:
         raise HTTPException(status_code=404, detail="Venta no encontrada")
     if venta.anulada:
         raise HTTPException(status_code=400, detail="No se puede devolver una venta anulada")
 
     if data.tipo_reembolso == "efectivo":
-        sesion = db.query(models.SesionCaja).filter(
-            models.SesionCaja.sucursal_id == data.sucursal_id,
-            models.SesionCaja.usuario_id == usuario_id,
-            models.SesionCaja.estado == "abierta"
-        ).first()
+        sesion = _sesion_caja_abierta(db, data.sucursal_id, usuario_id)
         if not sesion:
             raise HTTPException(
                 status_code=400,
@@ -536,9 +708,10 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
     db.flush()
 
     for detalle_data in data.detalles:
+        # Lock de fila: evita que dos devoluciones concurrentes excedan el límite.
         detalle_venta = db.query(models.DetalleVenta).filter(
             models.DetalleVenta.id == detalle_data.detalle_venta_id
-        ).first()
+        ).with_for_update().first()
         if not detalle_venta:
             db.rollback()
             raise HTTPException(status_code=404, detail=f"Detalle de venta {detalle_data.detalle_venta_id} no encontrado")
@@ -555,7 +728,25 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 detail=f"Cantidad a devolver ({cantidad_dev}) supera la cantidad vendida disponible ({disponible})"
             )
 
+        condicion = getattr(detalle_data, "condicion", "bueno") or "bueno"
+        if condicion not in ("bueno", "danado"):
+            db.rollback()
+            raise HTTPException(status_code=400, detail="La condición debe ser 'bueno' o 'danado'")
+
         detalle_venta.cantidad_devuelta = Decimal(str(detalle_venta.cantidad_devuelta or 0)) + cantidad_dev
+
+        db_detalle_dev = models.DetalleDevolucion(
+            devolucion_id=db_devolucion.id,
+            detalle_venta_id=detalle_data.detalle_venta_id,
+            producto_id=detalle_data.producto_id,
+            cantidad=detalle_data.cantidad,
+            costo_unitario=detalle_data.costo_unitario,
+            precio_unitario=detalle_data.precio_unitario,
+            subtotal=detalle_data.subtotal,
+            condicion=condicion,
+        )
+        db.add(db_detalle_dev)
+        db.flush()
 
         producto = db.query(models.Producto).filter(models.Producto.id == detalle_data.producto_id).first()
         stock_antes = Decimal("0")
@@ -566,7 +757,10 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
         else:
             cantidad_stock = _cantidad_stock_desde_venta(producto, cantidad_dev)
 
-        if producto and producto.controlar_stock:
+        # Producto dañado no vuelve a stock vendible (solución mínima segura).
+        es_condicion_buena = condicion == "bueno"
+
+        if producto and producto.controlar_stock and es_condicion_buena:
             stock = db.query(Stock).filter(
                 Stock.producto_id == detalle_data.producto_id,
                 Stock.almacen_id == venta.almacen_id
@@ -585,11 +779,11 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 db.add(stock)
                 stock_despues = cantidad_stock
 
-            # Devolver la cantidad a los LoteItems que se consumieron en la venta
-            # (reabrir el lote original en vez de crear un lote nuevo por línea).
+            # Criterio determinista: reabrir primero las capas consumidas más
+            # recientemente (id DESC). Siempre reabrimos el LoteItem original.
             tracks = db.query(models.DetalleVentaLote).filter(
                 models.DetalleVentaLote.detalle_venta_id == detalle_venta.id,
-            ).order_by(models.DetalleVentaLote.id).all()
+            ).order_by(models.DetalleVentaLote.id.desc()).all()
 
             pendiente = cantidad_stock
             for t in tracks:
@@ -598,14 +792,25 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 item = db.query(LoteItem).with_for_update().filter(LoteItem.id == t.lote_item_id).first()
                 if not item:
                     continue
-                devuelto = min(pendiente, Decimal(str(t.cantidad)))
+                original = Decimal(str(item.cantidad_original or 0))
+                actual = Decimal(str(item.cantidad_restante or 0))
+                tope = max(Decimal("0"), original - actual)
+                devuelto = min(pendiente, Decimal(str(t.cantidad)), tope)
                 if devuelto <= Decimal("0"):
                     continue
-                item.cantidad_restante += devuelto
+                item.cantidad_restante = (actual + devuelto).quantize(Decimal("0.000001"))
                 pendiente -= devuelto
+                db.add(models.DevolucionLote(
+                    devolucion_id=db_devolucion.id,
+                    detalle_devolucion_id=db_detalle_dev.id,
+                    detalle_venta_id=detalle_venta.id,
+                    lote_item_id=item.id,
+                    cantidad=devuelto,
+                    costo_unitario=t.costo_unitario,
+                ))
 
             if pendiente > Decimal("0"):
-                # Sin trazabilidad de lote en la venta original: crear lote de devolución
+                # Sin trazabilidad de lote en la venta original: crear lote de devolución.
                 lote = Lote(
                     almacen_id=venta.almacen_id,
                     nota=f"Devolución #{numero} — Venta #{venta.numero_nota}",
@@ -624,18 +829,14 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 )
                 db.add(lote_item)
                 db.flush()
-
-        db_detalle_dev = models.DetalleDevolucion(
-            devolucion_id=db_devolucion.id,
-            detalle_venta_id=detalle_data.detalle_venta_id,
-            producto_id=detalle_data.producto_id,
-            cantidad=detalle_data.cantidad,
-            costo_unitario=detalle_data.costo_unitario,
-            precio_unitario=detalle_data.precio_unitario,
-            subtotal=detalle_data.subtotal,
-        )
-        db.add(db_detalle_dev)
-        db.flush()
+                db.add(models.DevolucionLote(
+                    devolucion_id=db_devolucion.id,
+                    detalle_devolucion_id=db_detalle_dev.id,
+                    detalle_venta_id=detalle_venta.id,
+                    lote_item_id=lote_item.id,
+                    cantidad=pendiente,
+                    costo_unitario=detalle_data.costo_unitario,
+                ))
 
         movimiento = MovimientoStock(
             id=uuid4(),
@@ -644,13 +845,13 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
             ref_id=db_devolucion.id,
             producto_id=detalle_data.producto_id,
             almacen_id=venta.almacen_id,
-            cantidad=cantidad_stock,
+            cantidad=cantidad_stock if es_condicion_buena else Decimal("0"),
             precio_venta=detalle_data.precio_unitario,
             precio_compra=detalle_data.costo_unitario,
             stock_antes=stock_antes,
             stock_despues=stock_despues,
             usuario_id=usuario_id,
-            nota=f"Devolución #{numero} — Venta #{venta.numero_nota}",
+            nota=f"Devolución #{numero} — Venta #{venta.numero_nota}" + ("" if es_condicion_buena else " (producto dañado)"),
             numero_operacion=f"DEV-{numero}",
         )
         db.add(movimiento)
@@ -743,9 +944,27 @@ def anular_devolucion(db: Session, devolucion_id: UUID, usuario_id: UUID, motivo
             stock_antes = Decimal(str(stock.cantidad)) if stock else Decimal("0")
             stock_despues = stock_antes
 
-            if stock:
+            # Producto dañado no incrementó stock al devolverse: no hay que re-consumirlo.
+            condicion = getattr(detalle_dev, "condicion", "bueno") or "bueno"
+            es_condicion_buena = condicion == "bueno"
+
+            if stock and es_condicion_buena:
                 stock.cantidad = max(Decimal("0"), (stock.cantidad - cantidad_stock).quantize(Decimal("0.0001")))
                 stock_despues = Decimal(str(stock.cantidad))
+
+            # Re-consumir exactamente los LoteItems que fueron reabiertos en la devolución.
+            if es_condicion_buena:
+                devueltos = db.query(models.DevolucionLote).filter(
+                    models.DevolucionLote.detalle_devolucion_id == detalle_dev.id,
+                ).all()
+                for dl in devueltos:
+                    item = db.query(LoteItem).with_for_update().filter(LoteItem.id == dl.lote_item_id).first()
+                    if not item:
+                        continue
+                    item.cantidad_restante = max(
+                        Decimal("0"),
+                        (Decimal(str(item.cantidad_restante or 0)) - Decimal(str(dl.cantidad))).quantize(Decimal("0.000001")),
+                    )
 
             movimiento = MovimientoStock(
                 id=uuid4(),

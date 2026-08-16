@@ -1039,9 +1039,16 @@
 
 .row-anulada td { opacity: 0.5; text-decoration: line-through; }
 .badge-anulada-sm { background: var(--fu-danger-soft); color: var(--fu-danger); border: 1px solid rgba(239, 83, 80, 0.24); padding: 1px 5px; border-radius: 10px; font-size: 0.6rem; font-weight: 700; margin-right: 4px; }
+.badge-revertida-sm { background: var(--fu-danger-soft); color: var(--fu-danger); border: 1px dashed rgba(239, 83, 80, 0.5); padding: 1px 5px; border-radius: 10px; font-size: 0.6rem; font-weight: 700; margin-right: 4px; }
+.badge-corregida-sm { background: var(--fu-warning-soft); color: var(--fu-warning); border: 1px dashed rgba(255, 202, 40, 0.5); padding: 1px 5px; border-radius: 10px; font-size: 0.6rem; font-weight: 700; margin-right: 4px; }
 .badge-devuelta-sm { background: var(--fu-info-soft); color: var(--fu-info); border: 1px solid rgba(100, 181, 246, 0.24); padding: 1px 5px; border-radius: 10px; font-size: 0.6rem; font-weight: 700; margin-right: 4px; }
 .devuelto-monto { display: block; color: var(--fu-info); font-weight: 700; margin-top: 2px; }
 .text-devuelto { color: var(--fu-info); font-weight: 700; }
+.estado-badge-detalle { padding: 3px 10px; border-radius: 20px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
+.badge-activa { background: var(--fu-success-soft); color: var(--fu-success); border: 1px solid rgba(102, 187, 106, 0.24); }
+.badge-revertida-correccion { background: var(--fu-danger-soft); color: var(--fu-danger); border: 1px dashed rgba(239, 83, 80, 0.5); }
+.badge-revertida-anulacion { background: var(--fu-danger-soft); color: var(--fu-danger); border: 1px dashed rgba(239, 83, 80, 0.5); }
+.badge-corregida { background: var(--fu-warning-soft); color: var(--fu-warning); border: 1px dashed rgba(255, 202, 40, 0.5); }
 
 .cell-nota { display: flex; align-items: center; }
 

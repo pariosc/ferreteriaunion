@@ -86,6 +86,7 @@ class Venta(Base):
     anulada_en = Column(DateTime(timezone=True), nullable=True)
     anulada_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
     anulada_motivo = Column(String(500), nullable=True)
+    venta_original_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
     cliente = relationship("Cliente", foreign_keys=[cliente_id])
@@ -95,6 +96,8 @@ class Venta(Base):
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
     detalles = relationship("DetalleVenta", back_populates="venta")
     sesion_caja = relationship("SesionCaja", back_populates="ventas")
+    venta_original = relationship("Venta", remote_side=[id], foreign_keys=[venta_original_id])
+    reversion = relationship("VentaReversion", back_populates="venta", uselist=False, foreign_keys="VentaReversion.venta_id")
 
 class DetalleVenta(Base):
     __tablename__ = "detalle_ventas"
@@ -170,6 +173,7 @@ class Devolucion(Base):
     anulador = relationship("Usuario", foreign_keys=[anulada_por])
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
     detalles = relationship("DetalleDevolucion", back_populates="devolucion")
+    lotes = relationship("DevolucionLote", back_populates="devolucion", cascade="all, delete-orphan")
 
 
 class DetalleDevolucion(Base):
@@ -186,10 +190,86 @@ class DetalleDevolucion(Base):
     costo_unitario = Column(Numeric(12, 2), nullable=False)
     precio_unitario = Column(Numeric(12, 2), nullable=False)
     subtotal = Column(Numeric(12, 2), nullable=False)
+    condicion = Column(String(20), nullable=False, default="bueno")
 
     devolucion = relationship("Devolucion", back_populates="detalles")
     producto = relationship("Producto", foreign_keys=[producto_id])
     detalle_venta = relationship("DetalleVenta", foreign_keys=[detalle_venta_id])
+    lotes_devueltos = relationship("DevolucionLote", back_populates="detalle_devolucion")
+
+
+class DevolucionLote(Base):
+    """Trazabilidad FIFO de qué LoteItem y cuánto se devolvió en cada devolución."""
+    __tablename__ = "devolucion_lotes"
+    __table_args__ = (
+        Index('ix_devolucion_lotes_devolucion_id', 'devolucion_id'),
+        Index('ix_devolucion_lotes_lote_item_id', 'lote_item_id'),
+        Index('ix_devolucion_lotes_detalle_venta_id', 'detalle_venta_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    devolucion_id = Column(UUID(as_uuid=True), ForeignKey("devoluciones.id"), nullable=False)
+    detalle_devolucion_id = Column(UUID(as_uuid=True), ForeignKey("detalle_devoluciones.id"), nullable=False)
+    detalle_venta_id = Column(UUID(as_uuid=True), ForeignKey("detalle_ventas.id"), nullable=False)
+    lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    cantidad = Column(Numeric(18, 6), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    devolucion = relationship("Devolucion", back_populates="lotes")
+    detalle_devolucion = relationship("DetalleDevolucion", back_populates="lotes_devueltos")
+    lote_item = relationship("LoteItem")
+
+
+class VentaReversion(Base):
+    """Operación compensatoria de reversión de una venta confirmada.
+
+    La venta original queda intacta como histórico. La reversión registra la
+    restauración exacta de stock, lotes FIFO, efecto de caja y el vínculo a la
+    venta corregida si el tipo es 'correccion'.
+    """
+    __tablename__ = "venta_reversiones"
+    __table_args__ = (
+        Index('ix_venta_reversiones_venta_id', 'venta_id', unique=True),
+        Index('ix_venta_reversiones_creado_en', 'creado_en'),
+        Index('ix_venta_reversiones_usuario_id', 'usuario_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=False)
+    tipo = Column(String(20), nullable=False)  # 'anulacion' | 'correccion'
+    estado = Column(String(20), nullable=False, default="completada")
+    motivo = Column(String(500), nullable=False)
+    observacion = Column(Text, nullable=True)
+    numero_operacion = Column(String(20), nullable=True)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    solicitud_id = Column(UUID(as_uuid=True), ForeignKey("solicitudes.id"), nullable=True)
+    venta_corregida_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=True)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completado_en = Column(DateTime(timezone=True), nullable=True)
+
+    venta = relationship("Venta", back_populates="reversion", foreign_keys=[venta_id])
+    usuario = relationship("Usuario", foreign_keys=[usuario_id])
+    venta_corregida = relationship("Venta", foreign_keys=[venta_corregida_id])
+    lotes_restaurados = relationship("VentaReversionLote", back_populates="reversion", cascade="all, delete-orphan")
+
+
+class VentaReversionLote(Base):
+    """Trazabilidad exacta de la restauración FIFO por LoteItem en una reversión."""
+    __tablename__ = "venta_reversion_lotes"
+    __table_args__ = (
+        Index('ix_venta_reversion_lotes_reversion_id', 'reversion_id'),
+        Index('ix_venta_reversion_lotes_lote_item_id', 'lote_item_id'),
+        Index('ix_venta_reversion_lotes_detalle_id', 'detalle_venta_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    reversion_id = Column(UUID(as_uuid=True), ForeignKey("venta_reversiones.id"), nullable=False)
+    detalle_venta_id = Column(UUID(as_uuid=True), ForeignKey("detalle_ventas.id"), nullable=False)
+    lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    cantidad = Column(Numeric(18, 6), nullable=False)
+    costo_unitario = Column(Numeric(12, 2), nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    reversion = relationship("VentaReversion", back_populates="lotes_restaurados")
+    lote_item = relationship("LoteItem")
 
 
 class OrdenEnEspera(Base):

@@ -75,6 +75,12 @@ class AnularVentaRequest(BaseModel):
     motivo: str
     solicitud_id: Optional[UUID] = None
 
+
+class CorregirVentaRequest(BaseModel):
+    motivo: str
+    solicitud_id: Optional[UUID] = None
+    venta: VentaCreate
+
 class Venta(VentaBase):
     id: UUID
     numero_nota: int
@@ -403,6 +409,7 @@ class DetalleDevolucionCreate(BaseModel):
     costo_unitario: Decimal
     precio_unitario: Decimal
     subtotal: Decimal
+    condicion: str = "bueno"
 
 
 class DevolucionCreate(BaseModel):

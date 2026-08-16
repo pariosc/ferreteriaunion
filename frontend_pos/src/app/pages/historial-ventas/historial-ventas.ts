@@ -921,6 +921,37 @@ ${detalle.cliente_nombre ? `
     }
   }
 
+  estadoVenta(v: any): string {
+    if (v?.reversion) {
+      return v.reversion.tipo === 'correccion' ? 'revertida_correccion' : 'revertida_anulacion';
+    }
+    if (v?.anulada) return 'anulada';
+    if (v?.es_venta_corregida) return 'corregida';
+    return 'activa';
+  }
+
+  estadoVentaLabel(v: any): string {
+    const labels: Record<string, string> = {
+      revertida_correccion: 'Revertida (corrección)',
+      revertida_anulacion: 'Revertida (anulación)',
+      anulada: 'Anulada',
+      corregida: 'Venta corregida',
+      activa: 'Activa',
+    };
+    return labels[this.estadoVenta(v)] || 'Activa';
+  }
+
+  estadoVentaBadgeClass(v: any): string {
+    const map: Record<string, string> = {
+      revertida_correccion: 'badge-revertida-correccion',
+      revertida_anulacion: 'badge-revertida-anulacion',
+      anulada: 'badge-anulada',
+      corregida: 'badge-corregida',
+      activa: 'badge-activa',
+    };
+    return map[this.estadoVenta(v)] || 'badge-activa';
+  }
+
   abrirAnular(venta: any) {
     if (!this.canAnularVentas() && !this.solicitudEjecucionId) return;
     this.ventasService.getVentaCompleta(venta.id).subscribe({
@@ -963,54 +994,72 @@ ${detalle.cliente_nombre ? `
 
   corregirVenta(venta: any) {
     if (!this.canCorregir() && !this.solicitudEjecucionId) return;
-    this.dialog.open(ConfirmDialog, {
+    this.dialog.open(InputDialog, {
       width: '540px',
       data: {
-        title: 'Anular y corregir venta',
-        message: 'La venta se anulará y se abrirá en el POS para editar los productos y cobrar de nuevo. La venta original queda como historial.',
-        confirmText: 'Continuar',
+        title: 'Corregir venta',
+        message: 'La venta original se revertirá (histórico intacto) y se emitirá una nueva venta corregida con los mismos productos. Indica el motivo.',
+        label: 'Motivo de la corrección',
+        placeholder: 'Ej: Precio o cantidad incorrecta...',
+        confirmText: 'Corregir',
         cancelText: 'Cancelar',
         icon: 'edit_note',
+        rows: 3,
       }
-    }).afterClosed().subscribe(ok => {
-      if (!ok) return;
+    }).afterClosed().subscribe(motivo => {
+      if (!motivo || !String(motivo).trim()) return;
+      const motivoFinal = String(motivo).trim();
+      this.loadingAnular.set(true);
       this.ventasService.getVentaCompleta(venta.id).subscribe({
         next: (completa) => {
-          this.ventasService.anularVenta(venta.id, 'Corrección de venta', this.solicitudEjecucionId || undefined).subscribe({
-            next: () => {
+          const payload = {
+            sucursal_id: completa.sucursal_id,
+            almacen_id: completa.almacen_id,
+            cliente_id: completa.cliente_id || undefined,
+            total_bruto: Number(completa.total_bruto ?? completa.total ?? 0),
+            total: Number(completa.total ?? 0),
+            descuento: Number(completa.descuento || 0),
+            descuento_tipo: completa.descuento_tipo || 'bs',
+            metodo_pago: completa.metodo_pago || 'efectivo',
+            detalles: (completa.detalles || []).map((d: any) => ({
+              producto_id: d.producto_id,
+              presentacion_id: d.presentacion_id || undefined,
+              cantidad: Number(d.cantidad),
+              cantidad_presentacion: Number(d.cantidad_presentacion ?? d.cantidad),
+              cantidad_base: Number(d.cantidad_base ?? d.cantidad),
+              factor_unidad_base_snapshot: Number(d.factor_unidad_base_snapshot ?? 1),
+              unidad_base_snapshot: d.unidad_base_snapshot || 'unidad',
+              presentacion_nombre_snapshot: d.presentacion_nombre_snapshot || undefined,
+              producto_nombre_snapshot: d.producto_nombre_snapshot || undefined,
+              producto_codigo_snapshot: d.producto_codigo_snapshot || undefined,
+              costo_unitario: Number(d.costo_unitario || 0),
+              precio_unitario: Number(d.precio_unitario || 0),
+              subtotal: Number(d.subtotal || 0),
+              nota_adicional: d.nota_adicional || undefined,
+              es_componente_auto: !!d.es_componente_auto,
+              producto_principal_id: d.producto_principal_id || undefined,
+            })),
+          };
+          this.ventasService.corregirVenta(venta.id, motivoFinal, payload, this.solicitudEjecucionId || undefined).subscribe({
+            next: (res) => {
               const solicitudId = this.solicitudEjecucionId;
-              const data = {
-                cliente: venta.cliente_nombre ? {
-                  id: venta.cliente_id,
-                  nombre_completo: venta.cliente_nombre,
-                  nit: venta.cliente_nit || '',
-                } : null,
-                descuento: venta.descuento ?? null,
-                descuentoTipo: venta.descuento_tipo ?? 'bs',
-                metodoPago: venta.metodo_pago || 'efectivo',
-                detalles: (completa.detalles || []).map((d: any) => ({
-                  producto_id: d.producto_id,
-                  cantidad: Number(d.cantidad),
-                  precioUnitario: Number(d.precio_unitario),
-                  subtotal: Number(d.subtotal),
-                  nota_adicional: d.nota_adicional || '',
-                  codigo_manual: d.producto_codigo || '',
-                })),
-              };
-              sessionStorage.setItem('corregir_venta', JSON.stringify(data));
+              this.loadingAnular.set(false);
               this.ocultarSolicitudEjecutada(solicitudId);
+              this.solicitudEjecucionId = null;
               this.loadVentas();
               this.loadSolicitudesVentas(true);
-              this.solicitudEjecucionId = null;
-              this.toast('Venta anulada. Abriendo en POS para corrección...');
-              setTimeout(() => {
-                this.router.navigate([this.esPaginaVendedor() ? '/vendedor/ventas' : '/admin/ventas'], { queryParams: { corregir: '1' } });
-              }, 600);
+              this.toast(`Venta #${res.venta_corregida_numero_nota} emitida (original #${completa.numero_nota} revertida)`);
             },
-            error: (err) => this.toast(getErrorMessage(err, 'Error al anular venta'), 'error'),
+            error: (err) => {
+              this.loadingAnular.set(false);
+              this.toast(getErrorMessage(err, 'Error al corregir venta'), 'error');
+            },
           });
         },
-        error: () => this.toast('Error al cargar detalles de la venta', 'error'),
+        error: (err) => {
+          this.loadingAnular.set(false);
+          this.toast(getErrorMessage(err, 'Error al cargar la venta'), 'error');
+        },
       });
     });
   }

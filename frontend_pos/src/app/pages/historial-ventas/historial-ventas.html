@@ -122,10 +122,13 @@
         </thead>
         <tbody>
           @for (v of ventas(); track v.id) {
-            <tr [class.row-anulada]="v.anulada">
+            <tr [class.row-anulada]="v.anulada || v.reversion">
               <td class="cell-nota" data-label="Nota">
-                <span *ngIf="v.anulada" class="badge-anulada-sm">ANUL</span>
-                <span *ngIf="!v.anulada && v.tiene_devolucion" class="badge-devuelta-sm">DEV</span>
+                <span *ngIf="estadoVenta(v) === 'revertida_correccion'" class="badge-revertida-sm" matTooltip="{{ estadoVentaLabel(v) }}">CORR</span>
+                <span *ngIf="estadoVenta(v) === 'revertida_anulacion'" class="badge-anulada-sm" matTooltip="{{ estadoVentaLabel(v) }}">REV</span>
+                <span *ngIf="estadoVenta(v) === 'anulada'" class="badge-anulada-sm" matTooltip="{{ estadoVentaLabel(v) }}">ANUL</span>
+                <span *ngIf="estadoVenta(v) === 'corregida'" class="badge-corregida-sm" matTooltip="{{ estadoVentaLabel(v) }}">CORREG</span>
+                <span *ngIf="estadoVenta(v) === 'activa' && v.tiene_devolucion" class="badge-devuelta-sm">DEV</span>
                 #{{ v.numero_nota }}
               </td>
               <td class="cell-fecha" data-label="Fecha">{{ v.creado_en | date:'dd/MM/yyyy HH:mm' }}</td>
@@ -156,13 +159,13 @@
                       <span>Nota formal (Carta A4)</span>
                     </button>
                   </mat-menu>
-                  <button class="action-btn edit" (click)="corregirVenta(v)" matTooltip="Corregir" *ngIf="!v.anulada && canCorregir()">
+                  <button class="action-btn edit" (click)="corregirVenta(v)" matTooltip="Corregir" *ngIf="!v.anulada && !v.reversion && !v.es_venta_corregida && canCorregir()">
                     <mat-icon>edit</mat-icon>
                   </button>
-                  <button class="action-btn danger" (click)="abrirAnular(v)" matTooltip="Anular" *ngIf="!v.anulada && canAnularVentas()">
+                  <button class="action-btn danger" (click)="abrirAnular(v)" matTooltip="Anular" *ngIf="!v.anulada && !v.reversion && !v.es_venta_corregida && canAnularVentas()">
                     <mat-icon>cancel</mat-icon>
                   </button>
-                  <button class="action-btn warn" (click)="abrirDevolucion(v)" matTooltip="Devolución" *ngIf="!v.anulada && canDevolucion()">
+                  <button class="action-btn warn" (click)="abrirDevolucion(v)" matTooltip="Devolución" *ngIf="!v.anulada && !v.reversion && canDevolucion()">
                     <mat-icon>assignment_return</mat-icon>
                   </button>
                 </div>
@@ -243,6 +246,23 @@
           <span class="metodo-badge" [ngClass]="getMetodoBadgeClass(ventaDetalle?.metodo_pago)">
             {{ ventaDetalle?.metodo_pago | titlecase }}
           </span>
+        </div>
+        <div class="meta-item">
+          <span class="estado-badge-detalle" [ngClass]="estadoVentaBadgeClass(ventaDetalle)">
+            {{ estadoVentaLabel(ventaDetalle) }}
+          </span>
+        </div>
+        <div class="meta-item" *ngIf="ventaDetalle?.reversion">
+          <mat-icon>history</mat-icon>
+          <span>Reversión #{{ ventaDetalle.reversion.numero_operacion }} — {{ ventaDetalle.reversion.motivo }}</span>
+        </div>
+        <div class="meta-item" *ngIf="ventaDetalle?.es_venta_corregida">
+          <mat-icon>link</mat-icon>
+          <span>Esta venta es resultado de una corrección (venta original revertida)</span>
+        </div>
+        <div class="meta-item" *ngIf="ventaDetalle?.reversion?.venta_corregida_numero_nota">
+          <mat-icon>swap_vert</mat-icon>
+          <span>Venta corregida: #{{ ventaDetalle.reversion.venta_corregida_numero_nota }}</span>
         </div>
       </div>
 
@@ -330,11 +350,11 @@
           </button>
         </mat-menu>
 
-        <button class="btn-danger btn-sm" (click)="abrirAnular(ventaDetalle)" *ngIf="!ventaDetalle?.anulada && canAnularVentas()">
+        <button class="btn-danger btn-sm" (click)="abrirAnular(ventaDetalle)" *ngIf="!ventaDetalle?.anulada && !ventaDetalle?.reversion && !ventaDetalle?.es_venta_corregida && canAnularVentas()">
           <mat-icon>cancel</mat-icon> Anular
         </button>
 
-        <ng-container *ngIf="esPaginaVendedor() && !ventaDetalle?.anulada">
+        <ng-container *ngIf="esPaginaVendedor() && !ventaDetalle?.anulada && !ventaDetalle?.reversion">
           <button class="btn-secondary btn-sm" (click)="abrirSolicitud('correccion_venta')">
             <mat-icon>edit_note</mat-icon> Solicitar corrección
           </button>

@@ -949,6 +949,7 @@ def listar_ventas(
         selectinload(models.Venta.cliente),
         selectinload(models.Venta.usuario),
         selectinload(models.Venta.detalles),
+        selectinload(models.Venta.reversion),
     )
     if sucursal_id:
         query = query.filter(models.Venta.sucursal_id == sucursal_id)
@@ -990,7 +991,19 @@ def listar_ventas(
             'anulada': v.anulada or False,
             'creado_en': to_local_iso(v.creado_en),
             'sucursal_id': str(v.sucursal_id) if v.sucursal_id else None,
+            'venta_original_id': str(v.venta_original_id) if v.venta_original_id else None,
         }
+        if v.reversion:
+            item['reversion'] = {
+                'id': str(v.reversion.id),
+                'tipo': v.reversion.tipo,
+                'estado': v.reversion.estado,
+                'numero_operacion': v.reversion.numero_operacion,
+                'creado_en': to_local_iso(v.reversion.creado_en),
+                'venta_corregida_id': str(v.reversion.venta_corregida_id) if v.reversion.venta_corregida_id else None,
+            }
+        elif v.venta_original_id:
+            item['es_venta_corregida'] = True
         if v.cliente:
             item['cliente_nombre'] = v.cliente.nombre_completo
             item['cliente_nit'] = v.cliente.nit or ''
@@ -1047,6 +1060,22 @@ def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: U
     
     result['subtotal'] = float(sum((d.subtotal or Decimal("0")) for d in venta.detalles))
     
+    result['venta_original_id'] = str(venta.venta_original_id) if venta.venta_original_id else None
+    if venta.reversion:
+        result['reversion'] = {
+            'id': str(venta.reversion.id),
+            'tipo': venta.reversion.tipo,
+            'estado': venta.reversion.estado,
+            'numero_operacion': venta.reversion.numero_operacion,
+            'motivo': venta.reversion.motivo,
+            'creado_en': to_local_iso(venta.reversion.creado_en),
+            'usuario_nombre': venta.reversion.usuario.nombre_usuario if venta.reversion.usuario else None,
+            'venta_corregida_id': str(venta.reversion.venta_corregida_id) if venta.reversion.venta_corregida_id else None,
+            'venta_corregida_numero_nota': venta.reversion.venta_corregida.numero_nota if venta.reversion.venta_corregida else None,
+        }
+    elif venta.venta_original_id:
+        result['es_venta_corregida'] = True
+
     return result
 
 @router.post("/ventas/{venta_id}/anular")
@@ -1064,64 +1093,33 @@ def anular_venta(
             solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["anulacion_venta", "correccion_venta"])
     else:
         solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["anulacion_venta", "correccion_venta"])
-    
+
     if venta.anulada:
         raise HTTPException(status_code=400, detail="La venta ya está anulada")
-    
+
+    if venta.venta_original_id:
+        raise HTTPException(status_code=400, detail="No se puede anular una venta corregida; procese la anulación sobre la venta original")
+
     if venta.sesion_caja_id:
         sesion = db.query(models.SesionCaja).filter(models.SesionCaja.id == venta.sesion_caja_id).first()
-        if sesion and sesion.estado == "cerrada":
-            raise HTTPException(status_code=400, detail="No se puede anular esta venta porque el turno de caja donde se realizó ya fue cerrado. Debe procesar una Devolución.")
-    
-    # Revertir stock y lotes: crear movimiento de entrada por cada producto
-    for detalle in venta.detalles:
-        producto = db.query(inv_models.Producto).filter(inv_models.Producto.id == detalle.producto_id).first()
-        # Buscar stock
-        stock = db.query(inv_models.Stock).filter(
-            inv_models.Stock.producto_id == detalle.producto_id,
-            inv_models.Stock.almacen_id == venta.almacen_id
-        ).with_for_update().first()
+        if sesion and sesion.estado == "cerrada" and (venta.metodo_pago or "efectivo").lower() == "efectivo":
+            # La política de reversión registra un egreso compensatorio en la sesión abierta actual.
+            sesion_abierta = crud._sesion_caja_abierta(db, venta.sucursal_id, current_user.id)
+            if not sesion_abierta:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No se puede anular esta venta porque el turno de caja donde se realizó ya fue cerrado y afectó efectivo. Debe abrir la caja (iniciar turno) para registrar la reversión."
+                )
 
-        stock_antes = float(stock.cantidad) if stock else 0
-
-        cantidad_stock = Decimal(str(detalle.cantidad_base)) if getattr(detalle, "cantidad_base", None) is not None else crud._cantidad_stock_desde_venta(producto, Decimal(str(detalle.cantidad)))
-
-        if producto and producto.controlar_stock and stock:
-            stock.cantidad = Decimal(str(stock_antes + float(cantidad_stock)))
-
-            # Restaurar cantidad_restante de cada lote consumido en esta venta
-            lotes_consumidos = db.query(models.DetalleVentaLote).filter(
-                models.DetalleVentaLote.detalle_venta_id == detalle.id
-            ).all()
-            for dvl in lotes_consumidos:
-                item = db.query(LoteItem).with_for_update().get(dvl.lote_item_id)
-                if item:
-                    item.cantidad_restante += dvl.cantidad
-
-        stock_despues = float(stock.cantidad) if stock else stock_antes
-        
-        # Crear movimiento de entrada en inventario
-        mov = inv_models.MovimientoStock(
-            producto_id=detalle.producto_id,
-            almacen_id=venta.almacen_id,
-            cantidad=cantidad_stock,
-            tipo="entrada",
-            nota=f"Anulación Venta N° {venta.numero_nota}",
-            numero_operacion=f"VTA-{venta.numero_nota}",
-            usuario_id=current_user.id,
-            stock_antes=stock_antes,
-            stock_despues=stock_despues,
-        )
-        db.add(mov)
-    
-    # Marcar venta como anulada
-    venta.anulada = True
-    venta.anulada_en = utc_now()
-    venta.anulada_por = current_user.id
-    venta.anulada_motivo = body.motivo
+    reversion = crud.reversar_venta(
+        db,
+        venta_id=venta_id,
+        tipo="anulacion",
+        motivo=body.motivo,
+        usuario_id=current_user.id,
+        solicitud_id=solicitud.id if solicitud else None,
+    )
     _mark_request_executed(solicitud, current_user, background_tasks)
-    
-    db.commit()
 
     for n in notificar_admins(
         db=db,
@@ -1136,7 +1134,71 @@ def anular_venta(
     background_tasks.add_task(manager.broadcast, "venta_anulada", {"venta_id": str(venta.id), "sucursal_id": str(venta.sucursal_id), "almacen_id": str(venta.almacen_id)})
     background_tasks.add_task(manager.broadcast, "stock_actualizado", {"tipo": "venta_anulada", "venta_id": str(venta.id)})
 
-    return {"success": True, "mensaje": f"Venta #{venta.numero_nota} anulada correctamente"}
+    return {"success": True, "mensaje": f"Venta #{venta.numero_nota} anulada correctamente", "reversion_id": str(reversion.id), "numero_operacion": reversion.numero_operacion}
+
+
+@router.post("/ventas/{venta_id}/corregir")
+def corregir_venta(
+    venta_id: UUID,
+    body: schemas.CorregirVentaRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    venta = assert_venta_access(db, current_user, venta_id)
+    solicitud = None
+    if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_anular"]):
+        if body.solicitud_id:
+            solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["correccion_venta"])
+    else:
+        solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["correccion_venta"])
+
+    if venta.anulada:
+        raise HTTPException(status_code=400, detail="La venta ya está anulada")
+    if venta.venta_original_id:
+        raise HTTPException(status_code=400, detail="No se puede corregir una venta corregida; procese la corrección sobre la venta original")
+
+    # Validaciones de la nueva venta (misma sucursal/almacén de la original, caja abierta).
+    if body.venta.sucursal_id != venta.sucursal_id:
+        raise HTTPException(status_code=400, detail="La venta corregida debe pertenecer a la misma sucursal")
+    sesion_abierta = crud._sesion_caja_abierta(db, venta.sucursal_id, current_user.id)
+    if not sesion_abierta:
+        raise HTTPException(
+            status_code=400,
+            detail="Debe abrir la caja (iniciar turno) antes de procesar la corrección de la venta."
+        )
+    body.venta.almacen_id = venta.almacen_id
+
+    reversion, nueva_venta = crud.corregir_venta(
+        db,
+        venta_id=venta_id,
+        motivo=body.motivo,
+        data=body.venta,
+        usuario_id=current_user.id,
+        solicitud_id=solicitud.id if solicitud else None,
+    )
+    _mark_request_executed(solicitud, current_user, background_tasks)
+
+    for n in notificar_admins(
+        db=db,
+        tipo="venta_corregida",
+        titulo=f"Venta #{venta.numero_nota} Corregida",
+        mensaje=f"Venta de Bs. {float(venta.total):.2f} corregida por {current_user.nombre_completo or current_user.nombre_usuario}; nueva venta N° {nueva_venta.numero_nota}. Motivo: {body.motivo}",
+        referencia_tipo="venta",
+        referencia_id=venta.id,
+    ):
+        background_tasks.add_task(enviar_notificacion_ws, n)
+
+    background_tasks.add_task(manager.broadcast, "venta_anulada", {"venta_id": str(venta.id), "sucursal_id": str(venta.sucursal_id), "almacen_id": str(venta.almacen_id)})
+    background_tasks.add_task(manager.broadcast, "stock_actualizado", {"tipo": "venta_anulada", "venta_id": str(venta.id)})
+
+    return {
+        "success": True,
+        "mensaje": f"Venta #{venta.numero_nota} corregida; nueva venta #{nueva_venta.numero_nota}",
+        "reversion_id": str(reversion.id),
+        "venta_corregida_id": str(nueva_venta.id),
+        "venta_corregida_numero_nota": nueva_venta.numero_nota,
+    }
 
 # === SESIONES DE CAJA ===
 @router.post("/sesiones-caja", response_model=schemas.SesionCajaSchema, status_code=status.HTTP_201_CREATED)

@@ -280,6 +280,14 @@ export class VentasService {
     return this.http.post<any>(`${this.apiUrl}/ventas/${ventaId}/anular`, { motivo, solicitud_id: solicitudId }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
   }
 
+  corregirVenta(ventaId: string, motivo: string, ventaPayload: any, solicitudId?: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/ventas/${ventaId}/corregir`, {
+      motivo,
+      solicitud_id: solicitudId || undefined,
+      venta: ventaPayload,
+    }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
+  }
+
   getOrdenesEnEspera(): Observable<OrdenEnEsperaResponse[]> {
     return this.ordenesEnEspera$ ??= this.http.get<OrdenEnEsperaResponse[]>(`${this.apiUrl}/ordenes-espera`).pipe(shareReplay(1));
   }
