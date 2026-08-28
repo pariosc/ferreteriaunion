@@ -1,9 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
-from datetime import datetime, timedelta
-from cachetools import TTLCache
-from threading import Lock
+from datetime import date, datetime, timedelta
 import json
 
 from app.core.database import get_db
@@ -14,6 +12,7 @@ from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
 from app.modules.inventory.models import Stock, Producto, Almacen, Categoria
 from app.modules.sales.models import SesionCaja, Venta, MovimientoCaja
+from app.modules.sales import crud as sales_crud
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -32,10 +31,6 @@ def _require_any_perm(user: Usuario, required: list[str], detail: str):
     from fastapi import HTTPException
     if not _has_any_perm(user, required):
         raise HTTPException(status_code=403, detail=detail)
-
-_cache = TTLCache(maxsize=20, ttl=300)
-_cache_lock = Lock()
-
 
 def _get_period_range(period: str) -> tuple[datetime, datetime]:
     now_local = datetime.now(TZ)
@@ -124,33 +119,16 @@ prev_sales AS (
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 current_profit AS (
-    SELECT COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS profit
+    SELECT COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit
     FROM detalle_ventas dv
     JOIN ventas v ON dv.venta_id = v.id
-    WHERE v.anulada = FALSE
-      AND v.creado_en >= :start
-      AND v.creado_en < :end
-      AND v.almacen_id = ANY(:almacen_ids)
-),
-estante_profit AS (
-    SELECT COALESCE(SUM(
-        CASE
-            WHEN cat.tipo_uso = 'preparado'
-                THEN 0
-            ELSE (dv.precio_unitario - dv.costo_unitario) * dv.cantidad
-        END
-    ), 0) AS profit
-    FROM detalle_ventas dv
-    JOIN ventas v ON dv.venta_id = v.id
-    JOIN productos p ON dv.producto_id = p.id
-    LEFT JOIN categorias cat ON p.categoria_id = cat.id
     WHERE v.anulada = FALSE
       AND v.creado_en >= :start
       AND v.creado_en < :end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
 prev_profit AS (
-    SELECT COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS profit
+    SELECT COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit
     FROM detalle_ventas dv
     JOIN ventas v ON dv.venta_id = v.id
     WHERE v.anulada = FALSE
@@ -158,32 +136,18 @@ prev_profit AS (
       AND v.creado_en < :prev_end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
-preparados_count AS (
-    SELECT COUNT(DISTINCT dv.venta_id) AS count
-    FROM detalle_ventas dv
-    JOIN ventas v ON dv.venta_id = v.id
-    JOIN productos p ON dv.producto_id = p.id
-    LEFT JOIN categorias cat ON p.categoria_id = cat.id
-    WHERE v.anulada = FALSE
-      AND v.creado_en >= :start
-      AND v.creado_en < :end
-      AND v.almacen_id = ANY(:almacen_ids)
-      AND cat.tipo_uso = 'preparado'
-),
 trend AS (
     SELECT
         period,
         COALESCE(SUM(sale_total), 0) AS sales,
         COALESCE(SUM(profit), 0) AS profit,
-        COUNT(*) AS tickets,
-        COALESCE(SUM(prepared_sales), 0) AS prepared_sales
+        COUNT(*) AS tickets
     FROM (
         SELECT
             date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS period,
             v.id,
             MAX(v.total) AS sale_total,
-            COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS profit,
-            COALESCE(SUM(CASE WHEN cat.tipo_uso = 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS prepared_sales
+            COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit
         FROM ventas v
         JOIN detalle_ventas dv ON dv.venta_id = v.id
         JOIN productos p ON dv.producto_id = p.id
@@ -202,15 +166,13 @@ prev_trend AS (
         period,
         COALESCE(SUM(sale_total), 0) AS sales,
         COALESCE(SUM(profit), 0) AS profit,
-        COUNT(*) AS tickets,
-        COALESCE(SUM(prepared_sales), 0) AS prepared_sales
+        COUNT(*) AS tickets
     FROM (
         SELECT
             date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS period,
             v.id,
             MAX(v.total) AS sale_total,
-            COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS profit,
-            COALESCE(SUM(CASE WHEN cat.tipo_uso = 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS prepared_sales
+            COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit
         FROM ventas v
         JOIN detalle_ventas dv ON dv.venta_id = v.id
         JOIN productos p ON dv.producto_id = p.id
@@ -223,19 +185,6 @@ prev_trend AS (
     ) sale_periods
     GROUP BY period
     ORDER BY period
-),
-doughnut AS (
-    SELECT
-        COALESCE(SUM(CASE WHEN cat.tipo_uso = 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS preparados_total,
-        COALESCE(SUM(CASE WHEN COALESCE(cat.tipo_uso, '') <> 'preparado' THEN dv.subtotal ELSE 0 END), 0) AS estante_total
-    FROM detalle_ventas dv
-    JOIN ventas v ON dv.venta_id = v.id
-    JOIN productos p ON dv.producto_id = p.id
-    LEFT JOIN categorias cat ON p.categoria_id = cat.id
-    WHERE v.anulada = FALSE
-      AND v.creado_en >= :start
-      AND v.creado_en < :end
-      AND v.almacen_id = ANY(:almacen_ids)
 ),
 top_clientes AS (
     SELECT
@@ -255,8 +204,8 @@ top_clientes AS (
 top_prod AS (
     SELECT
         p.nombre,
-        COALESCE(SUM(dv.cantidad), 0) AS unidades,
-        COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS ganancia
+        COALESCE(SUM(COALESCE(dv.cantidad_base, dv.cantidad)), 0) AS unidades,
+        COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS ganancia
     FROM productos p
     JOIN detalle_ventas dv ON dv.producto_id = p.id
     JOIN ventas v ON dv.venta_id = v.id
@@ -270,7 +219,7 @@ top_prov AS (
     SELECT
         pr.nombre,
         COALESCE(SUM(dv.subtotal), 0) AS volumen,
-        COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS ganancia
+        COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS ganancia
     FROM proveedores pr
     JOIN productos p ON p.proveedor_id = pr.id
     JOIN detalle_ventas dv ON dv.producto_id = p.id
@@ -299,13 +248,9 @@ SELECT json_build_object(
     'prev_sales', (SELECT total FROM prev_sales),
     'prev_tickets', (SELECT tickets FROM prev_sales),
     'current_profit', (SELECT profit FROM current_profit),
-    'estante_profit', (SELECT profit FROM estante_profit),
     'prev_profit', (SELECT profit FROM prev_profit),
-    'preparados_count', (SELECT count FROM preparados_count),
-    'trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit, 'tickets', tickets, 'prepared_sales', prepared_sales) ORDER BY period) FROM trend), '[]'::json),
-    'prev_trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit, 'tickets', tickets, 'prepared_sales', prepared_sales) ORDER BY period) FROM prev_trend), '[]'::json),
-    'doughnut_preparados', (SELECT preparados_total FROM doughnut),
-    'doughnut_estante', (SELECT estante_total FROM doughnut),
+    'trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit, 'tickets', tickets) ORDER BY period) FROM trend), '[]'::json),
+    'prev_trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit, 'tickets', tickets) ORDER BY period) FROM prev_trend), '[]'::json),
     'top_clientes', COALESCE((SELECT json_agg(json_build_object('nombre_completo', nombre_completo, 'notas_venta', notas_venta, 'volumen', volumen)) FROM top_clientes), '[]'::json),
     'top_prod', COALESCE((SELECT json_agg(json_build_object('nombre', nombre, 'unidades', unidades, 'ganancia', ganancia) ORDER BY unidades DESC) FROM top_prod), '[]'::json),
     'top_prov', COALESCE((SELECT json_agg(json_build_object('nombre', nombre, 'volumen', volumen, 'ganancia', ganancia) ORDER BY volumen DESC) FROM top_prov), '[]'::json),
@@ -329,8 +274,8 @@ def get_dashboard(
     if custom_start and custom_end:
         start, end = custom_start, custom_end
         duration = end - start
-        prev_end = start - timedelta(seconds=1)
-        prev_start = prev_end - duration
+        prev_end = start
+        prev_start = start - duration
         duration_days = max(1, duration.days + 1)
         if duration_days <= 14:
             group_unit = 'day'
@@ -381,16 +326,13 @@ def get_dashboard(
         if sucursal_row and sucursal_row.meta_ganancia:
             sucursal_meta = float(sucursal_row.meta_ganancia)
 
-    # NOTE: evitamos retornar cache aqui porque el dashboard incluye valores editables
-    # (meta/penalizacion) y el UI espera reflejar cambios inmediatamente.
-
     now = utc_now()
     six_month_month = now.month - 5
     six_month_year = now.year
     while six_month_month < 1:
         six_month_month += 12
         six_month_year -= 1
-    six_month_start = datetime(six_month_year, six_month_month, 1)
+    six_month_start, _ = local_day_to_utc_range(date(six_month_year, six_month_month, 1))
 
     params = {
         "start": start,
@@ -411,9 +353,7 @@ def get_dashboard(
     prev_sales = float(data["prev_sales"])
     prev_tickets = data["prev_tickets"]
     current_profit = float(data["current_profit"])
-    estante_profit = float(data.get("estante_profit") or 0)
     prev_profit = float(data["prev_profit"])
-    preparados_count = data["preparados_count"]
 
     variation_percent = round(((current_sales - prev_sales) / prev_sales * 100) if prev_sales else 0, 1)
     ticket_change = round(((current_tickets - prev_tickets) / prev_tickets * 100), 1) if prev_tickets else 0
@@ -426,28 +366,10 @@ def get_dashboard(
             "ganancia": float(t["profit"]),
         })
 
-    doughnut_estante = float(data["doughnut_estante"])
-    doughnut_preparados = float(data["doughnut_preparados"])
+    ganancia_total = round(current_profit, 2)
 
-    if doughnut_preparados <= 0:
-        doughnut_estante = current_sales
-        doughnut_preparados = 0
-
-    # Penalizacion fija para estimar ganancia de productos categorizados como preparados.
-    penal_pct = 30.0
-
-    ganancia_preparados_est = round(doughnut_preparados * (1 - (penal_pct / 100.0)), 2)
-    ganancia_estante = float(estante_profit)
-    ganancia_total_ajustada = round(ganancia_estante + ganancia_preparados_est, 2)
-
-    margin_pct = round((ganancia_total_ajustada / current_sales * 100), 1) if current_sales else 0
-    profit_change = round(((ganancia_total_ajustada - prev_profit) / prev_profit * 100), 1) if prev_profit else 0
-
-    total_cat = doughnut_estante + doughnut_preparados
-    doughnut_data = {
-        "estante": {"value": doughnut_estante, "percent": round((doughnut_estante / total_cat * 100), 1) if total_cat else 0},
-        "preparados": {"value": doughnut_preparados, "percent": round((doughnut_preparados / total_cat * 100), 1) if total_cat else 0},
-    }
+    margin_pct = round((ganancia_total / current_sales * 100), 1) if current_sales else 0
+    profit_change = round(((ganancia_total - prev_profit) / prev_profit * 100), 1) if prev_profit else 0
 
     top_clientes = []
     for i, row in enumerate(data["top_clientes"]):
@@ -519,15 +441,13 @@ def get_dashboard(
         six_month_data.append(six_month_lookup.get((y, m), 0.0))
 
     meta_ganancia = sucursal_meta or round(current_sales * 0.4, 2)
-    cumplimiento = round((ganancia_total_ajustada / meta_ganancia * 100), 1) if meta_ganancia else 0
+    cumplimiento = round((ganancia_total / meta_ganancia * 100), 1) if meta_ganancia else 0
 
     stock_visible_filter = or_(Stock.alerta_ignorada == False, Stock.alerta_ignorada.is_(None))
-    producto_estante_filter = or_(Categoria.tipo_uso != 'preparado', Categoria.tipo_uso.is_(None))
 
     stock_critico = db.query(Stock).join(Producto, Producto.id == Stock.producto_id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
-        producto_estante_filter,
         Producto.stock_minimo > 0,
         stock_visible_filter,
         Stock.cantidad > 0,
@@ -538,7 +458,6 @@ def get_dashboard(
     agotados = db.query(Stock).join(Producto, Producto.id == Stock.producto_id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
-        producto_estante_filter,
         Producto.stock_minimo > 0,
         stock_visible_filter,
         Stock.cantidad <= 0,
@@ -568,7 +487,7 @@ def get_dashboard(
         movimientos_sesion = db.query(MovimientoCaja).filter(
             MovimientoCaja.sesion_caja_id == caja_abierta.id
         ).all()
-        ingresos_efectivo = float(sum(v.total for v in ventas_sesion if v.metodo_pago == 'efectivo'))
+        ingresos_efectivo = float(sales_crud.calcular_ingresos_por_metodo(db, caja_abierta.id).get('efectivo', 0))
         ingresos_manuales = float(sum(m.monto for m in movimientos_sesion if m.tipo == 'ingreso'))
         egresos = float(sum(m.monto for m in movimientos_sesion if m.tipo == 'egreso'))
         efectivo_esperado = float(caja_abierta.monto_apertura) + ingresos_efectivo + ingresos_manuales - egresos
@@ -616,7 +535,6 @@ def get_dashboard(
     crit_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
-        producto_estante_filter,
         Producto.esta_activo == True,
         Producto.stock_minimo > 0,
         stock_visible_filter,
@@ -646,7 +564,6 @@ def get_dashboard(
     no_rot_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
         Stock.almacen_id.in_(almacen_ids),
         Producto.controlar_stock == True,
-        producto_estante_filter,
         Producto.esta_activo == True,
         Stock.cantidad > 0,
     ).all()
@@ -663,6 +580,10 @@ def get_dashboard(
     recent_movs = db.query(MovimientoCaja).join(SesionCaja, SesionCaja.id == MovimientoCaja.sesion_caja_id)
     if selected_sucursal_id:
         recent_movs = recent_movs.filter(SesionCaja.sucursal_id == selected_sucursal_id)
+    elif not is_superadmin(current_user):
+        recent_movs = recent_movs.join(Sucursal, SesionCaja.sucursal_id == Sucursal.id).filter(
+            Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user)
+        )
     recent_movs = recent_movs.filter(
         MovimientoCaja.created_at >= start,
         MovimientoCaja.created_at < end,
@@ -692,7 +613,11 @@ def get_dashboard(
     recent_events = recent_events[:5]
 
     branch_scope = db.query(Sucursal).filter(Sucursal.esta_activo == True)
-    if not es_admin and current_user.sucursal_id:
+    if is_superadmin(current_user):
+        pass
+    elif is_admin(current_user):
+        branch_scope = branch_scope.filter(Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
+    elif current_user.sucursal_id:
         branch_scope = branch_scope.filter(Sucursal.id == current_user.sucursal_id)
     sucursales_perf = branch_scope.all()
     branch_performance = []
@@ -718,7 +643,7 @@ def get_dashboard(
         ).all()
         branch_ventas_total = float(sum(v.total for v in branch_sales))
         branch_profit = db.execute(text("""
-            SELECT COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0)
+            SELECT COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0)
             FROM detalle_ventas dv
             JOIN ventas v ON dv.venta_id = v.id
             WHERE v.anulada = FALSE
@@ -735,9 +660,8 @@ def get_dashboard(
 
     kpi_cards = [
         {"label": "Ventas totales", "value": current_sales, "change": variation_percent, "isPositive": current_sales >= prev_sales, "icon": "trending_up", "currency": True},
-        {"label": "Ganancia (ajustada)", "value": ganancia_total_ajustada, "change": profit_change, "isPositive": ganancia_total_ajustada >= prev_profit, "icon": "trending_up", "currency": True, "subtext": f"Margen: {margin_pct}% | Prep. penal {penal_pct}%"},
+        {"label": "Ganancia", "value": ganancia_total, "change": profit_change, "isPositive": ganancia_total >= prev_profit, "icon": "trending_up", "currency": True, "subtext": f"Margen: {margin_pct}%"},
         {"label": "Notas de venta", "value": current_tickets, "change": ticket_change, "isPositive": current_tickets >= prev_tickets, "icon": "receipt_long", "currency": False},
-        {"label": "Preparados realizados", "value": preparados_count, "change": 0, "isPositive": True, "icon": "palette", "currency": False},
     ]
 
     result = {
@@ -752,7 +676,6 @@ def get_dashboard(
             for t in data.get("prev_trend", [])
         ],
         "topClientes": top_clientes,
-        "doughnutData": doughnut_data,
         "marginPercent": margin_pct,
         "topProveedores": top_proveedores,
         "topProductsVolumen": top_products_volumen,
@@ -764,13 +687,8 @@ def get_dashboard(
         "currentSales": current_sales,
         "currentTickets": current_tickets,
         "variationPercent": variation_percent,
-        "gananciaActual": ganancia_total_ajustada,
+        "gananciaActual": ganancia_total,
         "gananciaActualRaw": current_profit,
-        "ventasPreparados": doughnut_preparados,
-        "ventasEstante": doughnut_estante,
-        "gananciaPreparadosEst": ganancia_preparados_est,
-        "gananciaEstante": ganancia_estante,
-        "penalizacionPreparadosPct": penal_pct,
         "metaGanancia": float(meta_ganancia),
         "cumplimiento": cumplimiento,
         "sixMonthData": six_month_data,
@@ -796,12 +714,10 @@ def _empty_response():
             {"label": "Ventas totales", "value": 0, "change": 0, "isPositive": True, "icon": "trending_up", "currency": True},
             {"label": "Ganancia real neto", "value": 0, "change": 0, "isPositive": True, "icon": "trending_up", "currency": True, "subtext": "Margen: 0%"},
             {"label": "Notas de venta", "value": 0, "change": 0, "isPositive": True, "icon": "receipt_long", "currency": False},
-            {"label": "Preparados realizados", "value": 0, "change": 0, "isPositive": True, "icon": "palette", "currency": False},
         ],
         "trendData": [],
         "prevTrendData": [],
         "topClientes": [],
-        "doughnutData": {"estante": {"value": 0, "percent": 0}, "preparados": {"value": 0, "percent": 0}},
         "marginPercent": 0,
         "topProveedores": [],
         "topProductsVolumen": [],
@@ -815,11 +731,7 @@ def _empty_response():
         "variationPercent": 0,
         "gananciaActual": 0,
         "gananciaActualRaw": 0,
-        "ventasPreparados": 0,
-        "ventasEstante": 0,
-        "gananciaPreparadosEst": 0,
         "gananciaEstante": 0,
-        "penalizacionPreparadosPct": 30.0,
         "metaGanancia": 0,
         "cumplimiento": 0,
         "sixMonthData": [0, 0, 0, 0, 0, 0],

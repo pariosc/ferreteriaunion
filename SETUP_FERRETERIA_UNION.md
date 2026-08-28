@@ -9,13 +9,16 @@
 
 ## Puertos
 
-- Frontend: `http://localhost:4300` -> contenedor `80`.
-- Backend: `http://localhost:8100` -> contenedor `8000`.
-- FastAPI docs: `http://localhost:8100/docs`.
-- PostgreSQL: `127.0.0.1:5434` -> contenedor `5432`.
-- pgAdmin: `http://127.0.0.1:5051` -> contenedor `80`.
+- Frontend HTTPS: `https://localhost:4300` -> contenedor `443`.
+- Backend: `http://127.0.0.1:9000` -> contenedor `8000`.
 
-Se usa `5434` para PostgreSQL porque `5433` ya estaba ocupado por el proyecto heredado activo.
+PostgreSQL y pgAdmin no publican puertos host por defecto para evitar choques con otros proyectos.
+
+Convención local del proyecto:
+
+- `4300`: frontend HTTPS, usado por `ng serve --ssl` o por el frontend Docker, no ambos a la vez.
+- `9000`: backend en host.
+- `8000`: backend interno del contenedor y red Docker; no usarlo como URL frontend en host.
 
 ## Docker
 
@@ -26,6 +29,14 @@ El Compose declara `name: ferreteria-union`. Tambien se recomienda usar siempre 
 ```bash
 docker compose -p ferreteria-union up -d
 ```
+
+Si estas desarrollando con `yarn start` en `frontend_pos`, levanta solo backend y base de datos para evitar choque en `4300`:
+
+```bash
+docker compose -p ferreteria-union up -d db backend
+```
+
+Para usar el frontend Docker en `4300`, primero detén cualquier `ng serve` que esté ocupando ese puerto.
 
 ### Levantar Reconstruyendo
 
@@ -56,7 +67,7 @@ No usar `down -v` como operacion normal: `-v` elimina los volumenes persistentes
 ## Recursos Docker
 
 - Project name: `ferreteria-union`.
-- Servicios: `frontend`, `backend`, `db`, `pgadmin`.
+- Servicios por defecto: `frontend`, `backend`, `db`. `pgadmin` queda en perfil opcional `tools`.
 - Red: `ferreteria-union_ferreteria_union_network`.
 - Volumen PostgreSQL: `ferreteria-union_ferreteria_union_postgres_data`.
 - Otros volumenes: `ferreteria-union_ferreteria_union_product_images`, `ferreteria-union_ferreteria_union_backups`.
@@ -67,9 +78,9 @@ No usar `down -v` como operacion normal: `-v` elimina los volumenes persistentes
 - Usuario: `ferreteria_union_app`.
 - Host interno Docker: `db`.
 - Puerto interno: `5432`.
-- Puerto host: `5434`.
+- Puerto host: no publicado por defecto.
 - `DATABASE_URL` en Docker: `postgresql://ferreteria_union_app:<password>@db:5432/ferreteria_union`.
-- `DATABASE_URL` local: `postgresql://ferreteria_union_app:<password>@localhost:5434/ferreteria_union`.
+- `DATABASE_URL` local: solo aplica si expones PostgreSQL manualmente.
 
 Las credenciales reales deben estar solo en `.env`, que esta excluido de Git. Usar `.env.example` como plantilla sin secretos reales.
 
@@ -102,10 +113,10 @@ Ejecutar Angular en desarrollo:
 
 ```bash
 cd frontend_pos
-yarn start --port 4300
+yarn start
 ```
 
-El proxy de desarrollo esta en `frontend_pos/proxy.conf.json` y apunta a `http://localhost:8100`.
+El proxy de desarrollo esta en `frontend_pos/proxy.conf.json` y apunta a `http://localhost:9000`.
 
 Compilar Angular:
 
@@ -128,22 +139,29 @@ Ejecutar FastAPI localmente usando `.env`:
 
 ```bash
 cd backend_pos
-.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8100
+.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 9000
 ```
 
-Para desarrollo local, PostgreSQL puede seguir ejecutandose en Docker con el puerto host `5434`.
+Para desarrollo local fuera de Docker, expone PostgreSQL manualmente solo si lo necesitas.
 
 ## CORS Y API
 
-- CORS permitido por defecto: `http://localhost:4300`, `http://127.0.0.1:4300`.
+- CORS permitido por defecto: `https://localhost:4300`, `https://127.0.0.1:4300`.
 - En Docker/Nginx, el frontend usa rutas relativas y Nginx proxyea al servicio interno `backend:8000`.
-- En `ng serve`, `proxy.conf.json` proxyea al backend host `http://localhost:8100`.
+- En `ng serve`, `proxy.conf.json` proxyea al backend host `http://localhost:9000`.
+
+No mezclar URLs:
+
+- Navegador: `https://localhost:4300`.
+- API desde navegador/dev proxy: rutas relativas (`/auth`, `/inventory`, etc.) hacia `http://localhost:9000`.
+- API dentro de Docker/Nginx: `http://backend:8000`.
+- Base de datos dentro Docker: `db:5432`.
 
 ## Verificacion Rapida
 
 ```bash
-curl http://localhost:8100/
-curl -I http://localhost:8100/docs
-curl -I http://localhost:4300/
+curl http://127.0.0.1:9000/
+curl -I http://127.0.0.1:9000/docs
+curl -k -I https://localhost:4300/
 docker compose -p ferreteria-union exec db psql -U ferreteria_union_app -d ferreteria_union -c 'select current_database(), current_user;'
 ```

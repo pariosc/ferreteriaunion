@@ -284,10 +284,10 @@
         </div>
         <div class="table-wrap" *ngIf="dataStockCritico() as sc">
           <table class="data-table mobile-cards">
-            <thead><tr><th>Producto</th><th>Almacén</th><th class="right">Stock</th><th class="right">Mín.</th><th>Estado</th></tr></thead>
+            <thead><tr><th>Producto</th><th>Almacén</th><th class="right">Físico</th><th class="right">Reservado</th><th class="right">Disponible</th><th class="right">Mín.</th><th>Estado</th></tr></thead>
             <tbody>
               @for (r of sc.rows; track r.producto_id + r.almacen_nombre) {
-                <tr><td data-label="Producto">{{ r.producto_codigo ? (r.producto_codigo + ' - ') : '' }}{{ r.producto_nombre }}</td><td data-label="Almacén">{{ r.sucursal_nombre }} / {{ r.almacen_nombre }}</td><td class="right mono" data-label="Stock">{{ r.stock | number:'1.0-3' }}</td><td class="right mono" data-label="Mín.">{{ r.stock_minimo | number:'1.0-3' }}</td><td data-label="Estado">{{ r.estado }}</td></tr>
+                <tr><td data-label="Producto">{{ r.producto_codigo ? (r.producto_codigo + ' - ') : '' }}{{ r.producto_nombre }}</td><td data-label="Almacén">{{ r.sucursal_nombre }} / {{ r.almacen_nombre }}</td><td class="right mono" data-label="Físico">{{ r.stock | number:'1.0-3' }}</td><td class="right mono" data-label="Reservado">{{ r.reservado | number:'1.0-3' }}</td><td class="right mono" data-label="Disponible">{{ r.disponible | number:'1.0-3' }}</td><td class="right mono" data-label="Mín.">{{ r.stock_minimo | number:'1.0-3' }}</td><td data-label="Estado">{{ r.estado }}</td></tr>
               }
             </tbody>
           </table>

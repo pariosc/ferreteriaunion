@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ChangeDetectionStrategy, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -8,7 +8,7 @@ import { Router } from '@angular/router';
 import { Chart, registerables } from 'chart.js';
 import { Subscription } from 'rxjs';
 import { DashboardService, DashboardState } from './dashboard.service';
-import { TrendData, ClientData, DoughnutData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedorRendimiento } from './dashboard.models';
+import { TrendData, ClientData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedorRendimiento } from './dashboard.models';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { SucursalesService, Sucursal } from '../../services/sucursales.service';
@@ -41,7 +41,8 @@ interface MiniKpiData {
     AutoSelectDirective,
   ],
   templateUrl: './dashboard.component.html',
-  styleUrls: ['./dashboard.component.scss']
+  styleUrls: ['./dashboard.component.scss'],
+  changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   private dashboardService = inject(DashboardService);
@@ -60,7 +61,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   private sparklineCharts: Chart[] = [];
   private variationChartInstance: Chart | null = null;
   private historyChartInstance: Chart | null = null;
-  private categoryChartInstance: Chart | null = null;
   private branchesChartInstance: Chart | null = null;
   private viewReady = false;
   private chartFrame: number | null = null;
@@ -84,7 +84,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   trendData: TrendData[] = [];
   prevTrendData: TrendData[] = [];
   topClientes: ClientData[] = [];
-  doughnutData: DoughnutData = { estante: { value: 0, percent: 0 }, preparados: { value: 0, percent: 0 } };
   topProveedores: RankingItem[] = [];
   topProductsVolumen: ProductRanking[] = [];
   topProductsGanancia: ProductRanking[] = [];
@@ -124,12 +123,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   metaGanancia = 10000;
   cumplimiento = 0;
 
-  ventasPreparados = 0;
-  ventasEstante = 0;
-  gananciaPreparadosEst = 0;
-  gananciaEstante = 0;
-  penalizacionPreparadosPct = 30;
-
   sixMonthLabels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun'];
   sixMonthData: number[] = [];
 
@@ -152,8 +145,9 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       next: (sucursales) => {
         this.sucursales = sucursales || [];
         if (!this.selectedSucursalId) this.selectedSucursalId = this.sucursalContext.ensureSucursal(this.sucursales)?.id || '';
+        this.cdr.markForCheck();
       },
-      error: () => this.sucursales = [],
+      error: () => { this.sucursales = []; this.cdr.markForCheck(); },
     });
     this.loadData('month', undefined, undefined, this.selectedSucursalId || undefined);
     this.cargarVendedores();
@@ -244,8 +238,9 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       next: (res) => {
         this.vendedores = res.rows || [];
         this.vendedoresTotalVentas = this.vendedores.reduce((sum, v) => sum + v.ventas_bs, 0);
+        this.cdr.markForCheck();
       },
-      error: () => { this.vendedores = []; this.vendedoresTotalVentas = 0; }
+      error: () => { this.vendedores = []; this.vendedoresTotalVentas = 0; this.cdr.markForCheck(); }
     });
   }
 
@@ -373,7 +368,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.trendData = state.trendData;
       this.prevTrendData = state.prevTrendData || [];
       this.topClientes = state.topClientes;
-      this.doughnutData = state.doughnutData;
       this.topProveedores = state.topProveedores;
       this.topProductsVolumen = state.topProductsVolumen;
       this.topProductsGanancia = state.topProductsGanancia;
@@ -423,12 +417,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.gananciaActualRaw = state.gananciaActualRaw ?? 0;
       this.metaGanancia = state.metaGanancia;
       this.cumplimiento = state.cumplimiento;
-
-      this.ventasPreparados = state.ventasPreparados ?? 0;
-      this.ventasEstante = state.ventasEstante ?? 0;
-      this.gananciaPreparadosEst = state.gananciaPreparadosEst ?? 0;
-      this.gananciaEstante = state.gananciaEstante ?? 0;
-      this.penalizacionPreparadosPct = state.penalizacionPreparadosPct ?? 30;
 
       this.sixMonthData = state.sixMonthData;
 
@@ -517,7 +505,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     this.sparklineCharts = [];
     this.variationChartInstance?.destroy();
     this.historyChartInstance?.destroy();
-    this.categoryChartInstance?.destroy();
     this.branchesChartInstance?.destroy();
   }
 
@@ -606,35 +593,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
         datasets: [{ label: 'Ventas', data: this.sixMonthData, borderColor: '#FD7B41', backgroundColor: 'rgba(253, 123, 65, 0.08)', borderWidth: 2.5, tension: 0, pointRadius: 6, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: true }]
       },
       options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }, x: { grid: { display: false }, ticks: { font: { size: 11 } } } } }
-    });
-  }
-
-  private initCategoryChart(): void {
-    if (this.categoryChartInstance) this.categoryChartInstance.destroy();
-    const ctx = this.safeGetCanvas('catChart');
-    if (!ctx) return;
-    this.categoryChartInstance = new Chart(ctx, {
-      type: 'doughnut',
-      data: {
-        labels: ['Ventas de estante', 'Ventas especiales'],
-        datasets: [{ data: [this.doughnutData.estante.value, this.doughnutData.preparados.value], backgroundColor: ['#FD7B41', '#4B5563'], borderWidth: 0 }]
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false, cutout: '65%',
-        plugins: {
-          legend: { position: 'bottom', labels: { padding: 16, usePointStyle: true, font: { size: 11 } } },
-          tooltip: {
-            callbacks: {
-              label: (context) => {
-                const label = context.label || '';
-                const value = context.parsed;
-                const total = (context.dataset.data as number[]).reduce((a, b) => a + b, 0);
-                return `${label}: Bs ${value.toLocaleString()} (${total > 0 ? ((value / total) * 100).toFixed(1) : '0'}%)`;
-              }
-            }
-          }
-        }
-      }
     });
   }
 

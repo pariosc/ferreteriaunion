@@ -1,6 +1,9 @@
 import bcrypt
+import json
 import secrets
 from datetime import timedelta
+
+import pyotp
 from jose import jwt
 
 from app.core.config import settings
@@ -16,6 +19,36 @@ def get_password_hash(password: str) -> str:
 def generate_temporary_password(length: int = 12) -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
     return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def reset_password_temporarily(db, usuario) -> str:
+    """Genera una contraseña temporal, la asigna al usuario y exige cambio en el próximo login."""
+    temp_password = generate_temporary_password()
+    usuario.password_hash = get_password_hash(temp_password)
+    usuario.debe_cambiar_password = True
+    db.commit()
+    return temp_password
+
+
+def verify_totp_or_backup_code(db, usuario, codigo: str) -> bool:
+    """Verifica un código TOTP vigente o, si falla, un código de respaldo (que se consume al usarlo)."""
+    if not usuario.totp_secret or not codigo:
+        return False
+    codigo = codigo.strip()
+    if pyotp.TOTP(usuario.totp_secret).verify(codigo, valid_window=1):
+        return True
+    if usuario.totp_backup_codes:
+        try:
+            hashed_codes = json.loads(usuario.totp_backup_codes)
+        except json.JSONDecodeError:
+            hashed_codes = []
+        for hashed in hashed_codes:
+            if verify_password(codigo, hashed):
+                hashed_codes.remove(hashed)
+                usuario.totp_backup_codes = json.dumps(hashed_codes)
+                db.commit()
+                return True
+    return False
 
 def create_access_token(data: dict) -> str:
     to_encode = data.copy()

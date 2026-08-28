@@ -20,6 +20,7 @@ from app.modules.sales import models, schemas, crud
 from app.modules.inventory import models as inv_models
 from app.modules.inventory.models import Lote, LoteItem
 from app.modules.inventory import crud as inventory_crud
+from app.modules.interadmin.reservas import stock_reservado
 from app.modules.notifications.helpers import notificar_admins, enviar_notificacion_ws
 from app.modules.requests.models import Solicitud
 from app.modules.config.models import ConfiguracionSistema
@@ -511,6 +512,11 @@ def cobrar_pos_session(
     if total < 0:
         total = Decimal("0")
 
+    pagos = data.pagos if data.pagos is not None else (
+        [schemas.PagoVentaCreate(metodo_pago=session.metodo_pago or "efectivo", monto=total, monto_recibido=total)]
+        if total > 0 else []
+    )
+
     venta_data = schemas.VentaCreate(
         sucursal_id=session.sucursal_id,
         almacen_id=session.almacen_id,
@@ -520,6 +526,7 @@ def cobrar_pos_session(
         descuento=descuento,
         descuento_tipo=session.descuento_tipo or "bs",
         metodo_pago=session.metodo_pago or "efectivo",
+        pagos=pagos,
         detalles=[
             schemas.DetalleVentaCreate(
                 producto_id=item.producto_id,
@@ -619,18 +626,29 @@ def _pos_catalog_rows(db: Session, sucursal_id: UUID, barcode: str | None = None
     return query.order_by(inv_models.Producto.nombre.asc(), inv_models.ProductoPresentacion.orden_visual.asc()).all()
 
 
-def _format_pos_catalog(rows):
+def _format_pos_catalog(db: Session, rows, almacen_id: UUID | None):
     productos = {}
     for producto, presentacion, precio, stock_base in rows:
-        entry = productos.setdefault(str(producto.id), {
-            "id": str(producto.id),
-            "codigo": producto.codigo,
-            "nombre": producto.nombre,
-            "imagen_url": producto.imagen_url,
-            "unidad_base": producto.unidad or "unidad",
-            "stock_base": float(stock_base or 0),
-            "presentaciones": [],
-        })
+        producto_key = str(producto.id)
+        entry = productos.get(producto_key)
+        if entry is None:
+            fisico = Decimal(str(stock_base or 0))
+            reservado = stock_reservado(db, producto.id, almacen_id) if almacen_id else Decimal("0")
+            disponible = max(Decimal("0"), fisico - reservado)
+            entry = {
+                "id": producto_key,
+                "codigo": producto.codigo,
+                "nombre": producto.nombre,
+                "imagen_url": producto.imagen_url,
+                "unidad_base": producto.unidad or "unidad",
+                # Compatibilidad: stock_base pasa a representar stock vendible.
+                "stock_base": float(disponible),
+                "stock_fisico_base": float(fisico),
+                "stock_reservado_base": float(reservado),
+                "stock_disponible_base": float(disponible),
+                "presentaciones": [],
+            }
+            productos[producto_key] = entry
         entry["presentaciones"].append({
             "id": str(presentacion.id),
             "nombre": presentacion.nombre,
@@ -653,7 +671,14 @@ def catalogo_pos(sucursal_id: UUID, db: Session = Depends(get_db), current_user:
             raise HTTPException(status_code=403, detail="No autorizado para esta sucursal")
     else:
         assert_sucursal_access(current_user, sucursal_id)
-    return _format_pos_catalog(_pos_catalog_rows(db, sucursal_id))
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    almacen_id = sucursal.almacen_principal_id if sucursal else None
+    if not almacen_id:
+        almacen_id = db.query(inv_models.Almacen.id).filter(
+            inv_models.Almacen.sucursal_id == sucursal_id,
+            inv_models.Almacen.esta_activo == True,
+        ).order_by(inv_models.Almacen.creado_en.asc(), inv_models.Almacen.id.asc()).scalar()
+    return _format_pos_catalog(db, _pos_catalog_rows(db, sucursal_id), almacen_id)
 
 
 @router.get("/pos/barcode/{barcode}")
@@ -665,7 +690,14 @@ def resolver_barcode_pos(barcode: str, sucursal_id: UUID, db: Session = Depends(
             raise HTTPException(status_code=403, detail="No autorizado para esta sucursal")
     else:
         assert_sucursal_access(current_user, sucursal_id)
-    productos = _format_pos_catalog(_pos_catalog_rows(db, sucursal_id, barcode=barcode))
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    almacen_id = sucursal.almacen_principal_id if sucursal else None
+    if not almacen_id:
+        almacen_id = db.query(inv_models.Almacen.id).filter(
+            inv_models.Almacen.sucursal_id == sucursal_id,
+            inv_models.Almacen.esta_activo == True,
+        ).order_by(inv_models.Almacen.creado_en.asc(), inv_models.Almacen.id.asc()).scalar()
+    productos = _format_pos_catalog(db, _pos_catalog_rows(db, sucursal_id, barcode=barcode), almacen_id)
     if not productos:
         raise HTTPException(status_code=404, detail="Código de barras no encontrado o no habilitado en esta tienda")
     if len(productos) != 1 or len(productos[0]["presentaciones"]) != 1:
@@ -1102,7 +1134,8 @@ def anular_venta(
 
     if venta.sesion_caja_id:
         sesion = db.query(models.SesionCaja).filter(models.SesionCaja.id == venta.sesion_caja_id).first()
-        if sesion and sesion.estado == "cerrada" and (venta.metodo_pago or "efectivo").lower() == "efectivo":
+        tiene_efectivo = any((p.metodo_pago or "").lower() == "efectivo" for p in venta.pagos)
+        if sesion and sesion.estado == "cerrada" and tiene_efectivo:
             # La política de reversión registra un egreso compensatorio en la sesión abierta actual.
             sesion_abierta = crud._sesion_caja_abierta(db, venta.sucursal_id, current_user.id)
             if not sesion_abierta:
@@ -1200,6 +1233,71 @@ def corregir_venta(
         "venta_corregida_numero_nota": nueva_venta.numero_nota,
     }
 
+
+@router.post("/ventas/{venta_id}/intercambio")
+def crear_intercambio_venta(
+    venta_id: UUID,
+    body: schemas.IntercambioVentaRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user)
+):
+    venta = assert_venta_access(db, current_user, venta_id)
+    solicitud = None
+    if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_devolucion"]):
+        if body.solicitud_id:
+            solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["devolucion_venta"])
+    else:
+        solicitud = _get_approved_sale_request(db, current_user, body.solicitud_id, venta_id, ["devolucion_venta"])
+
+    if venta.anulada:
+        raise HTTPException(status_code=400, detail="No se puede procesar un intercambio sobre una venta anulada")
+
+    if body.venta_nueva.sucursal_id != venta.sucursal_id:
+        raise HTTPException(status_code=400, detail="La venta de reemplazo debe pertenecer a la misma sucursal")
+    sesion_abierta = crud._sesion_caja_abierta(db, venta.sucursal_id, current_user.id)
+    if not sesion_abierta:
+        raise HTTPException(
+            status_code=400,
+            detail="Debe abrir la caja (iniciar turno) antes de procesar el intercambio."
+        )
+    body.venta_nueva.almacen_id = venta.almacen_id
+    body.devolucion.venta_id = venta_id
+    body.devolucion.sucursal_id = venta.sucursal_id
+
+    devolucion, venta_nueva, sobrante = crud.crear_intercambio(
+        db,
+        motivo=body.motivo,
+        devolucion_data=body.devolucion,
+        venta_nueva_data=body.venta_nueva,
+        usuario_id=current_user.id,
+        solicitud_id=solicitud.id if solicitud else None,
+    )
+    _mark_request_executed(solicitud, current_user, background_tasks)
+
+    for n in notificar_admins(
+        db=db,
+        tipo="venta_intercambio",
+        titulo=f"Intercambio sobre venta #{venta.numero_nota}",
+        mensaje=f"Devolución #{devolucion.numero_nota} (Bs. {float(devolucion.total):.2f}) e intercambio por venta nueva #{venta_nueva.numero_nota} (Bs. {float(venta_nueva.total):.2f}), procesado por {current_user.nombre_completo or current_user.nombre_usuario}. Motivo: {body.motivo}",
+        referencia_tipo="venta",
+        referencia_id=venta.id,
+    ):
+        background_tasks.add_task(enviar_notificacion_ws, n)
+
+    background_tasks.add_task(manager.broadcast, "devolucion_creada", {"devolucion_id": str(devolucion.id)})
+    background_tasks.add_task(manager.broadcast, "stock_actualizado", {"tipo": "intercambio", "venta_id": str(venta.id)})
+
+    return {
+        "success": True,
+        "mensaje": f"Intercambio procesado: devolución #{devolucion.numero_nota}, venta #{venta_nueva.numero_nota}",
+        "devolucion_id": str(devolucion.id),
+        "venta_intercambio_id": str(venta_nueva.id),
+        "venta_intercambio_numero_nota": venta_nueva.numero_nota,
+        "credito_aplicado": float(venta_nueva.credito_intercambio_aplicado or 0),
+        "diferencia_devuelta_efectivo": float(sobrante) if sobrante > 0 else 0,
+    }
+
 # === SESIONES DE CAJA ===
 @router.post("/sesiones-caja", response_model=schemas.SesionCajaSchema, status_code=status.HTTP_201_CREATED)
 def abrir_caja(data: schemas.SesionCajaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
@@ -1290,26 +1388,23 @@ def sesiones_activas(sucursal_id: UUID, db: Session = Depends(get_db), current_u
     return resultado
 
 def _calcular_resumen_caja(db: Session, sesion_id: UUID) -> dict:
-    ventas = db.query(models.Venta).filter(
+    por_metodo = crud.calcular_ingresos_por_metodo(db, sesion_id)
+    total_ventas = db.query(models.Venta).filter(
         models.Venta.sesion_caja_id == sesion_id,
         models.Venta.anulada == False
-    ).all()
-    ingresos_efectivo = sum(v.total for v in ventas if v.metodo_pago == 'efectivo')
-    ingresos_transferencia = sum(v.total for v in ventas if v.metodo_pago == 'transferencia')
-    ingresos_qr = sum(v.total for v in ventas if v.metodo_pago == 'qr')
-    ingresos_tarjeta = sum(v.total for v in ventas if v.metodo_pago == 'tarjeta')
+    ).count()
     movimientos = db.query(models.MovimientoCaja).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).all()
     total_egresos = sum(m.monto for m in movimientos if m.tipo == 'egreso')
     ingresos_manuales = sum(m.monto for m in movimientos if m.tipo == 'ingreso')
     return {
-        "ingresos_efectivo": float(ingresos_efectivo + ingresos_manuales),
-        "ingresos_transferencia": float(ingresos_transferencia),
-        "ingresos_qr": float(ingresos_qr),
-        "ingresos_tarjeta": float(ingresos_tarjeta),
+        "ingresos_efectivo": float(por_metodo.get('efectivo', Decimal("0")) + ingresos_manuales),
+        "ingresos_transferencia": float(por_metodo.get('transferencia', Decimal("0"))),
+        "ingresos_qr": float(por_metodo.get('qr', Decimal("0"))),
+        "ingresos_tarjeta": float(por_metodo.get('tarjeta', Decimal("0"))),
         "egresos": float(total_egresos),
-        "total_ventas": len(ventas),
+        "total_ventas": total_ventas,
     }
 
 @router.get("/sesiones-caja/activas-resumen", response_model=List[schemas.SesionCajaConResumen])
@@ -1356,7 +1451,25 @@ def sesiones_activas_con_resumen(sucursal_id: UUID, db: Session = Depends(get_db
 def cerrar_caja(sesion_id: UUID, data: schemas.CierreCajaSchema, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["caja"], "caja_cerrar", "No autorizado: caja_cerrar")
     assert_sesion_caja_access(db, current_user, sesion_id)
-    sesion = crud.cerrar_sesion_caja(db, sesion_id, Decimal(str(data.monto_real)), data.nota)
+    sesion_abierta = db.query(models.SesionCaja).filter(models.SesionCaja.id == sesion_id).first()
+    if not sesion_abierta or sesion_abierta.estado != "abierta":
+        raise HTTPException(status_code=400, detail="Sesión de caja no encontrada o ya está cerrada")
+    resumen_data = _calcular_resumen_caja(db, sesion_id)
+    efectivo_esperado = (
+        Decimal(str(sesion_abierta.monto_apertura))
+        + Decimal(str(resumen_data["ingresos_efectivo"]))
+        - Decimal(str(resumen_data["egresos"]))
+    ).quantize(Decimal("0.01"))
+    arqueo = data.arqueo.model_dump() if data.arqueo else None
+    sesion = crud.cerrar_sesion_caja(
+        db,
+        sesion_id,
+        Decimal(str(data.monto_real)),
+        data.nota,
+        arqueo=arqueo,
+        efectivo_esperado=efectivo_esperado,
+        usuario_arqueo_id=current_user.id,
+    )
     if not sesion:
         raise HTTPException(status_code=400, detail="Sesión de caja no encontrada o ya está cerrada")
     
@@ -1431,11 +1544,12 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.asc()).all()
 
-    # Calcular resumen de ventas
-    ingresos_efectivo = sum(v.total for v in ventas if v.metodo_pago == 'efectivo')
-    ingresos_qr = sum(v.total for v in ventas if v.metodo_pago == 'qr')
-    ingresos_transferencia = sum(v.total for v in ventas if v.metodo_pago == 'transferencia')
-    ingresos_tarjeta = sum(v.total for v in ventas if v.metodo_pago == 'tarjeta')
+    # Calcular resumen de ventas (por pago real, no por venta completa)
+    por_metodo = crud.calcular_ingresos_por_metodo(db, sesion_id)
+    ingresos_efectivo = por_metodo.get('efectivo', Decimal("0"))
+    ingresos_qr = por_metodo.get('qr', Decimal("0"))
+    ingresos_transferencia = por_metodo.get('transferencia', Decimal("0"))
+    ingresos_tarjeta = por_metodo.get('tarjeta', Decimal("0"))
     total_general = sum(v.total for v in ventas)
 
     # Consolidado GROUP BY producto
@@ -1537,11 +1651,12 @@ def obtener_resumen_caja(sesion_id: UUID, db: Session = Depends(get_db), current
         models.Venta.anulada == False
     ).all()
     
-    ingresos_efectivo = sum(v.total for v in ventas if v.metodo_pago == 'efectivo')
-    ingresos_transferencia = sum(v.total for v in ventas if v.metodo_pago == 'transferencia')
-    ingresos_qr = sum(v.total for v in ventas if v.metodo_pago == 'qr')
-    ingresos_tarjeta = sum(v.total for v in ventas if v.metodo_pago == 'tarjeta')
-    
+    por_metodo = crud.calcular_ingresos_por_metodo(db, sesion_id)
+    ingresos_efectivo = por_metodo.get('efectivo', Decimal("0"))
+    ingresos_transferencia = por_metodo.get('transferencia', Decimal("0"))
+    ingresos_qr = por_metodo.get('qr', Decimal("0"))
+    ingresos_tarjeta = por_metodo.get('tarjeta', Decimal("0"))
+
     # Egresos e ingresos de movimientos manuales
     movimientos = db.query(models.MovimientoCaja).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
@@ -1845,6 +1960,8 @@ def listar_devoluciones(
             'motivo': d.motivo,
             'tipo_reembolso': d.tipo_reembolso,
             'anulada': d.anulada or False,
+            'venta_intercambio_id': str(d.venta_intercambio_id) if d.venta_intercambio_id else None,
+            'venta_intercambio_numero_nota': d.venta_intercambio.numero_nota if d.venta_intercambio else None,
             'creado_en': to_local_iso(d.creado_en),
             'usuario_nombre': d.usuario.nombre_usuario if d.usuario else None,
         }
@@ -1863,6 +1980,7 @@ def obtener_devolucion(devolucion_id: UUID, db: Session = Depends(get_db), curre
         selectinload(models.Devolucion.detalles).selectinload(models.DetalleDevolucion.producto),
         selectinload(models.Devolucion.venta),
         selectinload(models.Devolucion.usuario),
+        selectinload(models.Devolucion.venta_intercambio),
     ).filter(models.Devolucion.id == devolucion_id).first()
 
     if not d:
@@ -1889,6 +2007,8 @@ def obtener_devolucion(devolucion_id: UUID, db: Session = Depends(get_db), curre
         'motivo': d.motivo,
         'tipo_reembolso': d.tipo_reembolso,
         'anulada': d.anulada or False,
+        'venta_intercambio_id': str(d.venta_intercambio_id) if d.venta_intercambio_id else None,
+        'venta_intercambio_numero_nota': d.venta_intercambio.numero_nota if d.venta_intercambio else None,
         'creado_en': to_local_iso(d.creado_en),
         'usuario_nombre': d.usuario.nombre_usuario if d.usuario else None,
         'detalles': detalles,

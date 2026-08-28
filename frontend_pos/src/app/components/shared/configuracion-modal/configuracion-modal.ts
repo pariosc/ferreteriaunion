@@ -83,7 +83,9 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   });
 
   ngOnInit() {
-    this.cargarConfig();
+    // Diferido: evita sumarse a la ráfaga de peticiones simultáneas que se
+    // dispara al montar el layout (dashboard, admin-layout, notificaciones, etc.)
+    setTimeout(() => this.cargarConfig(), 300);
     this.liveSub = this.liveRefresh.register({
       events: ['config_actualizada', 'politica_precios_actualizada', 'precios_actualizados'],
       scopes: ['configuracion', 'precios'],
@@ -109,6 +111,8 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
     this.posConfig.set(this.reportingService.getConfig());
     if (this.authService.isAdmin()) {
       this.cargarPoliticaPrecios();
+    }
+    if (this.authService.isSuperadmin()) {
       this.cargarBackupConfig();
     }
   }

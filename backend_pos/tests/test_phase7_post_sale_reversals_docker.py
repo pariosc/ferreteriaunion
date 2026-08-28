@@ -209,6 +209,7 @@ class Phase7PostSaleReversalsDockerTests(unittest.TestCase):
             "descuento": 0,
             "descuento_tipo": "bs",
             "metodo_pago": metodo_pago,
+            "pagos": [{"metodo_pago": metodo_pago, "monto": float(total), "monto_recibido": float(total)}],
             "detalles": [{
                 "producto_id": str(self.prod_a.id),
                 "presentacion_id": str(self.base_a.id),
@@ -451,6 +452,7 @@ class Phase7PostSaleReversalsDockerTests(unittest.TestCase):
                 "descuento": 0,
                 "descuento_tipo": "bs",
                 "metodo_pago": "efectivo",
+                "pagos": [{"metodo_pago": "efectivo", "monto": 8.0, "monto_recibido": 8.0}],
                 "detalles": [{
                     "producto_id": str(self.prod_a.id),
                     "presentacion_id": str(self.base_a.id),
@@ -489,7 +491,7 @@ class Phase7PostSaleReversalsDockerTests(unittest.TestCase):
         v7 = self._crear_venta(cantidad="10", total="10.00")
         res = self._anular(v7, headers=self.h_admin_b)
         self.assertGreaterEqual(res.status_code, 403, res.text)
-        res = self.client.post(f"/sales/ventas/{v7}/corregir", headers=self.h_admin_b, json={"motivo": "x", "venta": {"sucursal_id": str(self.suc_a.id), "almacen_id": str(self.alm_a.id), "total": 1, "metodo_pago": "efectivo", "detalles": []}})
+        res = self.client.post(f"/sales/ventas/{v7}/corregir", headers=self.h_admin_b, json={"motivo": "x", "venta": {"sucursal_id": str(self.suc_a.id), "almacen_id": str(self.alm_a.id), "total": 1, "metodo_pago": "efectivo", "pagos": [{"metodo_pago": "efectivo", "monto": 1, "monto_recibido": 1}], "detalles": []}})
         self.assertGreaterEqual(res.status_code, 403, res.text)
         self.summary["tenancy"] = "admin B rechazado (403) sobre ventas de cuenta A"
 

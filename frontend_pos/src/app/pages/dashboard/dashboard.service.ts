@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { KPICard, TrendData, ClientData, DoughnutData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedoresReportResponse } from './dashboard.models';
+import { KPICard, TrendData, ClientData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedoresReportResponse } from './dashboard.models';
 
 export interface DashboardState {
   kpiCards: KPICard[];
@@ -10,7 +10,6 @@ export interface DashboardState {
   prevTickets?: number;
   currentTickets?: number;
   topClientes: ClientData[];
-  doughnutData: DoughnutData;
   marginPercent: number;
   topProveedores: RankingItem[];
   topProductsVolumen: ProductRanking[];
@@ -22,11 +21,6 @@ export interface DashboardState {
   variationPercent: number;
   gananciaActual: number;
   gananciaActualRaw?: number;
-  ventasPreparados?: number;
-  ventasEstante?: number;
-  gananciaPreparadosEst?: number;
-  gananciaEstante?: number;
-  penalizacionPreparadosPct?: number;
   metaGanancia: number;
   cumplimiento: number;
   sixMonthData: number[];

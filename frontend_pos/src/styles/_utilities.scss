@@ -144,7 +144,7 @@
 .ds-table-wrap { width: 100%; max-width: 100%; overflow-x: auto; border-radius: var(--fu-radius-lg); border: 1px solid var(--fu-border); }
 .ds-table { width: 100%; border-collapse: collapse; background: var(--fu-surface-3); }
 .ds-table th,
-.ds-table-header { padding: 11px 14px; background: var(--fu-surface-2); color: var(--fu-text-muted); font-size: 0.72rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--fu-border); }
+.ds-table-header { padding: 11px 14px; background: var(--fu-surface-2); color: var(--fu-text-muted); font-size: 0.8rem; font-weight: 900; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--fu-border); }
 .ds-table td { padding: 11px 14px; color: var(--fu-text-secondary); border-bottom: 1px solid var(--fu-border); }
 .ds-table tr:hover td { background: rgba(253, 123, 65, 0.07); }
 

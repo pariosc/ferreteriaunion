@@ -109,7 +109,7 @@ export class PosSessionService {
     return this.http.post<PosSession>(`${this.apiUrl}/${sessionId}/replace`, data);
   }
 
-  checkout(sessionId: string, version?: number): Observable<any> {
-    return this.http.post<any>(`${this.apiUrl}/${sessionId}/checkout`, { version });
+  checkout(sessionId: string, version?: number, pagos?: { metodo_pago: string; monto: number; monto_recibido?: number; referencia?: string }[]): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/${sessionId}/checkout`, { version, pagos });
   }
 }

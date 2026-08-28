@@ -126,9 +126,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   showModalSalida   = signal(false);
   showModalTransferencia = signal(false);
   showModalAnularMov = signal(false);
-  showModalAnularGrupo = signal(false);
   movimientoAnular: MovimientoStock | null = null;
-  operacionAnularId = '';
   anularMotivo = '';
   loadingAnular = signal(false);
 
@@ -198,7 +196,14 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   tipoImport = signal<'productos'>('productos');
 
+  // Gestión de estado activo/inactivo de productos
+  filtroEstadoProducto = signal<'activos' | 'inactivos' | 'todos'>('activos');
+  seleccionProductos = signal<Set<string>>(new Set<string>());
+  procesandoEstado = signal(false);
+  cargandoInactivos = signal(false);
+
   productos     = signal<(Producto & { color?: string; categoria?: string; proveedor?: string })[]>([]);
+  productosTodos = signal<(Producto & { color?: string; categoria?: string; proveedor?: string })[]>([]);
   stock         = signal<StockItem[]>([]);
   categorias    = signal<Categoria[]>([]);
   proveedores   = signal<Proveedor[]>([]);
@@ -208,6 +213,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
   productoForm: Partial<Producto> = {};
   comercialConfig = signal<ProductoComercialConfig | null>(null);
   nuevaPresentacion: Partial<ProductoPresentacion> = { nombre: '', factor_unidad_base: 1, permite_compra: true, permite_venta: true, es_base: false, esta_activo: true };
+  presentacionSeleccionadaComercialId = signal<string | null>(null);
+  mostrarNuevaPresentacion = signal(false);
+  showPresentacionesPanel = signal(false);
+  presentacionesDesdeListado = false;
   productoEditando: (Producto & { color?: string }) | null = null;
   productoDeleting: Producto | null = null;
   imagenFile: File | null = null;
@@ -257,10 +266,19 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }, 0)
   );
 
+  // Origen del listado según el filtro de estado (activos usa la caché normal)
+  productosVista = computed(() => {
+    const modo = this.filtroEstadoProducto();
+    if (modo === 'activos') return this.productos();
+    const todos = this.productosTodos();
+    if (modo === 'inactivos') return todos.filter(p => p.esta_activo === false);
+    return todos;
+  });
+
   productosFiltrados = computed(() => {
     const q   = this.busqueda().toLowerCase().trim();
     const cat = this.filtroCategoria();
-    return this.productos().filter(p => {
+    return this.productosVista().filter(p => {
       const ok = !q ||
         (p.nombre  || '').toLowerCase().includes(q) ||
         (p.codigo  || '').toLowerCase().includes(q) ||
@@ -268,6 +286,22 @@ export class InventarioComponent implements OnInit, OnDestroy {
         (p.proveedor || '').toLowerCase().includes(q);
       return ok && (cat === 'todas' || p.categoria_id === cat);
     });
+  });
+
+  seleccionCount = computed(() => this.seleccionProductos().size);
+  seleccionPuedeActivar = computed(() => {
+    const sel = this.seleccionProductos();
+    return this.productosVista().some(p => sel.has(p.id) && p.esta_activo === false);
+  });
+  seleccionPuedeDesactivar = computed(() => {
+    const sel = this.seleccionProductos();
+    return this.productosVista().some(p => sel.has(p.id) && p.esta_activo !== false);
+  });
+  paginaProductosIds = computed(() => this.productosPaginados().map(p => p.id));
+  todosPaginaSeleccionados = computed(() => {
+    const ids = this.paginaProductosIds();
+    const sel = this.seleccionProductos();
+    return ids.length > 0 && ids.every(id => sel.has(id));
   });
 
   stockFiltrado = computed(() => {
@@ -469,6 +503,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
         tabActivo: this.tabActivo(),
         busqueda: this.busqueda(),
         filtroCategoria: this.filtroCategoria(),
+        filtroEstadoProducto: this.filtroEstadoProducto(),
         filtroAlmacen: this.filtroAlmacen(),
         filtroCategoriaStock: this.filtroCategoriaStock(),
         filtroEstadoStock: this.filtroEstadoStock(),
@@ -497,6 +532,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (tab && this.tabPermitido(tab)) this.tabActivo.set(tab);
     if (saved['busqueda']) this.busqueda.set(saved['busqueda']);
     if (saved['filtroCategoria']) this.filtroCategoria.set(saved['filtroCategoria']);
+    if (saved['filtroEstadoProducto']) this.filtroEstadoProducto.set(saved['filtroEstadoProducto']);
     if (saved['filtroAlmacen']) this.filtroAlmacen.set(saved['filtroAlmacen']);
     if (saved['filtroCategoriaStock']) this.filtroCategoriaStock.set(saved['filtroCategoriaStock']);
     if (saved['filtroEstadoStock']) this.filtroEstadoStock.set(saved['filtroEstadoStock']);
@@ -559,6 +595,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
       this.ws.on('producto_actualizado').subscribe(() => this.refreshLive()),
       this.ws.on('producto_eliminado').subscribe(() => this.refreshLive()),
       this.ws.on('productos_importados').subscribe(() => this.refreshLive()),
+      this.ws.on('productos_estado_actualizado').subscribe(() => this.refreshLive()),
       this.ws.on('categoria_creada').subscribe(() => this.refreshLive()),
       this.ws.on('categoria_actualizada').subscribe(() => this.refreshLive()),
       this.ws.on('categoria_eliminada').subscribe(() => this.refreshLive()),
@@ -614,7 +651,130 @@ export class InventarioComponent implements OnInit, OnDestroy {
       next: d => this.stock.set(d),
       error: () => console.error('[inventario] Error al cargar stock'),
     });
+    if (this.filtroEstadoProducto() !== 'activos') this.cargarProductosTodos();
     if (this.tabActivo() === 'movimientos') this.loadMovimientos();
+  }
+
+  private cargarProductosTodos() {
+    this.cargandoInactivos.set(true);
+    this.inventarioService.getProductosConInactivos().subscribe({
+      next: d => { this.productosTodos.set(d); this.cargandoInactivos.set(false); },
+      error: () => { this.productosTodos.set([]); this.cargandoInactivos.set(false); },
+    });
+  }
+
+  setFiltroEstadoProducto(v: 'activos' | 'inactivos' | 'todos') {
+    this.filtroEstadoProducto.set(v);
+    this.paginaProductos.set(1);
+    this.limpiarSeleccion();
+    if (v !== 'activos') this.cargarProductosTodos();
+  }
+
+  // ─── Selección múltiple de productos ───
+  estaSeleccionado(id: string): boolean { return this.seleccionProductos().has(id); }
+
+  toggleSeleccion(id: string) {
+    this.seleccionProductos.update(set => {
+      const next = new Set(set);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }
+
+  toggleSeleccionPagina() {
+    const ids = this.paginaProductosIds();
+    const todos = this.todosPaginaSeleccionados();
+    this.seleccionProductos.update(set => {
+      const next = new Set(set);
+      for (const id of ids) todos ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }
+
+  seleccionarTodosFiltrados() {
+    this.seleccionProductos.set(new Set(this.productosFiltrados().map(p => p.id)));
+  }
+
+  limpiarSeleccion() {
+    if (this.seleccionProductos().size) this.seleccionProductos.set(new Set<string>());
+  }
+
+  toggleActivoProducto(p: Producto) {
+    const activar = p.esta_activo === false;
+    if (activar) {
+      this.ejecutarCambioEstado([p.id], true);
+      return;
+    }
+    this.dialog.open(ConfirmDialog, {
+      width: '420px',
+      data: {
+        title: 'Desactivar producto',
+        message: `¿Desactivar "${p.nombre}"?\n\nDejará de aparecer en ventas y listados. Podrás reactivarlo desde el filtro "Inactivos". Si tiene stock, primero debes ajustarlo a 0.`,
+        confirmText: 'Desactivar',
+        cancelText: 'Cancelar',
+        tone: 'danger',
+        icon: 'block',
+      },
+    }).afterClosed().subscribe(ok => { if (ok) this.ejecutarCambioEstado([p.id], false); });
+  }
+
+  cambiarEstadoSeleccionados(activar: boolean) {
+    const sel = this.seleccionProductos();
+    const ids = this.productosVista()
+      .filter(p => sel.has(p.id) && (activar ? p.esta_activo === false : p.esta_activo !== false))
+      .map(p => p.id);
+    if (ids.length === 0) {
+      this.toast(activar ? 'No hay productos inactivos en la selección' : 'No hay productos activos en la selección', 'warning');
+      return;
+    }
+    const accion = activar ? 'Activar' : 'Desactivar';
+    this.dialog.open(ConfirmDialog, {
+      width: '440px',
+      data: {
+        title: `${accion} ${ids.length} producto(s)`,
+        message: activar
+          ? `Se activarán ${ids.length} producto(s) y volverán a estar disponibles para ventas y listados.`
+          : `Se desactivarán ${ids.length} producto(s). Los que tengan stock existente se omitirán (debes ajustarlos a 0 primero).`,
+        confirmText: accion,
+        cancelText: 'Cancelar',
+        tone: activar ? 'default' : 'danger',
+        icon: activar ? 'check_circle' : 'block',
+      },
+    }).afterClosed().subscribe(ok => { if (ok) this.ejecutarCambioEstado(ids, activar); });
+  }
+
+  private ejecutarCambioEstado(ids: string[], activar: boolean) {
+    this.procesandoEstado.set(true);
+    this.inventarioService.cambiarEstadoProductos(ids, activar).subscribe({
+      next: res => {
+        this.procesandoEstado.set(false);
+        this.limpiarSeleccion();
+        this.cargarProductosTodos();
+        this.loadData();
+        const base = `${res.actualizados} producto(s) ${activar ? 'activados' : 'desactivados'}`;
+        if (res.omitidos?.length) {
+          const detalle = res.omitidos
+            .map(o => `• ${o.codigo || o.id}: ${o.motivo}`)
+            .join('\n');
+          this.dialog.open(ConfirmDialog, {
+            width: '480px',
+            data: {
+              title: `${base} · ${res.omitidos.length} omitido(s)`,
+              message: detalle,
+              confirmText: 'Entendido',
+              cancelText: 'Cerrar',
+              icon: 'info',
+            },
+          });
+        } else {
+          this.toast(base, 'success');
+        }
+      },
+      error: err => {
+        this.procesandoEstado.set(false);
+        this.toast(getErrorMessage(err, 'Error al cambiar el estado'), 'error');
+      },
+    });
   }
 
   private formatDate(d: Date): string {
@@ -844,11 +1004,6 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return this.productos().find(p => p.id === id)?.codigo_barras ?? '';
   }
 
-  getNumeroOperacion(): string {
-    const movs = this.movimientos().filter(m => m.operacion_id === this.operacionAnularId);
-    return movs[0]?.numero_operacion || this.operacionAnularId.substring(0, 8);
-  }
-
   getTipoLabel(tipo: string): string {
     const map: Record<string, string> = {
       entrada:            'Entrada',
@@ -856,6 +1011,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
       transferencia_out:  'Transferencia (envío)',
       transferencia_in:   'Transferencia (recepción)',
       ajuste:             'Ajuste',
+      ajuste_entrada:     'Ajuste (entrada)',
+      ajuste_salida:      'Ajuste (salida)',
     };
     return map[tipo] ?? tipo;
   }
@@ -863,15 +1020,15 @@ export class InventarioComponent implements OnInit, OnDestroy {
   getTipoClase(tipo: string, numeroOperacion?: string): string {
     // Movimientos de venta POS → badge azul/info
     if (numeroOperacion && numeroOperacion.startsWith('VTA-')) return 'badge-venta';
-    if (tipo === 'entrada' || tipo === 'transferencia_in') return 'badge-ok';
-    if (tipo === 'salida'  || tipo === 'transferencia_out') return 'badge-danger';
+    if (tipo === 'entrada' || tipo === 'transferencia_in' || tipo === 'ajuste_entrada') return 'badge-ok';
+    if (tipo === 'salida'  || tipo === 'transferencia_out' || tipo === 'ajuste_salida') return 'badge-danger';
     return 'badge-warn';
   }
 
   getTipoIcono(tipo: string, numeroOperacion?: string): string {
     if (numeroOperacion && numeroOperacion.startsWith('VTA-')) return 'shopping_cart';
-    if (tipo === 'entrada' || tipo === 'transferencia_in') return 'add_circle';
-    if (tipo === 'salida'  || tipo === 'transferencia_out') return 'remove_circle';
+    if (tipo === 'entrada' || tipo === 'transferencia_in' || tipo === 'ajuste_entrada') return 'add_circle';
+    if (tipo === 'salida'  || tipo === 'transferencia_out' || tipo === 'ajuste_salida') return 'remove_circle';
     return 'tune';
   }
 
@@ -1122,6 +1279,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
       esta_activo: true,
     };
     this.comercialConfig.set(null);
+    this.presentacionSeleccionadaComercialId.set(null);
+    this.mostrarNuevaPresentacion.set(false);
+    this.showPresentacionesPanel.set(false);
     this.showModal.set(true);
   }
 
@@ -1130,6 +1290,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.modoEdicion.set(true);
     this.productoEditando = p;
     this.imagenFile = null;
+    this.presentacionSeleccionadaComercialId.set(null);
+    this.mostrarNuevaPresentacion.set(false);
+    this.showPresentacionesPanel.set(false);
+    this.presentacionesDesdeListado = false;
     this.productoForm = {
       id:           p.id,
       codigo:       p.codigo,
@@ -1156,9 +1320,30 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.showModal.set(true);
   }
 
+  abrirPresentaciones(p?: Producto, desdeListado = false) {
+    if (p) this.abrirEditar(p);
+    this.presentacionesDesdeListado = desdeListado;
+    this.showPresentacionesPanel.set(true);
+  }
+
+  cerrarPresentaciones() {
+    this.showPresentacionesPanel.set(false);
+    this.mostrarNuevaPresentacion.set(false);
+    if (this.presentacionesDesdeListado) {
+      this.presentacionesDesdeListado = false;
+      this.showModal.set(false);
+    }
+  }
+
   cargarComercialProducto(productoId: string) {
     this.inventarioService.getProductoComercial(productoId).subscribe({
-      next: cfg => this.comercialConfig.set(cfg),
+      next: cfg => {
+        this.comercialConfig.set(cfg);
+        const seleccionadaActual = this.presentacionSeleccionadaComercialId();
+        if (!seleccionadaActual || !cfg.presentaciones.some(p => p.id === seleccionadaActual)) {
+          this.presentacionSeleccionadaComercialId.set(cfg.presentaciones.find(p => p.es_base)?.id || cfg.presentaciones[0]?.id || null);
+        }
+      },
       error: err => this.toast(getErrorMessage(err, 'No se pudo cargar presentaciones/precios'), 'error'),
     });
   }
@@ -1177,8 +1362,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
       permite_venta: this.nuevaPresentacion.permite_venta !== false,
       esta_activo: this.nuevaPresentacion.esta_activo !== false,
     }).subscribe({
-      next: () => {
+      next: creada => {
+        this.presentacionSeleccionadaComercialId.set(creada.id);
         this.nuevaPresentacion = { nombre: '', factor_unidad_base: 1, permite_compra: true, permite_venta: true, es_base: false, esta_activo: true };
+        this.mostrarNuevaPresentacion.set(false);
         this.cargarComercialProducto(this.productoForm.id!);
         this.toast('Presentación guardada');
       },
@@ -1213,6 +1400,38 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   getPrecioConfig(sucursalId: string, presentacionId: string) {
     return this.comercialConfig()?.precios.find(p => p.sucursal_id === sucursalId && p.presentacion_id === presentacionId);
+  }
+
+  presentacionComercialSeleccionada(): ProductoPresentacion | null {
+    const cfg = this.comercialConfig();
+    return cfg?.presentaciones.find(p => p.id === this.presentacionSeleccionadaComercialId()) || null;
+  }
+
+  preciosConfiguradosPresentacion(presentacionId: string): number {
+    const cfg = this.comercialConfig();
+    if (!cfg) return 0;
+    return cfg.sucursales.filter(s => {
+      const precio = this.getPrecioConfig(s.id, presentacionId);
+      return this.getSucursalProductoEnabled(s.id) && !!precio && precio.esta_activo !== false && Number(precio.precio_venta) >= 0;
+    }).length;
+  }
+
+  presentacionListaParaPos(pres: ProductoPresentacion): boolean {
+    return pres.esta_activo !== false && pres.permite_venta !== false && this.preciosConfiguradosPresentacion(pres.id) > 0;
+  }
+
+  productoListoParaPos(): boolean {
+    const cfg = this.comercialConfig();
+    return !!cfg?.presentaciones.some(p => this.presentacionListaParaPos(p));
+  }
+
+  seleccionarPresentacionComercial(presentacionId: string) {
+    this.presentacionSeleccionadaComercialId.set(presentacionId);
+  }
+
+  usarPlantillaPresentacion(nombre: string, factor: number) {
+    this.nuevaPresentacion.nombre = nombre;
+    this.nuevaPresentacion.factor_unidad_base = factor;
   }
 
   guardarPrecioPresentacion(sucursalId: string, presentacionId: string, field: 'precio_venta' | 'precio_minimo' | 'esta_activo', value: any) {
@@ -1561,6 +1780,14 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   escanearCodigoBarrasProducto() {
+    this.abrirEscanerCodigoBarras(value => this.productoForm.codigo_barras = value);
+  }
+
+  escanearCodigoBarrasPresentacion(presentacion: Partial<ProductoPresentacion>) {
+    this.abrirEscanerCodigoBarras(value => presentacion.codigo_barras = value);
+  }
+
+  private abrirEscanerCodigoBarras(asignar: (value: string) => void) {
     this.dialog.open(BarcodeScannerDialog, {
       panelClass: 'scanner-dialog-panel',
       autoFocus: false,
@@ -1568,7 +1795,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }).afterClosed().subscribe((code?: string) => {
       const value = (code || '').trim();
       if (!value) return;
-      this.productoForm.codigo_barras = value;
+      asignar(value);
       this.cdr.detectChanges();
       this.toast('Código capturado', 'success');
     });
@@ -1587,11 +1814,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
       .replace(/'/g, '&#39;');
   }
 
-  imprimirEtiqueta() {
-    const codigo = this.productoForm.codigo_barras;
+  imprimirEtiqueta(codigoEntrada?: string | null, nombreEntrada?: string | null) {
+    const codigo = codigoEntrada || this.productoForm.codigo_barras;
     if (!codigo) return;
 
-    const nombre = this.productoForm.nombre || this.productoForm.codigo || '';
+    const nombre = nombreEntrada || this.productoForm.nombre || this.productoForm.codigo || '';
     const nombreCorto = nombre.length > 30 ? nombre.substring(0, 28) + '…' : nombre;
     const nombreCortoSeguro = this.escapeHtml(nombreCorto);
     const codigoSeguro = this.escapeHtml(codigo);
@@ -2004,8 +2231,38 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.inventarioService.importarProductos(file).subscribe({
       next: (res) => {
         this.loadData();
-        this.toast(`Creados: ${res.creados || 0} · Actualizados: ${res.actualizados || 0}${res.errores?.length ? ' · Errores: ' + res.errores.length : ''}`);
-        if (res.errores?.length) console.warn('Errores importación:', res.errores);
+        if (this.filtroEstadoProducto() !== 'activos') this.cargarProductosTodos();
+        const totalErr = res.total_errores ?? res.errores?.length ?? 0;
+        const totalAdv = res.total_advertencias ?? res.advertencias?.length ?? 0;
+        const resumen = `Creados: ${res.creados || 0} · Actualizados: ${res.actualizados || 0}`;
+
+        if (totalErr || totalAdv) {
+          const partes: string[] = [resumen, ''];
+          if (totalErr) {
+            partes.push(`Errores (${totalErr}) — estas filas no se importaron:`);
+            partes.push(...(res.errores || []).map(e => `• ${e}`));
+            if ((res.errores?.length || 0) < totalErr) partes.push(`… y ${totalErr - (res.errores?.length || 0)} más`);
+            partes.push('');
+          }
+          if (totalAdv) {
+            partes.push(`Advertencias (${totalAdv}) — se importaron con ajustes:`);
+            partes.push(...(res.advertencias || []).map(a => `• ${a}`));
+            if ((res.advertencias?.length || 0) < totalAdv) partes.push(`… y ${totalAdv - (res.advertencias?.length || 0)} más`);
+          }
+          this.dialog.open(ConfirmDialog, {
+            width: '520px',
+            data: {
+              title: 'Importación finalizada con observaciones',
+              message: partes.join('\n').trim(),
+              confirmText: 'Entendido',
+              cancelText: 'Cerrar',
+              icon: totalErr ? 'warning' : 'info',
+              tone: totalErr ? 'danger' : 'default',
+            },
+          });
+        } else {
+          this.toast(`${resumen} · sin errores`, 'success');
+        }
         input.value = '';
       },
       error: (err) => {
@@ -2264,8 +2521,17 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return !!(m.numero_operacion && m.numero_operacion.startsWith('VTA-'));
   }
 
+  // El anular individual solo revierte stock en ESTE almacen (no toca lotes ni
+  // el lado opuesto de una transferencia). Para transferencia_out/in hay que
+  // usar "Anular transferencia" en Operaciones, que revierte ambos almacenes
+  // y crea los movimientos de reverso correctos.
+  esTransferenciaMovimiento(m: MovimientoStock): boolean {
+    return m.tipo === 'transferencia_out' || m.tipo === 'transferencia_in';
+  }
+
   abrirAnularMovimiento(m: MovimientoStock) {
     if (!this.canStockAjustar()) return;
+    if (this.esTransferenciaMovimiento(m)) return;
     this.movimientoAnular = m;
     this.anularMotivo = '';
     this.showModalAnularMov.set(true);
@@ -2290,31 +2556,6 @@ export class InventarioComponent implements OnInit, OnDestroy {
     });
   }
 
-  abrirAnularGrupo(operacionId: string) {
-    if (!this.canStockAjustar()) return;
-    this.operacionAnularId = operacionId;
-    this.anularMotivo = '';
-    this.showModalAnularGrupo.set(true);
-  }
-
-  confirmarAnularGrupo() {
-    if (!this.canStockAjustar()) return;
-    if (!this.operacionAnularId || !this.anularMotivo.trim()) return;
-    this.loadingAnular.set(true);
-    this.inventarioService.anularGrupoMovimientos(this.operacionAnularId, this.anularMotivo).subscribe({
-      next: (anulados) => {
-        this.loadingAnular.set(false);
-        this.showModalAnularGrupo.set(false);
-        this.toast(`${anulados.length} movimientos anulados`);
-        this.loadMovimientos();
-        this.inventarioService.getStock().subscribe(d => this.stock.set(d));
-      },
-      error: (err) => {
-        this.loadingAnular.set(false);
-        this.toast(getErrorMessage(err, 'Error al anular grupo'), 'error');
-      }
-    });
-  }
 
   abrirModalAjustes() {
     if (!this.canStockAjustar()) return;

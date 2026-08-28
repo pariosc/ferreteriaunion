@@ -316,7 +316,16 @@
         
         <div class="arqueo-input form-group">
           <label>Monto Real Contado:</label>
-          <input type="number" class="form-input" [(ngModel)]="montoReal" (ngModelChange)="calcularDiferencia()" placeholder="0.00">
+          <input type="number" class="form-input" [(ngModel)]="montoReal" (ngModelChange)="onMontoRealManualChange()" placeholder="0.00">
+          <button type="button" class="btn-cash-counter" (click)="abrirContadorEfectivo()">
+            <mat-icon>calculate</mat-icon>
+            {{ arqueoEfectivo ? 'Revisar conteo' : 'Contar billetes y monedas' }}
+          </button>
+          <div class="cash-count-summary" *ngIf="arqueoEfectivo">
+            <span>Billetes <strong>Bs {{ formatMoney(totalBilletesArqueo) }}</strong></span>
+            <span>Monedas <strong>Bs {{ formatMoney(totalMonedasArqueo) }}</strong></span>
+            <span>Total contado <strong>Bs {{ formatMoney(montoReal) }}</strong></span>
+          </div>
         </div>
         
         <div class="arqueo-diferencia" [class.text-green]="diferencia > 0" [class.text-red]="diferencia < 0">

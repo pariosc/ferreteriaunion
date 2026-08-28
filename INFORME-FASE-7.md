@@ -64,7 +64,7 @@
 
 31. **Tests Fase 7** (`tests/test_phase7_post_sale_reversals_docker.py`): setup FIFO 2 capas (costo 0.50/0.65), consumo de venta, reversión FIFO exacta (restaura mismo LoteItem, sin lote sintético, `cantidad_restante <= original`, MovimientoStock ref=reversion, UNIQUE), idempotencia/concurrencia, atomicidad (fallo forzado revierte stock/reversión/flag), devolución parcial/excesiva/costo, caja cerrada (egreso −10 en nueva sesión, original no borrado), no efectivo sin egreso, corrección (stock neto `stock_before_corr + 2`, corregida no anulable), tenancy (403), `tipo_reembolso` intercambio.
 32. **Suite completa**: 43 tests OK en ~30s dentro del contenedor (no toca DB real; contenedores de QA por prefijo y limpieza al final). DB limpia tras la suite (0 reversiones, 0 devolucion_lotes, 0 datos QA).
-33. **Build y smoke**: `yarn build` OK (warnings preexistentes en inventario); `docker compose build/up` backend+frontend; smoke `:4300` → 200, `:8100/docs` → 200.
+33. **Build y smoke**: `yarn build` OK (warnings preexistentes en inventario); `docker compose build/up` backend+frontend; smoke `:4300` → 200, `:9000/docs` → 200.
 34. **Backups**: `fase7_backup_20260816_005544.dump` (pre-fase) y `fase7_final_20260816_052510.dump` (post-fase).
 
 ---

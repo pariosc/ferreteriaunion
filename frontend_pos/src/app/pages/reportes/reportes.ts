@@ -89,7 +89,7 @@ type RentabilidadCategoriasResp = {
 };
 
 type StockCriticoResp = {
-  rows: { producto_id: string; producto_codigo?: string; producto_nombre: string; categoria_nombre?: string; almacen_nombre: string; sucursal_nombre: string; stock: number; stock_minimo: number; faltante: number; estado: string }[];
+  rows: { producto_id: string; producto_codigo?: string; producto_nombre: string; categoria_nombre?: string; almacen_nombre: string; sucursal_nombre: string; stock: number; reservado: number; disponible: number; stock_minimo: number; faltante: number; estado: string }[];
 };
 
 type DevolucionesResp = {
@@ -844,7 +844,7 @@ export class Reportes {
     if (!d) return;
     const header: DocHeader = { title: 'STOCK CRITICO', subtitle: 'Ferretería Unión' };
     const columns = [{ header: 'Producto', width: 72 }, { header: 'Sucursal/Almacen', width: 55 }, { header: 'Stock', width: 24 }, { header: 'Min.', width: 24 }, { header: 'Faltante', width: 24 }];
-    const data = d.rows.map(r => ({ Producto: `${r.producto_codigo ? r.producto_codigo + ' - ' : ''}${r.producto_nombre}`, 'Sucursal/Almacen': `${r.sucursal_nombre} / ${r.almacen_nombre}`, Stock: r.stock.toFixed(3), 'Min.': r.stock_minimo.toFixed(3), Faltante: r.faltante.toFixed(3) }));
+    const data = d.rows.map(r => ({ Producto: `${r.producto_codigo ? r.producto_codigo + ' - ' : ''}${r.producto_nombre}`, 'Sucursal/Almacen': `${r.sucursal_nombre} / ${r.almacen_nombre}`, Fisico: r.stock.toFixed(3), Reservado: r.reservado.toFixed(3), Disponible: r.disponible.toFixed(3), 'Min.': r.stock_minimo.toFixed(3), Faltante: r.faltante.toFixed(3) }));
     this.reporting.imprimirPdf(header, columns, data, 'stock_critico.pdf', 'landscape');
   }
 
@@ -852,8 +852,8 @@ export class Reportes {
     const d = this.dataStockCritico();
     if (!d) return;
     const header: DocHeader = { title: 'Stock critico', subtitle: 'Reporte' };
-    const columns = [{ key: 'codigo', header: 'Codigo' }, { key: 'producto', header: 'Producto' }, { key: 'categoria', header: 'Categoria' }, { key: 'sucursal', header: 'Sucursal' }, { key: 'almacen', header: 'Almacen' }, { key: 'stock', header: 'Stock' }, { key: 'minimo', header: 'Stock minimo' }, { key: 'faltante', header: 'Faltante' }, { key: 'estado', header: 'Estado' }];
-    const data = d.rows.map(r => ({ codigo: r.producto_codigo || '', producto: r.producto_nombre, categoria: r.categoria_nombre || '', sucursal: r.sucursal_nombre, almacen: r.almacen_nombre, stock: r.stock, minimo: r.stock_minimo, faltante: r.faltante, estado: r.estado }));
+    const columns = [{ key: 'codigo', header: 'Codigo' }, { key: 'producto', header: 'Producto' }, { key: 'categoria', header: 'Categoria' }, { key: 'sucursal', header: 'Sucursal' }, { key: 'almacen', header: 'Almacen' }, { key: 'stock', header: 'Stock fisico' }, { key: 'reservado', header: 'Reservado' }, { key: 'disponible', header: 'Disponible' }, { key: 'minimo', header: 'Stock minimo' }, { key: 'faltante', header: 'Faltante' }, { key: 'estado', header: 'Estado' }];
+    const data = d.rows.map(r => ({ codigo: r.producto_codigo || '', producto: r.producto_nombre, categoria: r.categoria_nombre || '', sucursal: r.sucursal_nombre, almacen: r.almacen_nombre, stock: r.stock, reservado: r.reservado, disponible: r.disponible, minimo: r.stock_minimo, faltante: r.faltante, estado: r.estado }));
     this.reporting.generarExcel(header, columns, data, 'stock_critico.xlsx');
   }
 

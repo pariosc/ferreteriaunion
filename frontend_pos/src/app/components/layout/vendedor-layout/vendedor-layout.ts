@@ -58,7 +58,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
   notiService = inject(NotificationService);
   online$ = this.ws.connectionStatus$;
   user: User | null = null;
-  sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
+  sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
   reloj = '';
   cajaActiva: SesionCaja | null = null;
   cajaEstado: string | null = null;
@@ -79,10 +79,10 @@ export class VendedorLayout implements OnInit, OnDestroy {
     this.user = this.loadUser();
     this.authService.user$.subscribe(user => {
       this.user = user;
-      this.sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
+      this.sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
     });
-    this.ws.connect();
     this.syncViewport();
+    setTimeout(() => this.ws.connect(), 300);
   }
 
   ngOnInit() {
@@ -110,6 +110,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
     if (this.solicitudesInterval) clearInterval(this.solicitudesInterval);
     this.routerSub?.unsubscribe();
     this.wsSubs.forEach(s => s.unsubscribe());
+    this.ws.disconnect();
   }
 
   private cargarSolicitudesNav() {
@@ -152,8 +153,8 @@ export class VendedorLayout implements OnInit, OnDestroy {
   }
 
   private cargarCajaActiva() {
-    this.sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
-    const sucursalId = localStorage.getItem('sucursal_id');
+    this.sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
+    const sucursalId = sessionStorage.getItem('sucursal_id');
     if (!sucursalId) return;
     this.cajaService.getSesionActiva(sucursalId).subscribe({
       next: (sesion) => {

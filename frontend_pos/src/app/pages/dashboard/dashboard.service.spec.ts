@@ -35,7 +35,6 @@ describe('DashboardService', () => {
       kpiCards: [],
       trendData: [],
       topClientes: [],
-      doughnutData: { estante: { value: 0, percent: 0 }, preparados: { value: 0, percent: 0 } },
       marginPercent: 0,
       topProveedores: [],
       topProductsVolumen: [],
@@ -74,7 +73,6 @@ describe('DashboardService', () => {
     expect(req.request.params.get('period')).toBe('year');
     req.flush({
       kpiCards: [], trendData: [], topClientes: [],
-      doughnutData: { estante: { value: 0, percent: 0 }, preparados: { value: 0, percent: 0 } },
       marginPercent: 0, topProveedores: [],
       topProductsVolumen: [], topProductsGanancia: [],
       topProveedoresVolumen: [], topProveedoresGanancia: [],

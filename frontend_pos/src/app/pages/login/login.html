@@ -25,26 +25,40 @@
           <span>{{ error }}</span>
         </div>
 
-        <mat-form-field appearance="outline" class="soft-field">
-          <mat-label>Usuario</mat-label>
-          <input matInput [(ngModel)]="username" (ngModelChange)="clearError()" name="username" required autocomplete="username">
-          <mat-icon matSuffix>person</mat-icon>
-        </mat-form-field>
+        <ng-container *ngIf="!requiere2fa; else pasoDosFactor">
+          <mat-form-field appearance="outline" class="soft-field">
+            <mat-label>Usuario</mat-label>
+            <input matInput [(ngModel)]="username" (ngModelChange)="clearError()" name="username" required autocomplete="username">
+            <mat-icon matSuffix>person</mat-icon>
+          </mat-form-field>
 
-        <mat-form-field appearance="outline" class="soft-field">
-          <mat-label>Contraseña</mat-label>
-          <input matInput [type]="hidePassword ? 'password' : 'text'" [(ngModel)]="password" (ngModelChange)="clearError()" name="password" required autocomplete="current-password">
-          <button mat-icon-button matSuffix type="button" (click)="hidePassword = !hidePassword">
-            <mat-icon>{{hidePassword ? 'visibility_off' : 'visibility'}}</mat-icon>
-          </button>
-        </mat-form-field>
+          <mat-form-field appearance="outline" class="soft-field">
+            <mat-label>Contraseña</mat-label>
+            <input matInput [type]="hidePassword ? 'password' : 'text'" [(ngModel)]="password" (ngModelChange)="clearError()" name="password" required autocomplete="current-password">
+            <button mat-icon-button matSuffix type="button" (click)="hidePassword = !hidePassword">
+              <mat-icon>{{hidePassword ? 'visibility_off' : 'visibility'}}</mat-icon>
+            </button>
+          </mat-form-field>
 
-        <div class="comfort-options">
-          <mat-checkbox color="primary">Recordar</mat-checkbox>
-        </div>
+          <div class="comfort-options">
+            <mat-checkbox color="primary" [(ngModel)]="recordar" name="recordar">Recordar</mat-checkbox>
+          </div>
+        </ng-container>
+
+        <ng-template #pasoDosFactor>
+          <p class="gentle-subtitle" style="margin-bottom: 16px;">Ingresa el código de tu app de autenticación (o un código de respaldo).</p>
+          <mat-form-field appearance="outline" class="soft-field">
+            <mat-label>Código de verificación</mat-label>
+            <input matInput [(ngModel)]="totpCodigo" (ngModelChange)="clearError()" name="totpCodigo" required autocomplete="one-time-code" inputmode="numeric">
+            <mat-icon matSuffix>verified_user</mat-icon>
+          </mat-form-field>
+          <div class="comfort-options">
+            <button mat-button type="button" (click)="volverAlPassword()">← Volver</button>
+          </div>
+        </ng-template>
 
         <button mat-raised-button class="comfort-button" type="submit" [disabled]="loading">
-          <span class="button-text" *ngIf="!loading">Ingresar</span>
+          <span class="button-text" *ngIf="!loading">{{ requiere2fa ? 'Verificar' : 'Ingresar' }}</span>
           <mat-spinner *ngIf="loading" diameter="20"></mat-spinner>
         </button>
       </form>

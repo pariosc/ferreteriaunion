@@ -22,6 +22,9 @@
           "builder": "@angular/build:application",
           "options": {
             "browser": "src/main.ts",
+            "polyfills": [
+              "zone.js"
+            ],
             "tsConfig": "tsconfig.app.json",
             "inlineStyleLanguage": "scss",
             "allowedCommonJsDependencies": [
@@ -58,8 +61,8 @@
                 },
                 {
                   "type": "anyComponentStyle",
-                  "maximumWarning": "30kB",
-                  "maximumError": "50kB"
+                  "maximumWarning": "60kB",
+                  "maximumError": "65kB"
                 }
               ],
               "outputHashing": "all",
@@ -88,10 +91,9 @@
           "builder": "@angular/build:dev-server",
           "options": {
             "host": "0.0.0.0",
+            "port": 4300,
             "proxyConfig": "proxy.conf.json",
-            "ssl": true,
-            "sslCert": "localhost.crt",
-            "sslKey": "localhost.key"
+            "ssl": false
           },
           "configurations": {
             "production": {

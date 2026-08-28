@@ -111,6 +111,10 @@ export interface MovimientoCreate {
 export interface CierreCaja {
   monto_real: number;
   nota?: string;
+  arqueo?: {
+    billetes: Record<string, number>;
+    monedas: Record<string, number>;
+  };
 }
 
 @Injectable({

@@ -1,4 +1,4 @@
-import { Component, ChangeDetectorRef } from '@angular/core';
+import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { MatCardModule } from '@angular/material/card';
@@ -28,8 +28,17 @@ export class Login {
   hidePassword = true;
   loading = false;
   error = '';
+  recordar = false;
+  requiere2fa = false;
+  totpCodigo = '';
 
-  constructor(private authService: AuthService, private router: Router, private cdr: ChangeDetectorRef) {}
+  constructor(private authService: AuthService, private router: Router) {
+    const recordado = localStorage.getItem('username');
+    if (recordado) {
+      this.username = recordado;
+      this.recordar = true;
+    }
+  }
 
   clearError() {
     if (this.error) this.error = '';
@@ -40,20 +49,35 @@ export class Login {
     this.loading = true;
     this.error = '';
 
-    this.authService.login(this.username, this.password).subscribe({
+    this.authService.login(this.username, this.password, this.requiere2fa ? this.totpCodigo : undefined).subscribe({
       next: (res) => {
         this.loading = false;
-        this.cdr.detach();
+        if (res.requiere_2fa) {
+          this.requiere2fa = true;
+          this.totpCodigo = '';
+          return;
+        }
+        if (this.recordar) {
+          localStorage.setItem('username', this.username);
+        } else {
+          localStorage.removeItem('username');
+        }
         if (res.debe_cambiar_password) {
           this.router.navigate(['/cambiar-password']);
         } else {
-          this.router.navigate([this.authService.getDefaultRoute()]);
+          this.router.navigateByUrl(this.authService.getDefaultRoute(res.userRole));
         }
       },
       error: (err) => {
         this.loading = false;
-        this.error = getErrorMessage(err, 'Credenciales incorrectas');
+        this.error = getErrorMessage(err, this.requiere2fa ? 'Código de verificación inválido' : 'Credenciales incorrectas');
       }
     });
+  }
+
+  volverAlPassword() {
+    this.requiere2fa = false;
+    this.totpCodigo = '';
+    this.error = '';
   }
 }

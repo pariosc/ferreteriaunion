@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Dict
 from uuid import UUID
 from datetime import datetime, date
 from decimal import Decimal
@@ -58,6 +58,17 @@ class DetalleVenta(DetalleVentaBase):
     class Config:
         from_attributes = True
 
+class PagoVentaCreate(BaseModel):
+    metodo_pago: str
+    monto: Decimal
+    monto_recibido: Optional[Decimal] = None
+    referencia: Optional[str] = None
+
+class PagoVenta(PagoVentaCreate):
+    id: UUID
+    class Config:
+        from_attributes = True
+
 class VentaBase(BaseModel):
     sucursal_id: UUID
     almacen_id: Optional[UUID] = None
@@ -66,10 +77,14 @@ class VentaBase(BaseModel):
     total: Decimal
     descuento: Optional[Decimal] = Decimal("0")
     descuento_tipo: Optional[str] = "bs"
-    metodo_pago: str = "efectivo"
+    # Derivado: metodo unico si hay un solo pago, "mixto" si hay mas de uno.
+    # No se usa para crear la venta (ver VentaCreate.pagos); se conserva para
+    # compatibilidad con lecturas que aun leen este campo directo.
+    metodo_pago: Optional[str] = "efectivo"
 
 class VentaCreate(VentaBase):
     detalles: List[DetalleVentaCreate]
+    pagos: List[PagoVentaCreate]
 
 class AnularVentaRequest(BaseModel):
     motivo: str
@@ -86,6 +101,15 @@ class Venta(VentaBase):
     numero_nota: int
     usuario_id: UUID
     creado_en: datetime
+    anulada: bool = False
+    anulada_en: Optional[datetime] = None
+    anulada_por: Optional[UUID] = None
+    anulada_motivo: Optional[str] = None
+    venta_original_id: Optional[UUID] = None
+    es_venta_corregida: Optional[bool] = False
+    reversion: Optional[dict] = None
+    credito_intercambio_aplicado: Optional[Decimal] = None
+    pagos: List[PagoVenta] = []
     class Config:
         from_attributes = True
 
@@ -141,9 +165,15 @@ class SesionCajaSchema(BaseModel):
     class Config:
         from_attributes = True
 
+class ArqueoEfectivoInput(BaseModel):
+    billetes: Dict[str, int]
+    monedas: Dict[str, int]
+
+
 class CierreCajaSchema(BaseModel):
     monto_real: Decimal
     nota: Optional[str] = None
+    arqueo: Optional[ArqueoEfectivoInput] = None
 
 # === Resumen Caja ===
 class ResumenCaja(BaseModel):
@@ -381,6 +411,7 @@ class PosSessionResponse(BaseModel):
 
 class PosSessionCheckout(BaseModel):
     version: Optional[int] = None
+    pagos: Optional[List[PagoVentaCreate]] = None
 
 
 class ReporteVentasDiarias(BaseModel):
@@ -426,6 +457,21 @@ class AnularDevolucionRequest(BaseModel):
     motivo: str
 
 
+class IntercambioVentaRequest(BaseModel):
+    motivo: str
+    solicitud_id: Optional[UUID] = None
+    devolucion: DevolucionCreate
+    venta_nueva: VentaCreate
+
+
+class DevolucionPago(BaseModel):
+    id: UUID
+    metodo_pago: str
+    monto: Decimal
+    class Config:
+        from_attributes = True
+
+
 class DetalleDevolucionResponse(BaseModel):
     id: UUID
     devolucion_id: UUID
@@ -452,8 +498,11 @@ class DevolucionResponse(BaseModel):
     motivo: str
     tipo_reembolso: str
     anulada: bool
+    venta_intercambio_id: Optional[UUID] = None
+    venta_intercambio_numero_nota: Optional[int] = None
     creado_en: Optional[datetime] = None
     usuario_nombre: Optional[str] = None
     detalles: List[DetalleDevolucionResponse] = []
+    pagos: List[DevolucionPago] = []
     class Config:
         from_attributes = True

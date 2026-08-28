@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File,
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, Alignment, PatternFill
+from openpyxl.comments import Comment
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func, or_
 from typing import List, Optional
@@ -19,6 +20,7 @@ from app.core.scope import assert_admin, assert_almacen_access, assert_catalog_e
 from app.core.websocket_manager import manager
 from app.modules.inventory import models, schemas, crud
 from app.modules.inventory.schemas import StockConProducto
+from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado, capas_fifo_con_disponible
 from app.modules.auth.models import Usuario
 from app.modules.notifications.helpers import notificar_admins, enviar_notificacion_ws
 
@@ -150,6 +152,47 @@ def _parse_bool_optional(value):
     raise HTTPException(status_code=400, detail="Valor booleano inválido")
 
 
+# Columnas de la plantilla de importación de productos.
+# 'obligatoria' marca las que no pueden faltar ni venir vacías.
+IMPORT_COLUMNS = [
+    {'key': 'codigo', 'obligatoria': True, 'desc': 'Código interno único del producto. Obligatorio.'},
+    {'key': 'nombre', 'obligatoria': True, 'desc': 'Nombre del producto. Obligatorio.'},
+    {'key': 'categoria', 'obligatoria': False, 'desc': 'Nombre exacto de una categoría ya creada. Opcional.'},
+    {'key': 'proveedor', 'obligatoria': False, 'desc': 'Nombre exacto de un proveedor ya creado. Opcional.'},
+    {'key': 'precio_compra', 'obligatoria': False, 'desc': 'Costo unitario. Número. Opcional (0 si se omite).'},
+    {'key': 'precio_venta', 'obligatoria': False, 'desc': 'Precio de venta. Número. Opcional (0 si se omite).'},
+    {'key': 'stock_minimo', 'obligatoria': False, 'desc': 'Cantidad mínima para alertas. Número. Opcional.'},
+    {'key': 'unidad', 'obligatoria': False, 'desc': 'unidad, litro, kilogramo o metro. Opcional (unidad por defecto).'},
+    {'key': 'equivalencia_litros', 'obligatoria': False, 'desc': 'Litros por unidad/envase. Número > 0. Opcional.'},
+    {'key': 'usa_conversion', 'obligatoria': False, 'desc': 'true/false: vende en unidad distinta a la de compra. Opcional.'},
+    {'key': 'unidad_venta', 'obligatoria': False, 'desc': 'Unidad de venta si usa_conversion=true. Opcional.'},
+    {'key': 'factor_conversion', 'obligatoria': False, 'desc': 'Cuántas unidades de venta por unidad base. Número. Opcional.'},
+    {'key': 'color', 'obligatoria': False, 'desc': 'Color hex para el POS (ej. #2563EB). Opcional.'},
+    {'key': 'precio_venta_minimo', 'obligatoria': False, 'desc': 'Piso de precio de venta. Número. Opcional (vacío = sin piso).'},
+    {'key': 'margen_minimo_porcentaje', 'obligatoria': False, 'desc': 'Margen mínimo permitido en %. Número. Opcional.'},
+    {'key': 'esta_activo', 'obligatoria': False, 'desc': 'true/false: si el producto queda activo. Opcional (true por defecto).'},
+]
+IMPORT_HEADERS = [c['key'] for c in IMPORT_COLUMNS]
+
+_HEADER_ALIASES = {
+    'código': 'codigo',
+    'codigo_producto': 'codigo',
+    'cod': 'codigo',
+    'descripcion': 'nombre',
+    'descripción': 'nombre',
+    'categoría': 'categoria',
+    'activo': 'esta_activo',
+    'esta activo': 'esta_activo',
+}
+
+
+def _normalizar_header_import(value):
+    if value is None:
+        return ''
+    raw = str(value).strip().lower()
+    return _HEADER_ALIASES.get(raw, raw)
+
+
 def _sync_componentes_venta(db: Session, producto_id: UUID, componentes: list | None):
     if componentes is None:
         return
@@ -273,30 +316,48 @@ def _normalizar_detalle_transferencia(db: Session, producto: models.Producto, de
     }
 
 
-def _capas_fifo_transferencia(db: Session, producto_id: UUID, almacen_id: UUID, cantidad_base: Decimal) -> list[models.LoteItem]:
+def _capas_fifo_transferencia(db: Session, producto_id: UUID, almacen_id: UUID, cantidad_base: Decimal) -> list[tuple]:
     items = db.query(models.LoteItem).join(models.Lote).filter(
         models.LoteItem.producto_id == producto_id,
         models.Lote.almacen_id == almacen_id,
         models.Lote.esta_activo == True,
         models.LoteItem.cantidad_restante > 0,
     ).order_by(models.Lote.creado_en.asc(), models.LoteItem.id.asc()).with_for_update().all()
-    disponible_lotes = sum((Decimal(str(item.cantidad_restante or 0)) for item in items), Decimal("0"))
-    if disponible_lotes < cantidad_base:
+    if not items:
+        return []
+    reservados = reservas_activas_por_lote_item(db, [i.id for i in items])
+    disponible_total = Decimal("0")
+    resultado = []
+    for item in items:
+        disp = Decimal(str(item.cantidad_restante)) - reservados.get(str(item.id), Decimal("0"))
+        if disp > 0:
+            resultado.append((item, disp))
+            disponible_total += disp
+    if disponible_total < cantidad_base:
         raise HTTPException(status_code=409, detail="Inventario inconsistente: los lotes no cubren la cantidad a trasladar")
-    return items
+    return resultado
 
 
-def _capas_fifo_ajuste(db: Session, producto_id: UUID, almacen_id: UUID, cantidad_base: Decimal) -> list[models.LoteItem]:
+def _capas_fifo_ajuste(db: Session, producto_id: UUID, almacen_id: UUID, cantidad_base: Decimal) -> list[tuple]:
     items = db.query(models.LoteItem).join(models.Lote).filter(
         models.LoteItem.producto_id == producto_id,
         models.Lote.almacen_id == almacen_id,
         models.Lote.esta_activo == True,
         models.LoteItem.cantidad_restante > 0,
     ).order_by(models.Lote.creado_en.asc(), models.LoteItem.id.asc()).with_for_update().all()
-    disponible_lotes = sum((Decimal(str(item.cantidad_restante or 0)) for item in items), Decimal("0"))
-    if disponible_lotes < cantidad_base:
+    if not items:
+        return []
+    reservados = reservas_activas_por_lote_item(db, [i.id for i in items])
+    disponible_total = Decimal("0")
+    resultado = []
+    for item in items:
+        disp = Decimal(str(item.cantidad_restante)) - reservados.get(str(item.id), Decimal("0"))
+        if disp > 0:
+            resultado.append((item, disp))
+            disponible_total += disp
+    if disponible_total < cantidad_base:
         raise HTTPException(status_code=409, detail="Inventario inconsistente: los lotes no cubren la cantidad a ajustar")
-    return items
+    return resultado
 
 
 MOTIVOS_AJUSTE = [
@@ -497,10 +558,10 @@ def _aplicar_ajuste_inventario(
         else:
             restante = abs(cantidad_base)
             fifo_items = _capas_fifo_ajuste(db, producto.id, almacen.id, restante)
-            for lote_item in fifo_items:
+            for lote_item, disponible_capa in fifo_items:
                 if restante <= 0:
                     break
-                tomar = min(restante, Decimal(str(lote_item.cantidad_restante)))
+                tomar = min(restante, disponible_capa)
                 stock_antes_capa = Decimal(str(stock.cantidad if stock else 0))
                 if stock:
                     stock.cantidad = (stock_antes_capa - tomar).quantize(Decimal("0.000001"))
@@ -1329,29 +1390,34 @@ def importar_productos_excel(
     current_user: Usuario = Depends(get_current_user)):
 
     _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
-    
+    cuenta_admin_id = get_target_cuenta_admin_id(current_user, None)
+
     if not file.filename.endswith('.xlsx'):
         raise HTTPException(status_code=400, detail="El archivo debe ser .xlsx")
     if file.size and file.size > EXCEL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="El Excel es demasiado grande (máx. 10 MB)")
-    
+
     try:
         contents = file.file.read()
         if len(contents) > EXCEL_MAX_BYTES:
             raise HTTPException(status_code=413, detail="El Excel es demasiado grande (máx. 10 MB)")
-        workbook = load_workbook(io.BytesIO(contents))
+        try:
+            workbook = load_workbook(io.BytesIO(contents), data_only=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail="No se pudo leer el archivo. Debe ser un Excel .xlsx válido.")
         sheet = workbook.active
-        
-        headers = [cell.value for cell in sheet[1]]
+
+        headers = [_normalizar_header_import(cell.value) for cell in sheet[1]]
         required = ['codigo', 'nombre']
         for req in required:
             if req not in headers:
-                raise HTTPException(status_code=400, detail=f"Falta columna requerida: {req}")
-        
+                raise HTTPException(status_code=400, detail=f"Falta la columna obligatoria: {req}")
+
         resultados = []
         actualizados = []
         errores = []
-        
+        advertencias = []
+
         for row_num, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
             if not row[0] and not row[1]:
                 continue
@@ -1359,30 +1425,47 @@ def importar_productos_excel(
             data = {}
 
             idx = headers.index('codigo')
-            data['codigo'] = str(row[idx]) if idx < len(row) else ''
+            data['codigo'] = str(row[idx]).strip() if idx < len(row) and row[idx] is not None else ''
             idx = headers.index('nombre')
-            data['nombre'] = str(row[idx]) if idx < len(row) else ''
+            data['nombre'] = str(row[idx]).strip() if idx < len(row) and row[idx] is not None else ''
 
             if not data['codigo'] or not data['nombre']:
-                errores.append(f"Fila {row_num}: Código o nombre vacío")
+                errores.append(f"Fila {row_num}: código o nombre vacío")
                 continue
-            
-            idx = headers.index('categoria') if 'categoria' in headers else -1
-            data['categoria_id'] = None
-            if idx >= 0 and idx < len(row) and row[idx]:
-                cat_nombre = str(row[idx])
-                cat = db.query(models.Categoria).filter(models.Categoria.cuenta_admin_id == cuenta_admin_id, models.Categoria.nombre == cat_nombre).first()
-                if cat:
-                    data['categoria_id'] = cat.id
-            
-            idx = headers.index('proveedor') if 'proveedor' in headers else -1
-            data['proveedor_id'] = None
-            if idx >= 0 and idx < len(row) and row[idx]:
-                prov_nombre = str(row[idx])
-                prov = db.query(models.Proveedor).filter(models.Proveedor.cuenta_admin_id == cuenta_admin_id, models.Proveedor.nombre == prov_nombre).first()
-                if prov:
-                    data['proveedor_id'] = prov.id
-            
+
+            existente = db.query(models.Producto).filter(
+                models.Producto.cuenta_admin_id == cuenta_admin_id,
+                models.Producto.codigo == data['codigo'],
+            ).first()
+
+            # Categoría: si la columna no está en el archivo, se conserva la del producto existente.
+            if 'categoria' in headers:
+                idx = headers.index('categoria')
+                data['categoria_id'] = None
+                if idx < len(row) and row[idx] is not None and str(row[idx]).strip() != '':
+                    cat_nombre = str(row[idx]).strip()
+                    cat = db.query(models.Categoria).filter(models.Categoria.cuenta_admin_id == cuenta_admin_id, models.Categoria.nombre == cat_nombre).first()
+                    if cat:
+                        data['categoria_id'] = cat.id
+                    else:
+                        advertencias.append(f"Fila {row_num}: categoría '{cat_nombre}' no existe, se dejó sin categoría")
+            else:
+                data['categoria_id'] = existente.categoria_id if existente else None
+
+            # Proveedor: mismo criterio que categoría.
+            if 'proveedor' in headers:
+                idx = headers.index('proveedor')
+                data['proveedor_id'] = None
+                if idx < len(row) and row[idx] is not None and str(row[idx]).strip() != '':
+                    prov_nombre = str(row[idx]).strip()
+                    prov = db.query(models.Proveedor).filter(models.Proveedor.cuenta_admin_id == cuenta_admin_id, models.Proveedor.nombre == prov_nombre).first()
+                    if prov:
+                        data['proveedor_id'] = prov.id
+                    else:
+                        advertencias.append(f"Fila {row_num}: proveedor '{prov_nombre}' no existe, se dejó sin proveedor")
+            else:
+                data['proveedor_id'] = existente.proveedor_id if existente else None
+
             # Numericos opcionales: si viene vacio, no forzar a 0 (evita sobreescrituras accidentales)
             for col in ['precio_compra', 'precio_venta', 'stock_minimo', 'equivalencia_litros', 'precio_venta_minimo', 'margen_minimo_porcentaje']:
                 idx = headers.index(col) if col in headers else -1
@@ -1442,8 +1525,18 @@ def importar_productos_excel(
             idx = headers.index('color') if 'color' in headers else -1
             data['color'] = '#E8000E'
             if idx >= 0 and idx < len(row) and row[idx]:
-                data['color'] = str(row[idx])
-            
+                data['color'] = str(row[idx]).strip()
+
+            # esta_activo opcional (true/false). None = no tocar el estado actual.
+            idx = headers.index('esta_activo') if 'esta_activo' in headers else -1
+            data['esta_activo'] = None
+            if idx >= 0 and idx < len(row) and row[idx] is not None and str(row[idx]).strip() != '':
+                try:
+                    data['esta_activo'] = _parse_bool_optional(row[idx])
+                except HTTPException as exc:
+                    errores.append(f"Fila {row_num}: esta_activo - {exc.detail}")
+                    continue
+
             # Defaults seguros
             precio_compra = data['precio_compra'] if data.get('precio_compra') is not None else 0
             precio_venta = data['precio_venta'] if data.get('precio_venta') is not None else 0
@@ -1460,13 +1553,12 @@ def importar_productos_excel(
                 data['equivalencia_litros'] = equivalencia_litros
                 data['cuenta_admin_id'] = cuenta_admin_id
                 _assert_producto_relaciones_cuenta(db, cuenta_admin_id, data)
-                _apply_categoria_producto_rules(db, data)
+                _apply_categoria_producto_rules(db, data, existente)
                 equivalencia_litros = data['equivalencia_litros']
             except HTTPException as exc:
                 errores.append(f"Fila {row_num}: {exc.detail}")
                 continue
 
-            existente = db.query(models.Producto).filter(models.Producto.cuenta_admin_id == cuenta_admin_id, models.Producto.codigo == data['codigo']).first()
             if existente:
                 precio_compra_anterior = float(existente.precio_compra or 0)
                 precio_venta_anterior = float(existente.precio_venta or 0)
@@ -1484,6 +1576,9 @@ def importar_productos_excel(
                 existente.factor_conversion = data['factor_conversion'] if data['usa_conversion'] else 1
                 existente.controlar_stock = data['controlar_stock'] if data['controlar_stock'] is not None else existente.controlar_stock
                 existente.color = data['color']
+                # Solo cambiar el estado si la columna trae un valor explícito.
+                if data['esta_activo'] is not None:
+                    existente.esta_activo = data['esta_activo']
                 # Solo tocar pisos de precio si la plantilla trae las columnas (no borrar con plantillas viejas)
                 if 'precio_venta_minimo' in headers:
                     existente.precio_venta_minimo = precio_venta_minimo
@@ -1517,6 +1612,7 @@ def importar_productos_excel(
                     color=data['color'],
                     precio_venta_minimo=precio_venta_minimo,
                     margen_minimo_porcentaje=margen_minimo,
+                    esta_activo=data['esta_activo'] if data['esta_activo'] is not None else True,
                 )
                 db.add(nuevo)
                 db.flush()
@@ -1534,16 +1630,75 @@ def importar_productos_excel(
         background_tasks.add_task(manager.broadcast, "productos_importados", {"creados": len(resultados), "actualizados": len(actualizados), "usuario_id": str(current_user.id)})
         if actualizados:
             background_tasks.add_task(manager.broadcast, "precios_actualizados", {"tipo": "importacion", "usuario_id": str(current_user.id)})
-        
+
         return {
             "success": True,
             "creados": len(resultados),
             "actualizados": len(actualizados),
-            "errores": errores[:20]
+            "errores": errores[:50],
+            "advertencias": advertencias[:50],
+            "total_errores": len(errores),
+            "total_advertencias": len(advertencias),
         }
-        
+
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
+        db.rollback()
         raise HTTPException(status_code=500, detail=f"Error procesando archivo: {str(e)}")
+
+def _escribir_encabezados_import(ws):
+    """Fila 1 con las columnas de IMPORT_COLUMNS.
+
+    Las obligatorias van en rojo, las opcionales en azul; cada celda lleva un
+    comentario que explica qué poner y si es obligatoria u opcional.
+    """
+    header_font = Font(bold=True, color="FFFFFF")
+    fill_obligatoria = PatternFill(start_color="DC2626", end_color="DC2626", fill_type="solid")
+    fill_opcional = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
+    header_align = Alignment(horizontal="center", vertical="center")
+
+    for col, meta in enumerate(IMPORT_COLUMNS, 1):
+        cell = ws.cell(row=1, column=col, value=meta['key'])
+        cell.font = header_font
+        cell.fill = fill_obligatoria if meta['obligatoria'] else fill_opcional
+        cell.alignment = header_align
+        etiqueta = "OBLIGATORIA" if meta['obligatoria'] else "OPCIONAL"
+        cell.comment = Comment(f"[{etiqueta}] {meta['desc']}", "Ferretería Unión")
+        ws.column_dimensions[chr(64 + col)].width = 22
+
+    ws.freeze_panes = "A2"
+
+
+def _agregar_hoja_instrucciones(wb):
+    ws = wb.create_sheet("Instrucciones")
+    ws.column_dimensions['A'].width = 26
+    ws.column_dimensions['B'].width = 16
+    ws.column_dimensions['C'].width = 90
+    titulo = ws.cell(row=1, column=1, value="Cómo llenar la plantilla de productos")
+    titulo.font = Font(bold=True, size=13)
+    for col, texto in enumerate(["Columna", "Tipo", "Descripción"], 1):
+        c = ws.cell(row=3, column=col, value=texto)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill(start_color="111827", end_color="111827", fill_type="solid")
+    for i, meta in enumerate(IMPORT_COLUMNS, start=4):
+        ws.cell(row=i, column=1, value=meta['key'])
+        tipo = ws.cell(row=i, column=2, value="Obligatoria" if meta['obligatoria'] else "Opcional")
+        if meta['obligatoria']:
+            tipo.font = Font(bold=True, color="DC2626")
+        ws.cell(row=i, column=3, value=meta['desc'])
+    nota_row = len(IMPORT_COLUMNS) + 6
+    for j, linea in enumerate([
+        "• Solo 'codigo' y 'nombre' son obligatorias. Las demás columnas son opcionales.",
+        "• Si el 'codigo' ya existe, se actualiza el producto; si no, se crea uno nuevo.",
+        "• Al actualizar, una celda vacía en categoria/proveedor deja el producto SIN categoría/proveedor.",
+        "• Si eliminas por completo la columna categoria o proveedor, se conserva el valor actual del producto.",
+        "• 'categoria' y 'proveedor' deben coincidir exactamente con un registro ya creado en el sistema.",
+        "• esta_activo: usa true/false. Si lo dejas vacío, los productos nuevos quedan activos y los existentes no cambian de estado.",
+    ]):
+        ws.cell(row=nota_row + j, column=1, value=linea)
+
 
 @router.get("/productos/plantilla")
 def descargar_plantilla(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
@@ -1551,35 +1706,25 @@ def descargar_plantilla(db: Session = Depends(get_db), current_user: Usuario = D
     wb = Workbook()
     ws = wb.active
     ws.title = "Productos"
-    
-    headers = ['codigo', 'nombre', 'categoria', 'proveedor', 'precio_compra', 'precio_venta', 'stock_minimo', 'unidad', 'equivalencia_litros', 'usa_conversion', 'unidad_venta', 'factor_conversion', 'color', 'precio_venta_minimo', 'margen_minimo_porcentaje']
-    header_font = Font(bold=True, color="FFFFFF")
-    header_fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
-    header_align = Alignment(horizontal="center")
 
-    for col, header in enumerate(headers, 1):
-        cell = ws.cell(row=1, column=col, value=header)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = header_align
+    _escribir_encabezados_import(ws)
 
     example_data = [
-        ['PREP-001', 'Preparado poliester', 'Preparados', 'Sherwin', 0.00, 85.00, 0, 'litro', 1.0, False, 'unidad', 1, '#10B981', None, 0],
-        ['BASE-001', 'Base blanca galón', 'Bases', 'Sherwin', 62.00, 85.00, 4, 'unidad', 3.6, False, 'unidad', 1, '#2563EB', 70.00, 10],
-        ['LIJA-001', 'Lija por rollo', 'Lijas', 'Proveedor', 300.00, 450.00, 1, 'unidad', 1.0, True, 'metro', 50, '#111827', None, 0],
+        ['PIN-001', 'Pintura latex galón', 'Pinturas', 'Sherwin', 62.00, 85.00, 4, 'unidad', 3.6, False, 'unidad', 1, '#2563EB', 70.00, 10, True],
+        ['BRO-001', 'Brocha 2 pulgadas', 'Herramientas', 'Proveedor', 8.00, 14.00, 6, 'unidad', 1.0, False, 'unidad', 1, '#10B981', None, 0, True],
+        ['LIJA-001', 'Lija por rollo', 'Lijas', 'Proveedor', 300.00, 450.00, 1, 'unidad', 1.0, True, 'metro', 50, '#111827', None, 0, False],
     ]
-    
+
     for row_idx, row_data in enumerate(example_data, 2):
         for col_idx, value in enumerate(row_data, 1):
             ws.cell(row=row_idx, column=col_idx, value=value)
-    
-    for col in range(1, len(headers) + 1):
-        ws.column_dimensions[chr(64 + col)].width = 20
-    
+
+    _agregar_hoja_instrucciones(wb)
+
     buffer = io.BytesIO()
     wb.save(buffer)
     buffer.seek(0)
-    
+
     return StreamingResponse(
         buffer,
         media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1614,12 +1759,7 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
     ws = wb.active
     ws.title = "Productos"
 
-    headers = ['codigo', 'nombre', 'categoria', 'proveedor', 'precio_compra', 'precio_venta', 'stock_minimo', 'unidad', 'equivalencia_litros', 'usa_conversion', 'unidad_venta', 'factor_conversion', 'color', 'precio_venta_minimo', 'margen_minimo_porcentaje']
-    for col, header in enumerate(headers, 1):
-        cell = ws.cell(row=1, column=col, value=header)
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
-        cell.alignment = Alignment(horizontal="center")
+    _escribir_encabezados_import(ws)
 
     productos_query = db.query(models.Producto).options(
         joinedload(models.Producto.categoria),
@@ -1644,12 +1784,12 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
             p.color or '#E8000E',
             float(p.precio_venta_minimo) if p.precio_venta_minimo is not None else '',
             float(p.margen_minimo_porcentaje or 0),
+            bool(p.esta_activo),
         ]
         for col_idx, value in enumerate(values, 1):
             ws.cell(row=row_idx, column=col_idx, value=value)
 
-    for col in range(1, len(headers) + 1):
-        ws.column_dimensions[chr(64 + col)].width = 20
+    _agregar_hoja_instrucciones(wb)
 
     buffer = io.BytesIO()
     wb.save(buffer)
@@ -1662,14 +1802,23 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
     )
 
 @router.get("/productos", response_model=List[schemas.Producto])
-def listar_productos(skip: int = 0, limit: int = 500, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def listar_productos(
+    skip: int = 0,
+    limit: int = 500,
+    incluir_inactivos: bool = False,
+    solo_inactivos: bool = False,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
     _require_any_perm(current_user, ["inventario", "ventas"], "No autorizado: inventario")
     query = db.query(models.Producto).options(
         joinedload(models.Producto.categoria),
         joinedload(models.Producto.componentes_venta).joinedload(models.ProductoComponenteVenta.producto_componente),
-    ).filter(
-        models.Producto.esta_activo == True
     )
+    if solo_inactivos:
+        query = query.filter(models.Producto.esta_activo == False)
+    elif not incluir_inactivos:
+        query = query.filter(models.Producto.esta_activo == True)
     return _filter_productos_for_user(query, current_user).order_by(models.Producto.creado_en.desc()).offset(skip).limit(limit).all()
 
 @router.get("/productos/{producto_id}", response_model=schemas.Producto)
@@ -1792,6 +1941,70 @@ def actualizar_producto(producto_id: UUID, producto: schemas.ProductoUpdate, bac
     if 'precio_venta' in data or 'precio_compra' in data or 'precio_venta_minimo' in data or 'margen_minimo_porcentaje' in data:
         background_tasks.add_task(manager.broadcast, "precios_actualizados", {"tipo": "producto", "producto_id": str(db_producto.id), "usuario_id": str(current_user.id)})
     return db_producto
+
+@router.patch("/productos/estado", response_model=schemas.ProductoEstadoBulkResponse)
+def cambiar_estado_productos(
+    payload: schemas.ProductoEstadoBulkRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Activa o desactiva varios productos a la vez.
+
+    Al desactivar se aplica la misma regla que el borrado: no se puede
+    desactivar un producto con stock existente.
+    """
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
+
+    ids = list(dict.fromkeys(payload.producto_ids))
+    if not ids:
+        raise HTTPException(status_code=400, detail="No se enviaron productos")
+    if len(ids) > 1000:
+        raise HTTPException(status_code=400, detail="Máximo 1000 productos por operación")
+
+    target = payload.esta_activo
+    productos = _filter_productos_for_user(
+        db.query(models.Producto).filter(models.Producto.id.in_(ids)), current_user
+    ).all()
+    encontrados = {p.id: p for p in productos}
+
+    omitidos: list[dict] = []
+    actualizados = 0
+
+    for pid in ids:
+        producto = encontrados.get(pid)
+        if not producto:
+            omitidos.append({"id": pid, "codigo": None, "nombre": None, "motivo": "No encontrado en esta cuenta"})
+            continue
+        if bool(producto.esta_activo) == target:
+            continue
+        if target is False:
+            stock_total = sum(
+                float(s.cantidad or 0)
+                for s in db.query(models.Stock).filter(models.Stock.producto_id == producto.id).all()
+            )
+            if stock_total > 0:
+                omitidos.append({
+                    "id": producto.id,
+                    "codigo": producto.codigo,
+                    "nombre": producto.nombre,
+                    "motivo": f"Tiene stock existente ({stock_total:g}); ajústelo a 0 antes de desactivar",
+                })
+                continue
+        producto.esta_activo = target
+        actualizados += 1
+
+    if actualizados:
+        db.commit()
+        background_tasks.add_task(manager.broadcast, "productos_estado_actualizado", {
+            "esta_activo": target,
+            "actualizados": actualizados,
+            "usuario_id": str(current_user.id),
+        })
+    else:
+        db.rollback()
+
+    return {"actualizados": actualizados, "esta_activo": target, "omitidos": omitidos}
 
 @router.delete("/productos/{producto_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_producto(producto_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
@@ -2070,6 +2283,9 @@ def listar_stock_detallado(almacen_id: UUID = None, db: Session = Depends(get_db
         oculta_efectiva = ignorada and (stock.alerta_ignorada_en is not None) and (
             ultimo_en is None or stock.alerta_ignorada_en >= ultimo_en
         )
+        cantidad_fisica = Decimal(str(stock.cantidad or 0))
+        reservado = stock_reservado(db, stock.producto_id, stock.almacen_id)
+        disponible = cantidad_fisica - reservado
         resultados.append({
             "id": str(stock.id),
             "producto_id": str(stock.producto_id),
@@ -2082,7 +2298,9 @@ def listar_stock_detallado(almacen_id: UUID = None, db: Session = Depends(get_db
             "almacen_id": str(stock.almacen_id),
             "almacen": almacen.nombre if almacen else "Sin almacén",
             "sucursal": sucursal.nombre if sucursal else "Sin sucursal",
-            "cantidad": float(stock.cantidad) if stock.cantidad else 0,
+            "cantidad": float(cantidad_fisica),
+            "reservado": float(reservado),
+            "disponible": float(disponible),
             "stock_minimo": float(producto.stock_minimo) if producto and producto.stock_minimo else 0,
             "unidad": producto.unidad if producto else "unidad",
             "precio_venta": float(producto.precio_venta) if producto else 0,
@@ -4031,15 +4249,17 @@ def confirmar_transferencias(
                 models.Stock.producto_id == detalle.producto_id,
                 models.Stock.almacen_id == transferencia.almacen_origen_id,
             ).with_for_update().first()
-            if not stock_origen or Decimal(str(stock_origen.cantidad or 0)) < cantidad_base:
-                raise HTTPException(status_code=400, detail=f"Stock insuficiente para producto {detalle.producto_id}")
+            reservado_orig = stock_reservado(db, detalle.producto_id, transferencia.almacen_origen_id)
+            disponible_stock = Decimal(str(stock_origen.cantidad or 0)) - reservado_orig
+            if disponible_stock < cantidad_base:
+                raise HTTPException(status_code=400, detail=f"Stock insuficiente para producto {detalle.producto_id}: disponible {disponible_stock}")
 
             fifo_items = _capas_fifo_transferencia(db, detalle.producto_id, transferencia.almacen_origen_id, cantidad_base)
             restante = cantidad_base
-            for origen_item in fifo_items:
+            for origen_item, disponible_capa in fifo_items:
                 if restante <= 0:
                     break
-                tomar = min(restante, Decimal(str(origen_item.cantidad_restante)))
+                tomar = min(restante, disponible_capa)
                 stock_antes_origen = Decimal(str(stock_origen.cantidad or 0))
                 stock_origen.cantidad = (stock_antes_origen - tomar).quantize(Decimal("0.000001"))
                 origen_item.cantidad_restante = (Decimal(str(origen_item.cantidad_restante)) - tomar).quantize(Decimal("0.000001"))

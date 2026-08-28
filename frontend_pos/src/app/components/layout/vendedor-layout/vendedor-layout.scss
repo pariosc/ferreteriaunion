@@ -1,3 +1,82 @@
 @use '../../../../styles/app-shell' as shell;
 
 @include shell.fu-app-shell;
+
+// Sidebar del vendedor invertida a propósito respecto del admin (fondo naranja
+// de marca, botones de navegación oscuros) para que se distinga de un vistazo
+// en qué panel se está trabajando.
+:host {
+  .sidebar {
+    background: linear-gradient(180deg, var(--fu-primary), var(--fu-primary-hover));
+    border-right: 1px solid var(--fu-primary-hover);
+  }
+
+  .sidebar::before {
+    background-image: linear-gradient(rgba(0, 0, 0, 0.07) 1px, transparent 1px);
+    opacity: 1;
+  }
+
+  .sidebar-header {
+    border-bottom-color: rgba(0, 0, 0, 0.18);
+  }
+
+  .menu-toggle {
+    color: #fff !important;
+    background: rgba(0, 0, 0, 0.28) !important;
+    border-color: rgba(0, 0, 0, 0.3) !important;
+  }
+
+  .menu-toggle:hover {
+    color: var(--fu-bg-deep) !important;
+    background: rgba(0, 0, 0, 0.4) !important;
+    border-color: rgba(0, 0, 0, 0.45) !important;
+  }
+
+  .nav-item {
+    background: rgba(0, 0, 0, 0.22);
+    border-color: transparent;
+    color: rgba(255, 255, 255, 0.9);
+  }
+
+  .nav-item mat-icon { color: rgba(255, 255, 255, 0.9); }
+
+  .nav-item:hover {
+    background: rgba(0, 0, 0, 0.34);
+    border-color: rgba(0, 0, 0, 0.4);
+    color: #fff;
+  }
+
+  .nav-item.active {
+    background: var(--fu-bg-deep);
+    border-color: var(--fu-bg-deep);
+    color: #fff;
+  }
+
+  .nav-item.active::before { background: #fff; }
+  .nav-item.active mat-icon { color: var(--fu-primary); }
+
+  .sidebar-footer { border-top-color: rgba(0, 0, 0, 0.18); }
+
+  .user-avatar-lg {
+    background: var(--fu-bg-deep);
+    color: var(--fu-primary);
+    border-color: rgba(0, 0, 0, 0.3);
+  }
+
+  .user-name { color: #fff; }
+  .user-role { color: rgba(15, 17, 20, 0.65); }
+
+  .mobile-bottom-nav {
+    background: linear-gradient(180deg, var(--fu-primary), var(--fu-primary-hover));
+    border-top: 1px solid rgba(0, 0, 0, 0.2);
+  }
+
+  .mobile-bottom-item {
+    color: rgba(0, 0, 0, 0.55);
+  }
+
+  .mobile-bottom-item.active {
+    color: var(--fu-bg-deep);
+    font-weight: 900;
+  }
+}

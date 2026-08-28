@@ -145,7 +145,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
     }
 
     .variacion-chip {
-      font-size: 0.65rem;
+      font-size: 0.75rem;
       min-height: 22px;
       padding: 0 6px;
 
@@ -170,7 +170,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
     .alerta-chip.error {
       background: #FEE2E2 !important;
       color: var(--color-primary) !important;
-      font-size: 0.65rem;
+      font-size: 0.75rem;
       min-height: 22px;
       padding: 0 6px;
 
@@ -183,7 +183,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
     }
 
     .estado-chip {
-      font-size: 0.65rem;
+      font-size: 0.75rem;
       min-height: 22px;
       padding: 0 6px;
 

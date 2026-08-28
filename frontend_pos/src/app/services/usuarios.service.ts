@@ -30,6 +30,7 @@ export interface Usuario {
   sucursal_id?: string;
   sucursal?: { id: string; nombre: string };
   esta_activo: boolean;
+  es_dueno?: boolean;
   creado_en: string;
   actualizado_en: string;
   temp_password?: string;

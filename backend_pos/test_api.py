@@ -717,7 +717,7 @@ def cleanup(ctx: Context) -> None:
 
 def parse_args() -> Context:
     parser = argparse.ArgumentParser(description="Pruebas integrales API Saavedra Colors")
-    parser.add_argument("--base-url", default=os.getenv("TEST_API_BASE_URL", "http://localhost:8100"))
+    parser.add_argument("--base-url", default=os.getenv("TEST_API_BASE_URL", "http://localhost:9000"))
     parser.add_argument("--username", default=os.getenv("TEST_API_USERNAME", "admin"))
     parser.add_argument("--password", default=os.getenv("TEST_API_PASSWORD", "admin"))
     parser.add_argument("--run-backup", action="store_true", help="Ejecuta descarga de backup")

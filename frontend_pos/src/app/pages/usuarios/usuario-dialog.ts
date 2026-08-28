@@ -114,14 +114,16 @@ export class UsuarioDialog implements OnInit {
         correo: [data?.correo || '', [Validators.required, Validators.email]],
         telefono: [data?.telefono || ''],
         direccion: [data?.direccion || ''],
-        rol_id: [data?.rol_id || data?.rol?.id || '', Validators.required],
+        rol_id: [{ value: data?.rol_id || data?.rol?.id || '', disabled: !!data?.es_dueno }, Validators.required],
         sucursal_id: [sucursalId]
       });
   }
 
   ngOnInit() {
     this.usuariosService.getRoles().subscribe(roles => {
-      this.roles = roles;
+      // Un admin de cuenta nunca debe poder asignar el rol superadmin (global,
+      // fuera del alcance de una cuenta_admin) a nadie.
+      this.roles = roles.filter(r => r.nombre !== 'superadmin');
       this.cdRef.detectChanges();
       this.updateSucursalVisibility();
     });
@@ -137,7 +139,7 @@ export class UsuarioDialog implements OnInit {
     const rolId = this.form.get('rol_id')?.value;
     const rol = this.roles.find(r => r.id === rolId);
     const nombreRol = (rol?.nombre || '').toLowerCase();
-    this.showSucursal = ['vendedor', 'admin', 'delivery'].includes(nombreRol);
+    this.showSucursal = ['vendedor', 'admin'].includes(nombreRol);
     if (!this.showSucursal) {
       this.form.get('sucursal_id')?.setValue(null);
     }

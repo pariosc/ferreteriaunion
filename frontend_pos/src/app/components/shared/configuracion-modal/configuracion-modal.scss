@@ -142,7 +142,7 @@
 
     .label-hint {
       display: block;
-      font-size: 11px;
+      font-size: 12.5px;
       color: #9ca3af;
     }
   }
@@ -206,7 +206,7 @@
 
   .field-hint {
     display: block;
-    font-size: 11px;
+    font-size: 12.5px;
     color: #9ca3af;
     margin-top: 4px;
   }
@@ -231,28 +231,6 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-}
-
-.whatsapp-template-box {
-  border: 1px solid #dbeafe;
-  background: #eff6ff;
-  border-radius: 8px;
-  padding: 12px;
-
-  strong {
-    display: block;
-    color: #1d4ed8;
-    font-size: 12px;
-    margin-bottom: 6px;
-  }
-
-  code {
-    display: block;
-    white-space: normal;
-    color: #1f2937;
-    font-size: 12px;
-    line-height: 1.45;
-  }
 }
 
 .backup-card {
@@ -331,7 +309,7 @@
     }
 
     .warning-text {
-      font-size: 11px;
+      font-size: 12.5px;
       color: #dc2626;
       margin: 10px 0 0;
       font-weight: 500;

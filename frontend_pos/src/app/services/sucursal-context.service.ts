@@ -21,11 +21,11 @@ export class SucursalContextService {
   }
 
   get id(): string {
-    return this.subject.value?.id || localStorage.getItem(this.storageId) || '';
+    return this.subject.value?.id || sessionStorage.getItem(this.storageId) || '';
   }
 
   get nombre(): string {
-    return this.subject.value?.nombre || localStorage.getItem(this.storageNombre) || '';
+    return this.subject.value?.nombre || sessionStorage.getItem(this.storageNombre) || '';
   }
 
   setSucursal(sucursal: SucursalActiva | Sucursal | null): void {
@@ -34,8 +34,8 @@ export class SucursalContextService {
       return;
     }
     const value = { id: sucursal.id, nombre: sucursal.nombre || 'Sucursal' };
-    localStorage.setItem(this.storageId, value.id);
-    localStorage.setItem(this.storageNombre, value.nombre);
+    sessionStorage.setItem(this.storageId, value.id);
+    sessionStorage.setItem(this.storageNombre, value.nombre);
     this.subject.next(value);
   }
 
@@ -47,8 +47,8 @@ export class SucursalContextService {
       return;
     }
     const value = { id: nextId, nombre: sucursal?.nombre || 'Sucursal' };
-    localStorage.setItem(this.storageId, value.id);
-    localStorage.setItem(this.storageNombre, value.nombre);
+    sessionStorage.setItem(this.storageId, value.id);
+    sessionStorage.setItem(this.storageNombre, value.nombre);
     if (currentId !== value.id || this.subject.value?.nombre !== value.nombre) {
       this.subject.next(value);
     }
@@ -73,14 +73,14 @@ export class SucursalContextService {
   }
 
   clear(): void {
-    localStorage.removeItem(this.storageId);
-    localStorage.removeItem(this.storageNombre);
+    sessionStorage.removeItem(this.storageId);
+    sessionStorage.removeItem(this.storageNombre);
     this.subject.next(null);
   }
 
   private readFromStorage(): SucursalActiva | null {
-    const id = localStorage.getItem(this.storageId) || '';
+    const id = sessionStorage.getItem(this.storageId) || '';
     if (!id) return null;
-    return { id, nombre: localStorage.getItem(this.storageNombre) || 'Sucursal' };
+    return { id, nombre: sessionStorage.getItem(this.storageNombre) || 'Sucursal' };
   }
 }

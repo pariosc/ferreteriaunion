@@ -1,0 +1,285 @@
+<div class="page-container">
+  <div class="page-header">
+    <div class="header-left">
+      <div class="header-icon"><mat-icon>account_tree</mat-icon></div>
+      <div>
+        <h2 class="page-title">Transferencias entre Cuentas</h2>
+        <p class="page-sub">Movimiento de inventario entre cuentas administradoras</p>
+      </div>
+    </div>
+    <div class="header-actions" *ngIf="view === 'lista'">
+      <button class="btn-secondary" (click)="verStockAjeno()">
+        <mat-icon>inventory_2</mat-icon> Ver stock de otra cuenta
+      </button>
+      <button class="btn-primary" (click)="view = 'nueva'">
+        <mat-icon>add</mat-icon> Nueva Transferencia
+      </button>
+    </div>
+    <button class="btn-secondary" (click)="volver()" *ngIf="view !== 'lista'">
+      <mat-icon>arrow_back</mat-icon> Volver
+    </button>
+  </div>
+
+  <!-- LISTA -->
+  <div *ngIf="view === 'lista'" class="list-view">
+    <div class="filters">
+      <select [(ngModel)]="direccionFiltro" (change)="loadTransferencias()">
+        <option value="todas">Todas</option>
+        <option value="enviadas">Enviadas</option>
+        <option value="recibidas">Recibidas</option>
+      </select>
+    </div>
+
+    <div class="loading-overlay" *ngIf="loading">
+      <mat-spinner diameter="40"></mat-spinner>
+    </div>
+
+    <table class="data-table" *ngIf="!loading && transferencias.length">
+      <thead>
+        <tr>
+          <th>Número</th>
+          <th>Fecha</th>
+          <th>Origen</th>
+          <th>Destino</th>
+          <th>Estado</th>
+          <th>Items</th>
+          <th>Acciones</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let t of transferencias">
+          <td>{{ t.numero || t.id?.slice(0,8) }}</td>
+          <td>{{ t.creado_en | date:'dd/MM/yyyy HH:mm' }}</td>
+          <td>{{ t.cuenta_origen_nombre }}</td>
+          <td>{{ t.cuenta_destino_nombre }}</td>
+          <td>
+            <span class="estado-badge" [ngClass]="estadoClass(t.estado)">{{ estadoLabel(t.estado) }}</span>
+          </td>
+          <td>{{ t.items?.length || 0 }}</td>
+          <td>
+            <button class="action-btn" (click)="verDetalle(t)"><mat-icon>visibility</mat-icon></button>
+            <button class="action-btn edit" (click)="enviarTransferencia(t.id)" *ngIf="puedeEnviar(t)" matTooltip="Enviar">
+              <mat-icon>send</mat-icon>
+            </button>
+            <button class="action-btn danger" (click)="cancelarTransferencia(t)" *ngIf="t.estado === 'borrador' || t.estado === 'enviada'" matTooltip="Cancelar">
+              <mat-icon>block</mat-icon>
+            </button>
+            <button class="action-btn warn" (click)="rechazarTransferencia(t)" *ngIf="puedeRechazar(t)" matTooltip="Rechazar">
+              <mat-icon>cancel</mat-icon>
+            </button>
+            <button class="action-btn success" (click)="verDetalle(t)" *ngIf="t.estado === 'enviada' && t.direccion === 'destino'" matTooltip="Revisar y aceptar">
+              <mat-icon>check_circle</mat-icon>
+            </button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="empty-state" *ngIf="!loading && !transferencias.length">
+      <mat-icon>swap_horiz</mat-icon>
+      <p>Sin transferencias registradas</p>
+    </div>
+  </div>
+
+  <!-- VER STOCK DE OTRA CUENTA -->
+  <div *ngIf="view === 'stock-ajeno'" class="list-view">
+    <div class="filters">
+      <select [(ngModel)]="stockAjenoCuentaId" (change)="cargarStockAjenoCuenta()">
+        <option value="">Selecciona una cuenta...</option>
+        <option *ngFor="let c of cuentas" [value]="c.id">{{ c.nombre }}</option>
+      </select>
+      <button class="btn-primary btn-sm" *ngIf="stockAjenoCuentaId" (click)="transferirDesdeStockAjeno()">
+        <mat-icon>send</mat-icon> Transferir a esta cuenta
+      </button>
+    </div>
+
+    <div class="loading-overlay" *ngIf="loadingStockAjeno">
+      <mat-spinner diameter="40"></mat-spinner>
+    </div>
+
+    <table class="data-table" *ngIf="!loadingStockAjeno && stockAjeno.length">
+      <thead>
+        <tr>
+          <th>Producto</th>
+          <th>Categoría</th>
+          <th>Almacén</th>
+          <th>Sucursal</th>
+          <th>Físico</th>
+          <th>Reservado</th>
+          <th>Disponible</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let s of stockAjeno">
+          <td>{{ s.producto_nombre }} <small class="text-muted">({{ s.producto_codigo }})</small></td>
+          <td>{{ s.categoria_nombre || '—' }}</td>
+          <td>{{ s.almacen_nombre }}</td>
+          <td>{{ s.sucursal_nombre }}</td>
+          <td>{{ s.stock_fisico }} {{ s.unidad }}</td>
+          <td>{{ s.reservado }} {{ s.unidad }}</td>
+          <td><strong>{{ s.disponible }} {{ s.unidad }}</strong></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="empty-state" *ngIf="!loadingStockAjeno && stockAjenoCuentaId && !stockAjeno.length">
+      <mat-icon>inventory_2</mat-icon>
+      <p>Esa cuenta no tiene stock disponible.</p>
+    </div>
+  </div>
+
+  <!-- NUEVA TRANSFERENCIA -->
+  <div *ngIf="view === 'nueva'" class="form-view">
+    <div class="form-card">
+      <h3>Nueva Transferencia Externa</h3>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Cuenta Destino</label>
+          <select [(ngModel)]="nueva.cuenta_destino_id">
+            <option value="">Seleccionar cuenta...</option>
+            <option *ngFor="let c of cuentas" [value]="c.id">{{ c.nombre }}</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Almacén Origen</label>
+          <select [(ngModel)]="nueva.almacen_origen_id">
+            <option value="">Seleccionar almacén...</option>
+            <option *ngFor="let a of almacenes" [value]="a.id">{{ a.nombre }}</option>
+          </select>
+        </div>
+        <div class="form-group full-width">
+          <label>Observación</label>
+          <textarea [(ngModel)]="nueva.observacion" rows="2"></textarea>
+        </div>
+      </div>
+
+      <h4>Productos</h4>
+      <div class="product-search">
+        <input type="text" [(ngModel)]="nueva.producto_busqueda" (input)="buscarProducto(nueva.producto_busqueda)" placeholder="Buscar producto por código o nombre..." />
+        <div class="suggestions" *ngIf="productos.length">
+          <div class="suggestion-item" *ngFor="let p of productos" (click)="seleccionarProducto(p)">
+            {{ p.codigo }} - {{ p.nombre }}
+          </div>
+        </div>
+        <div *ngIf="productoSeleccionado" class="selected-product">
+          <span>{{ productoSeleccionado.nombre }}</span>
+          <div class="product-fields">
+            <input type="number" [(ngModel)]="cantidadNueva" placeholder="Cantidad" min="1" />
+            <input type="number" [(ngModel)]="costoNuevo" placeholder="Costo transf. (por presentación)" step="0.01" />
+            <button class="btn-primary btn-sm" (click)="agregarItem()">Agregar</button>
+          </div>
+        </div>
+      </div>
+
+      <table class="data-table" *ngIf="nueva.items.length">
+        <thead>
+          <tr>
+            <th>Producto</th>
+            <th>Cant.</th>
+            <th>Costo</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let item of nueva.items; let i = index">
+            <td>{{ item.producto_nombre }}</td>
+            <td>{{ item.cantidad_presentacion }}</td>
+            <td>{{ item.costo | number:'1.2-2' }}</td>
+            <td><button class="action-btn danger" (click)="eliminarItem(i)"><mat-icon>delete</mat-icon></button></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="form-actions">
+        <button class="btn-secondary" (click)="volver()">Cancelar</button>
+        <button class="btn-primary" (click)="crear()" [disabled]="loading">Crear y Enviar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DETALLE -->
+  <div *ngIf="view === 'detalle'" class="detail-view">
+    <div class="form-card">
+      <h3>Transferencia {{ selectedTransferencia?.numero || selectedTransferencia?.id?.slice(0,8) }}</h3>
+      <div class="meta-grid">
+        <div class="meta-item"><strong>Estado:</strong> <span class="estado-badge" [ngClass]="estadoClass(selectedTransferencia?.estado)">{{ estadoLabel(selectedTransferencia?.estado) }}</span></div>
+        <div class="meta-item"><strong>Origen:</strong> {{ selectedTransferencia?.cuenta_origen_nombre }}</div>
+        <div class="meta-item"><strong>Destino:</strong> {{ selectedTransferencia?.cuenta_destino_nombre }}</div>
+        <div class="meta-item"><strong>Fecha:</strong> {{ selectedTransferencia?.creado_en | date:'dd/MM/yyyy HH:mm' }}</div>
+      </div>
+
+      <h4>Items</h4>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Producto Origen</th>
+            <th>Cant. Base</th>
+            <th>Costo Acordado</th>
+            <th>Destino</th>
+            <th *ngIf="selectedTransferencia?.direccion === 'destino' && selectedTransferencia?.estado === 'enviada'"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let item of selectedTransferencia?.items">
+            <td>{{ item.producto_origen_nombre_snapshot }} ({{ item.producto_origen_codigo_snapshot }})</td>
+            <td>{{ item.cantidad_base }}</td>
+            <td>{{ item.costo_transferencia_base | number:'1.2-2' }}</td>
+            <td>
+              {{ item.producto_destino_nombre || '(sin mapear)' }}
+              <span *ngIf="item.almacen_destino_nombre" class="text-muted"> · {{ item.almacen_destino_nombre }}</span>
+            </td>
+            <td *ngIf="selectedTransferencia?.direccion === 'destino' && selectedTransferencia?.estado === 'enviada'">
+              <button class="action-btn edit" *ngIf="!item.producto_destino_id" (click)="abrirMapeo(item)" matTooltip="Mapear producto">
+                <mat-icon>link</mat-icon>
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <!-- MAPEO DE PRODUCTO -->
+      <div class="form-card" *ngIf="itemMapeando" style="margin-top:12px;">
+        <h4>Mapear "{{ itemMapeando.producto_origen_nombre_snapshot }}" a tu catálogo</h4>
+        <div class="product-search">
+          <input type="text" [(ngModel)]="productoDestinoBusqueda" (input)="buscarProductoDestino(productoDestinoBusqueda)"
+            placeholder="Buscar producto propio por código o nombre..." [disabled]="crearProductoNuevo" />
+          <div class="suggestions" *ngIf="productosDestino.length">
+            <div class="suggestion-item" *ngFor="let p of productosDestino" (click)="seleccionarProductoDestino(p)">
+              {{ p.codigo }} - {{ p.nombre }}
+            </div>
+          </div>
+          <div *ngIf="productoDestinoSeleccionado" class="selected-product">
+            <span>Seleccionado: {{ productoDestinoSeleccionado.nombre }}</span>
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:8px;">
+          <input type="checkbox" [(ngModel)]="crearProductoNuevo" (ngModelChange)="productoDestinoSeleccionado = null" />
+          Crear producto nuevo en mi catálogo con estos datos
+        </label>
+        <div class="form-actions">
+          <button class="btn-secondary" (click)="cerrarMapeo()">Cancelar</button>
+          <button class="btn-primary" (click)="confirmarMapeo()">Confirmar mapeo</button>
+        </div>
+      </div>
+
+      <div class="form-actions" *ngIf="puedeEnviar(selectedTransferencia)">
+        <button class="btn-primary" (click)="enviarTransferencia(selectedTransferencia.id)">Enviar</button>
+      </div>
+      <div class="form-actions" *ngIf="puedeRechazar(selectedTransferencia)">
+        <button class="btn-danger" (click)="rechazarTransferencia(selectedTransferencia)">Rechazar</button>
+      </div>
+      <div class="form-card" *ngIf="puedeAceptar(selectedTransferencia)" style="margin-top:12px;">
+        <div class="form-group">
+          <label>Almacén destino</label>
+          <select [(ngModel)]="almacenDestinoSeleccionado">
+            <option value="">Seleccionar almacén...</option>
+            <option *ngFor="let a of almacenes" [value]="a.id">{{ a.nombre }}</option>
+          </select>
+        </div>
+        <div class="form-actions">
+          <button class="btn-success" (click)="aceptarTransferencia(selectedTransferencia)">Aceptar transferencia</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

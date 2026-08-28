@@ -1,0 +1,28 @@
+.sa-page { max-width: 1400px; margin: 0 auto; padding: 24px; min-width: 0; }
+.sa-header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 16px; }
+.sa-header h1 { margin: 0; font-size: 1.45rem; font-weight: 900; color: var(--fu-text-primary); }
+.sa-header .sub { margin: 4px 0 0; color: var(--fu-text-muted); }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.card { border: 1px solid var(--fu-border); border-radius: 16px; background: var(--fu-surface-3); padding: 16px; box-shadow: var(--fu-shadow-sm); min-width: 0; }
+.kpi { display: grid; gap: 8px; }
+.kpi mat-icon { color: var(--fu-primary); }
+.kpi strong { font-size: 1.65rem; }
+.muted { color: var(--fu-text-muted); }
+.toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--fu-border); border-radius: 14px; background: var(--fu-surface-3); }
+.table-wrap table { width: 100%; border-collapse: collapse; }
+.table-wrap th, .table-wrap td { padding: 11px 12px; border-bottom: 1px solid var(--fu-border); text-align: left; vertical-align: top; }
+.table-wrap th { font-size: .72rem; text-transform: uppercase; color: var(--fu-text-muted); background: var(--fu-surface-2); letter-spacing: .05em; }
+.badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 4px 9px; font-weight: 800; font-size: .75rem; background: var(--fu-surface-2); }
+.badge.ok { color: var(--fu-success); background: rgba(34, 197, 94, .12); }
+.badge.warn { color: var(--fu-warning); background: rgba(245, 158, 11, .14); }
+.badge.danger { color: var(--fu-danger); background: rgba(239, 68, 68, .12); }
+.empty { padding: 18px; color: var(--fu-text-muted); text-align: center; }
+.form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 10px; align-items: center; }
+.sa-page pre { white-space: pre-wrap; overflow: auto; max-height: 260px; background: #111827; color: #e5e7eb; padding: 12px; border-radius: 12px; font-size: .78rem; }
+
+@media (max-width: 900px) {
+  .grid-4, .grid-2, .form-row { grid-template-columns: 1fr; }
+  .sa-page { padding: 14px; }
+}

@@ -64,7 +64,7 @@ export class ReportingService {
   }
 
   getCurrentUsername(): string {
-    const userRole = localStorage.getItem('user_role');
+    const userRole = sessionStorage.getItem('user_role');
     const currentUser = this.auth.getUser();
     if (currentUser) {
       const rol = userRole || currentUser.rol || 'Administrador';
@@ -560,7 +560,7 @@ body { font-family: 'Courier New', Courier, monospace; width: 280px; margin: 0 a
 </head><body>${body}</body></html>`;
 
     const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
+    if (w) { w.document.write(html); w.document.close(); w.focus(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
   }
 
   imprimirArqueoCarta(rz: any, tabActiva: 'resumen' | 'detalle') {

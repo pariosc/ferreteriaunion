@@ -41,7 +41,7 @@ class UsuarioBase(BaseModel):
     sucursal_id: Optional[UUID] = None
 
 class UsuarioCreate(UsuarioBase):
-    pass
+    es_dueno: Optional[bool] = False
 
 class UsuarioUpdate(BaseModel):
     nombre_usuario: Optional[str] = None
@@ -56,6 +56,7 @@ class UsuarioUpdate(BaseModel):
 class Usuario(UsuarioBase):
     id: UUID
     esta_activo: bool
+    es_dueno: bool = False
     debe_cambiar_password: bool = False
     creado_en: datetime
     actualizado_en: datetime

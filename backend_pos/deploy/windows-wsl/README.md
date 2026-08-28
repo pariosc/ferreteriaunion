@@ -86,7 +86,7 @@ backend_pos/deploy/TAILSCALE.md
 En ese modo se recomienda configurar en `.env`:
 
 ```env
-FRONTEND_HTTP_BIND=127.0.0.1:8080
+FRONTEND_HTTPS_HOST_PORT=4300
 ALLOWED_ORIGINS=https://NOMBRE-MAQUINA.TAILNET.ts.net
 ```
 
@@ -286,7 +286,7 @@ Argumentos:
 
 ## 9. Notas
 
-- Postgres queda expuesto solo a `127.0.0.1:5433`
+- Postgres no queda expuesto en host por defecto.
 - El frontend queda en puerto `80`
 - El backend queda en puerto `8000`
 - Si cambias imagenes, volver a ejecutar `import-images.sh` y luego `update.sh`

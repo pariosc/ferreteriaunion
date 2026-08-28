@@ -241,7 +241,7 @@ import { Subscription } from 'rxjs';
       .mobile-cards .mat-mdc-cell::before {
         content: attr(data-label);
         flex: 0 0 88px;
-        font-size: 0.72rem;
+        font-size: 0.8rem;
         font-weight: 700;
         color: #6B7280;
         text-transform: uppercase;

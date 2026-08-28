@@ -352,27 +352,25 @@ export class SolicitudesPage implements OnDestroy {
       if (!ok) return;
       this.ventasService.getVentaCompleta(s.referencia_id!).subscribe({
         next: completa => {
-          this.ventasService.anularVenta(s.referencia_id!, 'Corrección de venta autorizada', s.id).subscribe({
-            next: () => {
-              sessionStorage.setItem('corregir_venta', JSON.stringify({
-                cliente: completa.cliente_nombre ? { id: completa.cliente_id, nombre_completo: completa.cliente_nombre, nit: completa.cliente_nit || '' } : null,
-                descuento: completa.descuento ?? null,
-                descuentoTipo: completa.descuento_tipo ?? 'bs',
-                metodoPago: completa.metodo_pago || 'efectivo',
-                detalles: (completa.detalles || []).map((d: any) => ({
-                  producto_id: d.producto_id,
-                  cantidad: Number(d.cantidad),
-                  precioUnitario: Number(d.precio_unitario),
-                  subtotal: Number(d.subtotal),
-                  nota_adicional: d.nota_adicional || '',
-                  codigo_manual: d.producto_codigo || '',
-                })),
-              }));
-              this.toast('Venta anulada. Abriendo POS para corrección...');
-              this.router.navigate(['/vendedor/ventas'], { queryParams: { corregir: '1' } });
-            },
-            error: err => this.toast(getErrorMessage(err, 'No se pudo anular para corregir'), 'error')
-          });
+          sessionStorage.setItem('corregir_venta', JSON.stringify({
+            venta_id: s.referencia_id,
+            motivo: 'Corrección de venta autorizada',
+            solicitud_id: s.id,
+            cliente: completa.cliente_nombre ? { id: completa.cliente_id, nombre_completo: completa.cliente_nombre, nit: completa.cliente_nit || '' } : null,
+            descuento: completa.descuento ?? null,
+            descuentoTipo: completa.descuento_tipo ?? 'bs',
+            metodoPago: completa.metodo_pago || 'efectivo',
+            detalles: (completa.detalles || []).map((d: any) => ({
+              producto_id: d.producto_id,
+              cantidad: Number(d.cantidad),
+              precioUnitario: Number(d.precio_unitario),
+              subtotal: Number(d.subtotal),
+              nota_adicional: d.nota_adicional || '',
+              codigo_manual: d.producto_codigo || '',
+            })),
+          }));
+          this.toast('Abriendo POS para corrección. La venta original se revertirá recién al cobrar.');
+          this.router.navigate(['/vendedor/ventas'], { queryParams: { corregir: '1' } });
         },
         error: err => this.toast(getErrorMessage(err, 'No se pudo cargar la venta'), 'error')
       });

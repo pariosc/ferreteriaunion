@@ -8,17 +8,11 @@ export interface KPICard {
   subtext?: string;
 }
 
-export interface DoughnutData {
-  estante: { value: number; percent: number };
-  preparados: { value: number; percent: number };
-}
-
 export interface TrendData {
   day: string;
   sales: number;
   ganancia: number;
   tickets?: number;
-  preparedSales?: number;
 }
 
 export interface ClientData {

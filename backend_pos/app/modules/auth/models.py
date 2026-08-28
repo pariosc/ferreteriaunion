@@ -52,7 +52,11 @@ class Usuario(Base):
     cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=True)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"))
     esta_activo = Column(Boolean, default=True)
+    es_dueno = Column(Boolean, default=False, nullable=False, server_default=text("false"))
     debe_cambiar_password = Column(Boolean, default=False)
+    totp_secret = Column(String(64), nullable=True)
+    totp_habilitado = Column(Boolean, nullable=False, default=False)
+    totp_backup_codes = Column(Text, nullable=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
     actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

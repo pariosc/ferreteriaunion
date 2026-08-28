@@ -92,6 +92,10 @@ export class Personas implements OnInit, OnDestroy {
   }
 
   canEditUser(usuario: Usuario): boolean {
+    // El admin dueño es inmutable para todos salvo el mismo (solo campos de perfil).
+    if (usuario.es_dueno) {
+      return this.esPropioUsuario(usuario);
+    }
     // Solo bloquear edición del usuario admin si el usuario actual no es admin
     if (usuario.rol?.nombre === 'admin') {
       return this.isAdminUser();
@@ -99,8 +103,12 @@ export class Personas implements OnInit, OnDestroy {
     return this.canEditar();
   }
 
+  esPropioUsuario(usuario: Usuario): boolean {
+    return this.authService.getUser()?.id === usuario.id;
+  }
+
   ngOnInit() {
-    this.currentUserRole = localStorage.getItem('user_role') || '';
+    this.currentUserRole = sessionStorage.getItem('user_role') || '';
     if (this.canVerUsuarios()) {
       this.loadUsuarios();
     }

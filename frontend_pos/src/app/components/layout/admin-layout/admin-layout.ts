@@ -1,4 +1,4 @@
-import { Component, ViewChild, HostListener, inject, OnInit, OnDestroy, afterNextRender, ChangeDetectorRef } from '@angular/core';
+import { Component, ViewChild, HostListener, inject, OnInit, OnDestroy, afterNextRender, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -30,7 +30,8 @@ import { Solicitud, SolicitudesService } from '../../../services/solicitudes.ser
     NotificacionesPanelComponent
   ],
   templateUrl: './admin-layout.html',
-  styleUrl: './admin-layout.scss'
+  styleUrl: './admin-layout.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class AdminLayout implements OnInit, OnDestroy {
   @ViewChild('configModal') configModal!: ConfiguracionModalComponent;
@@ -50,6 +51,7 @@ export class AdminLayout implements OnInit, OnDestroy {
     { key: 'inventario', label: 'Inventario', icon: 'inventory', items: [
       { label: 'Inventario', icon: 'inventory', link: '/admin/inventario', perms: ['inventario'] },
       { label: 'Operaciones', icon: 'swap_horiz', link: '/admin/operaciones', perms: ['operaciones'] },
+      { label: 'Transferencias externas', icon: 'account_tree', link: '/admin/interadmin', perms: ['operaciones'] },
     ]},
     { key: 'produccion', label: 'Producción', icon: 'factory', items: [
       { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
@@ -78,11 +80,13 @@ export class AdminLayout implements OnInit, OnDestroy {
   notiService = inject(NotificationService);
   online$ = this.ws.connectionStatus$;
   user: User | null = null;
-  sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
-  selectedSucursalId = localStorage.getItem('sucursal_id') || '';
+  sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
+  selectedSucursalId = sessionStorage.getItem('sucursal_id') || '';
   sucursales: Sucursal[] = [];
   cajaActiva: SesionCaja | null = null;
   private routerSub: Subscription | null = null;
+  private userSub: Subscription | null = null;
+  private sucursalSub: Subscription | null = null;
   private wsSubs: Subscription[] = [];
   activeUsers: any[] = [];
   activeUsersCount = 0;
@@ -102,18 +106,17 @@ export class AdminLayout implements OnInit, OnDestroy {
     private cdr: ChangeDetectorRef
   ) {
     this.user = this.loadUser();
-    this.authService.user$.subscribe(user => {
+    this.userSub = this.authService.user$.subscribe(user => {
       this.user = user;
-      this.sucursalNombre = localStorage.getItem('sucursal_nombre') || 'Sucursal';
+      this.sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
       this.cdr.markForCheck();
     });
-    this.sucursalContext.sucursal$.subscribe(sucursal => {
+    this.sucursalSub = this.sucursalContext.sucursal$.subscribe(sucursal => {
       this.selectedSucursalId = sucursal?.id || '';
       this.sucursalNombre = sucursal?.nombre || 'Sucursal';
       this.cargarCajaActiva();
       this.cdr.markForCheck();
     });
-    this.ws.connect();
     this.syncViewport();
     afterNextRender(() => {
       this.cargarSucursales();
@@ -122,6 +125,12 @@ export class AdminLayout implements OnInit, OnDestroy {
       this.cargarSolicitudesNav();
       this.activeUsersInterval = setInterval(() => this.cargarUsuariosActivos(), 30000);
       this.solicitudesInterval = setInterval(() => this.cargarSolicitudesNav(), 15000);
+      // El handshake del WS se difiere para que no compita con la ráfaga de
+      // peticiones HTTP de arriba: en el dev-server de Vite, abrir el socket
+      // al mismo tiempo que ~10 XHR deja algunas colgadas en "pending" para
+      // siempre (solo reproducible con admin, que dispara más peticiones
+      // simultáneas al entrar que un vendedor).
+      setTimeout(() => this.ws.connect(), 300);
       this.wsSubs = [
         this.ws.on('solicitud_creada').subscribe(() => this.cargarSolicitudesNav()),
         this.ws.on('solicitud_actualizada').subscribe(() => this.cargarSolicitudesNav()),
@@ -135,6 +144,7 @@ export class AdminLayout implements OnInit, OnDestroy {
     this.routerSub = this.router.events.subscribe(event => {
       if (event instanceof NavigationEnd) {
         this.openGroupForRoute(event.urlAfterRedirects || event.url);
+        this.cdr.markForCheck();
         setTimeout(() => this.cargarCajaActiva());
       }
     });
@@ -143,9 +153,12 @@ export class AdminLayout implements OnInit, OnDestroy {
 
   ngOnDestroy() {
     this.routerSub?.unsubscribe();
+    this.userSub?.unsubscribe();
+    this.sucursalSub?.unsubscribe();
     clearInterval(this.activeUsersInterval);
     if (this.solicitudesInterval) clearInterval(this.solicitudesInterval);
     this.wsSubs.forEach(s => s.unsubscribe());
+    this.ws.disconnect();
   }
 
   private cargarSolicitudesNav() {
@@ -184,7 +197,7 @@ export class AdminLayout implements OnInit, OnDestroy {
           this.cdr.markForCheck();
         });
       },
-      error: () => this.cajaActiva = null
+      error: () => { this.cajaActiva = null; this.cdr.markForCheck(); }
     });
   }
 

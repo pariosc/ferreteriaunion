@@ -167,7 +167,7 @@
 .solicitud-estado {
   padding: 3px 8px;
   border-radius: 999px;
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   font-weight: 800;
   text-transform: uppercase;
   background: var(--bg);
@@ -336,7 +336,7 @@ textarea.form-input {
   th {
     text-align: left;
     padding: 10px 14px;
-    font-size: 0.7rem;
+    font-size: 0.8rem;
     font-weight: 700;
     color: #6B7280;
     text-transform: uppercase;
@@ -356,7 +356,7 @@ textarea.form-input {
 
   tr:hover td { background: #FAFAFA; }
   tr.row-anulado td { opacity: 0.5; text-decoration: line-through; }
-  .badge-anulado { background: #DC2626; color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; font-weight: 600; letter-spacing: 0.5px; }
+  .badge-anulado { background: #DC2626; color: #fff; font-size: 12px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; font-weight: 600; letter-spacing: 0.5px; }
   tr:last-child td { border-bottom: none; }
 
   .mono { font-family: monospace; }
@@ -639,7 +639,7 @@ textarea.form-input {
   display: inline-block;
   background: #DBEAFE;
   color: #1E40AF;
-  font-size: 0.65rem;
+  font-size: 0.75rem;
   padding: 2px 6px;
   border-radius: 10px;
   margin-left: 8px;
@@ -656,7 +656,7 @@ textarea.form-input {
   border: 1px solid var(--border);
   border-radius: 8px 8px 0 0;
   border-bottom: 2px solid var(--red);
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-weight: 700;
   text-transform: uppercase;
   color: var(--muted);
@@ -777,7 +777,7 @@ textarea.form-input {
 }
 
 .historial-tipo {
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 12px;
@@ -1118,7 +1118,7 @@ textarea.form-input {
 
     td::before {
       content: attr(data-label);
-      font-size: 0.72rem;
+      font-size: 0.8rem;
       font-weight: 700;
       color: var(--muted);
       text-transform: uppercase;

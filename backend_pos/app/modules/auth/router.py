@@ -1,7 +1,7 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 from cachetools import TTLCache
 from jose import JWTError, jwt
@@ -15,6 +15,7 @@ from app.core.seed import seed_permisos
 from app.core.websocket_manager import manager
 from app.modules.auth import models, schemas
 from app.modules.inventory.models import Sucursal
+from app.modules.superadmin.security_devices import register_login_device
 from app.core.scope import assert_cuenta_admin_access, assert_superadmin, is_admin, is_superadmin, require_user_cuenta_admin
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
@@ -58,7 +59,12 @@ def _require_module_action(user: models.Usuario, modules: list[str], action: str
         raise HTTPException(status_code=403, detail=detail)
 
 @router.post("/login")
-def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    totp_codigo: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
     client_host = request.client.host if request.client else "unknown"
     throttle_key = f"{client_host}:{form_data.username.strip().lower()}"
 
@@ -100,6 +106,17 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
     if not user.esta_activo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciales incorrectas")
 
+    if user.totp_habilitado:
+        if not totp_codigo:
+            return {"requiere_2fa": True}
+        from app.core.security import verify_totp_or_backup_code
+        if not verify_totp_or_backup_code(db, user, totp_codigo):
+            attempts = int(LOGIN_ATTEMPTS.get(throttle_key, 0)) + 1
+            LOGIN_ATTEMPTS[throttle_key] = attempts
+            if attempts >= MAX_LOGIN_ATTEMPTS:
+                LOGIN_LOCKS[throttle_key] = True
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Código de verificación inválido")
+
     LOGIN_ATTEMPTS.pop(throttle_key, None)
     LOGIN_LOCKS.pop(throttle_key, None)
     IP_LOGIN_ATTEMPTS.pop(client_host, None)
@@ -129,6 +146,7 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
     token_data = {"sub": str(user.id)}
     access_token = create_access_token(data=token_data)
     refresh_token = create_refresh_token(data=token_data)
+    register_login_device(db, user, client_host, request.headers.get("user-agent", ""))
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -211,6 +229,8 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
     debe_cambiar = True
     
     cuenta_admin_id = usuario.cuenta_admin_id if is_superadmin(current_user) else require_user_cuenta_admin(current_user)
+    # Solo el superadmin puede marcar un admin como dueño (inmutable) de una cuenta.
+    es_dueno = bool(usuario.es_dueno) and is_superadmin(current_user)
     if usuario.sucursal_id:
         sucursal = db.query(Sucursal).filter(Sucursal.id == usuario.sucursal_id).first()
         if not sucursal:
@@ -228,7 +248,8 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
         rol_id=usuario.rol_id,
         cuenta_admin_id=cuenta_admin_id,
         sucursal_id=usuario.sucursal_id,
-        debe_cambiar_password=debe_cambiar
+        debe_cambiar_password=debe_cambiar,
+        es_dueno=es_dueno,
     )
     db.add(db_usuario)
     db.commit()
@@ -245,6 +266,7 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
         "cuenta_admin_id": db_usuario.cuenta_admin_id,
         "sucursal_id": db_usuario.sucursal_id,
         "esta_activo": db_usuario.esta_activo,
+        "es_dueno": db_usuario.es_dueno,
         "debe_cambiar_password": db_usuario.debe_cambiar_password,
         "creado_en": db_usuario.creado_en,
         "actualizado_en": db_usuario.actualizado_en,
@@ -285,6 +307,7 @@ def listar_usuarios_con_rol(db: Session = Depends(get_db), current_user: models.
             "cuenta_admin_id": str(u.cuenta_admin_id) if u.cuenta_admin_id else None,
             "sucursal_id": str(u.sucursal_id) if u.sucursal_id else None,
             "esta_activo": u.esta_activo,
+            "es_dueno": u.es_dueno,
             "debe_cambiar_password": u.debe_cambiar_password,
             "creado_en": u.creado_en,
             "actualizado_en": u.actualizado_en,
@@ -337,13 +360,24 @@ def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, backgro
     if not db_usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     assert_cuenta_admin_access(current_user, db_usuario.cuenta_admin_id)
-    
+
     # Verificar si el usuario objetivo es admin (proteger edición)
     if db_usuario.rol and db_usuario.rol.nombre == "admin":
         # Solo permitir si el usuario actual también es admin
         if not (is_admin(current_user) or is_superadmin(current_user)):
             raise HTTPException(status_code=403, detail="Solo un administrador puede modificar a otro administrador")
-    
+
+    # El admin dueño es inmutable para todos, sin excepción, en rol/cuenta/estado
+    # (ni siquiera superadmin ni el propio dueño pueden cambiarlos por esta vía).
+    # Los campos de perfil (nombre/telefono/correo) solo los puede tocar el propio dueño.
+    if db_usuario.es_dueno:
+        data_solicitada = usuario.model_dump(exclude_unset=True)
+        campos_protegidos = {'rol_id', 'cuenta_admin_id', 'esta_activo'}
+        if campos_protegidos & data_solicitada.keys():
+            raise HTTPException(status_code=403, detail="El admin dueño no puede modificarse")
+        if db_usuario.id != current_user.id:
+            raise HTTPException(status_code=403, detail="El admin dueño no puede modificarse")
+
     data = usuario.model_dump(exclude_unset=True)
     if not is_superadmin(current_user):
         data.pop('cuenta_admin_id', None)
@@ -362,18 +396,21 @@ def eliminar_usuario(usuario_id: UUID, background_tasks: BackgroundTasks, db: Se
     if not db_usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     assert_cuenta_admin_access(current_user, db_usuario.cuenta_admin_id)
-    
+
+    if db_usuario.es_dueno:
+        raise HTTPException(status_code=403, detail="El admin dueño no puede eliminarse")
+
     # Verificar si el usuario objetivo es admin
     usuario_es_admin = db_usuario.rol and db_usuario.rol.nombre == "admin"
     current_es_admin = is_admin(current_user) or is_superadmin(current_user)
-    
+
     if usuario_es_admin and not current_es_admin:
         raise HTTPException(status_code=403, detail="Solo un administrador puede eliminar a otro administrador")
-    
+
     # No permitir auto-eliminación
     if db_usuario.id == current_user.id:
         raise HTTPException(status_code=400, detail="No puedes eliminar tu propia cuenta")
-    
+
     db.delete(db_usuario)
     db.commit()
     background_tasks.add_task(manager.broadcast, "usuario_eliminado", {"usuario_id": str(usuario_id), "usuario_actor_id": str(current_user.id)})
@@ -386,10 +423,13 @@ def toggle_activo(usuario_id: UUID, background_tasks: BackgroundTasks, db: Sessi
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     assert_cuenta_admin_access(current_user, usuario.cuenta_admin_id)
-    
+
+    if usuario.es_dueno:
+        raise HTTPException(status_code=403, detail="El admin dueño no puede desactivarse")
+
     if usuario.id == current_user.id:
         raise HTTPException(status_code=400, detail="No puedes desactivar tu propia cuenta")
-    
+
     # Verificar si el usuario objetivo es admin
     usuario_es_admin = usuario.rol and usuario.rol.nombre == "admin"
     current_es_admin = is_admin(current_user) or is_superadmin(current_user)
@@ -489,20 +529,17 @@ def crear_permiso(permiso: schemas.PermisoCreate, db: Session = Depends(get_db),
 
 @router.post("/usuarios/{usuario_id}/reset-password", response_model=schemas.PasswordResetResponse)
 def reset_password(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
-    from app.core.security import get_password_hash
+    from app.core.security import reset_password_temporarily
     if not (is_admin(current_user) or is_superadmin(current_user)):
         raise HTTPException(status_code=403, detail="Solo el administrador puede resetear contraseñas")
-    
+
     usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     assert_cuenta_admin_access(current_user, usuario.cuenta_admin_id)
-    
-    temp_password = generate_temporary_password()
-    usuario.password_hash = get_password_hash(temp_password)
-    usuario.debe_cambiar_password = True
-    db.commit()
-    
+
+    temp_password = reset_password_temporarily(db, usuario)
+
     return {"temp_password": temp_password, "mensaje": "Contraseña reseteada correctamente"}
 
 @router.post("/usuarios/{usuario_id}/cambiar-password")

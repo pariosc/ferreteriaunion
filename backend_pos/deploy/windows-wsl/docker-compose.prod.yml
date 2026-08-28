@@ -9,8 +9,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       TZ: UTC
       PGTZ: UTC
-    ports:
-      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data_pos:/var/lib/postgresql/data
     command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
@@ -40,8 +38,8 @@ services:
       WHATSAPP_TEMPLATE_PREPARADO_LISTO: ${WHATSAPP_TEMPLATE_PREPARADO_LISTO:-preparado_listo}
       WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-es}
       WHATSAPP_DEFAULT_COUNTRY_CODE: ${WHATSAPP_DEFAULT_COUNTRY_CODE:-591}
-    expose:
-      - "8000"
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-9000}:8000"
     volumes:
       - product_images_pos:/app/app/static/productos
       - backups_pos:/app/backups
@@ -58,7 +56,7 @@ services:
     container_name: pos_frontend
     restart: always
     ports:
-      - "${FRONTEND_HTTP_BIND:-80}:80"
+      - "${FRONTEND_HTTPS_HOST_PORT:-4300}:443"
     depends_on:
       - backend
     networks:

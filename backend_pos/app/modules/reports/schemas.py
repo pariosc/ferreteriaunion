@@ -206,6 +206,8 @@ class StockCriticoRow(BaseModel):
     almacen_nombre: str
     sucursal_nombre: str
     stock: float
+    reservado: float = 0
+    disponible: float = 0
     stock_minimo: float
     faltante: float
     estado: str

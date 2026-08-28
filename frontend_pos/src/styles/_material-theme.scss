@@ -8,7 +8,7 @@ html {
       theme-type: dark,
     ),
     typography: 'Inter',
-    density: -1,
+    density: 0,
   ));
 }
 
@@ -158,7 +158,7 @@ mat-card {
 .mat-mdc-header-row { background: var(--fu-surface-3) !important; }
 .mat-mdc-header-cell {
   color: var(--fu-text-muted) !important;
-  font-size: 0.72rem !important;
+  font-size: 0.8rem !important;
   font-weight: 900 !important;
   letter-spacing: 0.08em;
   text-transform: uppercase;

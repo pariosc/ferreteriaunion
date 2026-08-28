@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, tap, BehaviorSubject } from 'rxjs';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
+import { Router } from '@angular/router';
+import { Observable, tap, BehaviorSubject, retry, timer } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 import { CacheInvalidationService } from './cache-invalidation.service';
 import { SucursalContextService } from './sucursal-context.service';
@@ -33,6 +34,9 @@ export class AuthService {
     { permission: 'sucursales', route: '/admin/administracion?tab=sucursales' },
     { permission: 'reportes', route: '/admin/reportes' },
   ];
+  private readonly superadminDefaultRoutes = [
+    { permission: 'superadmin', route: '/panel-superadmin/inicio' },
+  ];
   private readonly vendedorDefaultRoutes = [
     { permission: 'dashboard', route: '/vendedor/dashboard' },
     { permission: 'ventas', route: '/vendedor/ventas' },
@@ -47,6 +51,7 @@ export class AuthService {
     private http: HttpClient,
     private cacheInvalidation: CacheInvalidationService,
     private sucursalContext: SucursalContextService,
+    private router: Router,
   ) {
     this.loadUserFromToken();
   }
@@ -56,6 +61,10 @@ export class AuthService {
     if (token) {
       try {
         const payload = JSON.parse(atob(token.split('.')[1]));
+        if (payload.exp && payload.exp * 1000 <= Date.now()) {
+          this.logout();
+          return;
+        }
         this.refreshContext();
       } catch {
         this.logout();
@@ -64,9 +73,19 @@ export class AuthService {
   }
 
   refreshContext() {
-    this.http.get<any>(`${this.apiUrl}/me/context`).subscribe({
+    this.http.get<any>(`${this.apiUrl}/me/context`).pipe(
+      // Reintenta ante fallos transitorios (red/backend recompilando en dev);
+      // un 401/403 real (token invalido) no se reintenta, cae al error de abajo.
+      retry({
+        count: 2,
+        delay: (error: HttpErrorResponse) => {
+          if (error.status === 401 || error.status === 403) throw error;
+          return timer(1000);
+        },
+      })
+    ).subscribe({
       next: (user) => {
-        const previousSucursalId = localStorage.getItem('sucursal_id') || '';
+        const previousSucursalId = sessionStorage.getItem('sucursal_id') || '';
         const rolNombre = (user.rol || 'vendedor').toLowerCase();
         const permisos = Array.isArray(user.permisos) ? user.permisos : [];
         this.userSubject.next({
@@ -76,16 +95,16 @@ export class AuthService {
           rol: rolNombre,
           nombreCompleto: user.nombre_completo || user.username
         });
-        localStorage.setItem('user_role', rolNombre);
-        localStorage.setItem('user_permissions', JSON.stringify(permisos));
-        localStorage.setItem('debe_cambiar_password', user.debe_cambiar_password ? 'true' : 'false');
+        sessionStorage.setItem('user_role', rolNombre);
+        sessionStorage.setItem('user_permissions', JSON.stringify(permisos));
+        sessionStorage.setItem('debe_cambiar_password', user.debe_cambiar_password ? 'true' : 'false');
         if (user.sucursal_id) {
-          localStorage.setItem('sucursal_id', user.sucursal_id);
-          localStorage.setItem('sucursal_nombre', user.sucursal_nombre || '');
+          sessionStorage.setItem('sucursal_id', user.sucursal_id);
+          sessionStorage.setItem('sucursal_nombre', user.sucursal_nombre || '');
           this.sucursalContext.syncAssignedSucursal({ id: user.sucursal_id, nombre: user.sucursal_nombre || 'Sucursal' });
         } else if (rolNombre !== 'admin') {
-          localStorage.removeItem('sucursal_id');
-          localStorage.removeItem('sucursal_nombre');
+          sessionStorage.removeItem('sucursal_id');
+          sessionStorage.removeItem('sucursal_nombre');
           this.sucursalContext.syncAssignedSucursal(null);
         }
         const nextSucursalId = user.sucursal_id || '';
@@ -94,41 +113,54 @@ export class AuthService {
           sessionStorage.removeItem('pos_filtros_pos_carrito');
         }
       },
-      error: () => {
-        // Mantener token y permisos del login/localStorage si el refresco de contexto falla.
+      error: (error: HttpErrorResponse) => {
+        if (error.status === 401 || error.status === 403) {
+          // Token invalido/expirado/revocado: no dejar la sesion en un estado
+          // fantasma (token presente pero userSubject en null mostrando el
+          // fallback "Usuario"). Cerrar sesion de verdad y mandar al login.
+          this.logout();
+          this.router.navigate(['/login']);
+          return;
+        }
+        // Fallo transitorio de red tras agotar reintentos: mantener token y
+        // permisos en sesion, no forzar logout por un hiccup puntual.
       }
     });
   }
 
-  login(username: string, password: string): Observable<any> {
-    const body = new HttpParams()
+  login(username: string, password: string, totpCodigo?: string): Observable<any> {
+    let body = new HttpParams()
       .set('username', username)
       .set('password', password);
+    if (totpCodigo) {
+      body = body.set('totp_codigo', totpCodigo);
+    }
 
     return this.http.post(`${this.apiUrl}/login`, body.toString(), {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
     }).pipe(
       tap((res: any) => {
-        const previousSucursalId = localStorage.getItem('sucursal_id') || '';
+        if (res.requiere_2fa) return;
+        const previousSucursalId = sessionStorage.getItem('sucursal_id') || '';
         sessionStorage.setItem('access_token', res.access_token);
         if (res.refresh_token) {
           sessionStorage.setItem('refresh_token', res.refresh_token);
         }
         sessionStorage.setItem('token_type', res.token_type);
-        localStorage.setItem('debe_cambiar_password', res.debe_cambiar_password ? 'true' : 'false');
+        sessionStorage.setItem('debe_cambiar_password', res.debe_cambiar_password ? 'true' : 'false');
         if (res.userRole) {
-          localStorage.setItem('user_role', res.userRole.toLowerCase());
+          sessionStorage.setItem('user_role', res.userRole.toLowerCase());
         }
         if (res.userPermissions) {
-          localStorage.setItem('user_permissions', JSON.stringify(res.userPermissions));
+          sessionStorage.setItem('user_permissions', JSON.stringify(res.userPermissions));
         }
         if (res.sucursal_id) {
-          localStorage.setItem('sucursal_id', res.sucursal_id);
-          localStorage.setItem('sucursal_nombre', res.sucursal_nombre || '');
+          sessionStorage.setItem('sucursal_id', res.sucursal_id);
+          sessionStorage.setItem('sucursal_nombre', res.sucursal_nombre || '');
           this.sucursalContext.syncAssignedSucursal({ id: res.sucursal_id, nombre: res.sucursal_nombre || 'Sucursal' });
         } else if ((res.userRole || '').toLowerCase() !== 'admin') {
-          localStorage.removeItem('sucursal_id');
-          localStorage.removeItem('sucursal_nombre');
+          sessionStorage.removeItem('sucursal_id');
+          sessionStorage.removeItem('sucursal_nombre');
           this.sucursalContext.syncAssignedSucursal(null);
         }
         const nextSucursalId = res.sucursal_id || '';
@@ -142,7 +174,7 @@ export class AuthService {
   }
 
   getUserPermissions(): string[] {
-    const perms = localStorage.getItem('user_permissions');
+    const perms = sessionStorage.getItem('user_permissions');
     if (!perms) return [];
     try {
       const parsed = JSON.parse(perms);
@@ -153,18 +185,23 @@ export class AuthService {
   }
 
   isAdmin(): boolean {
-    const role = (localStorage.getItem('user_role') || this.getUserRole() || '').toLowerCase();
+    const role = (sessionStorage.getItem('user_role') || this.getUserRole() || '').toLowerCase();
     return role === 'admin';
   }
 
+  isSuperadmin(): boolean {
+    const role = (sessionStorage.getItem('user_role') || this.getUserRole() || '').toLowerCase();
+    return role === 'superadmin';
+  }
+
   hasPermission(permission: string): boolean {
-    if (this.isAdmin()) return true;
+    if (this.isAdmin() || this.isSuperadmin()) return true;
     const permissions = this.getUserPermissions();
     return permissions.includes(permission);
   }
 
   hasAnyPermission(permissions: string[]): boolean {
-    if (this.isAdmin()) return true;
+    if (this.isAdmin() || this.isSuperadmin()) return true;
     const userPermissions = this.getUserPermissions();
     return permissions.some(p => userPermissions.includes(p));
   }
@@ -178,21 +215,22 @@ export class AuthService {
   }
 
   canModuleAction(moduleCode: string | string[], actionCode: string): boolean {
-    if (this.isAdmin()) return true;
+    if (this.isAdmin() || this.isSuperadmin()) return true;
     const modules = Array.isArray(moduleCode) ? moduleCode : [moduleCode];
     return this.hasAnyPermission(modules) && this.hasPermission(actionCode);
   }
 
   // UI helper: admin sees everything; others need at least one permission.
   canAccess(requiredPermissions: string[] | undefined | null): boolean {
-    if (this.isAdmin()) return true;
+    if (this.isAdmin() || this.isSuperadmin()) return true;
     if (!requiredPermissions || requiredPermissions.length === 0) return true;
     return this.hasAnyPermission(requiredPermissions);
   }
 
-  getDefaultRoute(): string {
-    const role = (localStorage.getItem('user_role') || '').toLowerCase();
-    const routes = this.isAdmin() ? this.adminDefaultRoutes : this.vendedorDefaultRoutes;
+  getDefaultRoute(roleOverride?: string): string {
+    const role = (roleOverride || sessionStorage.getItem('user_role') || '').toLowerCase();
+    if (role === 'superadmin') return this.superadminDefaultRoutes[0].route;
+    const routes = role === 'admin' ? this.adminDefaultRoutes : this.vendedorDefaultRoutes;
     const match = routes.find(item => this.hasPermission(item.permission));
     return match?.route || '/acceso-denegado';
   }
@@ -208,9 +246,15 @@ export class AuthService {
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
     localStorage.removeItem('token_type');
+    sessionStorage.removeItem('user_role');
+    sessionStorage.removeItem('debe_cambiar_password');
+    sessionStorage.removeItem('user_permissions');
+    sessionStorage.removeItem('sucursal_id');
+    sessionStorage.removeItem('sucursal_nombre');
+    // Limpieza de valores legacy: estas claves vivian en localStorage (compartido
+    // entre pestañas) antes de moverse a sessionStorage (aislado por pestaña).
     localStorage.removeItem('user_role');
     localStorage.removeItem('debe_cambiar_password');
-    localStorage.removeItem('username');
     localStorage.removeItem('user_permissions');
     localStorage.removeItem('sucursal_id');
     localStorage.removeItem('sucursal_nombre');
@@ -247,11 +291,11 @@ export class AuthService {
   }
 
   getUserRole(): string {
-    return localStorage.getItem('user_role') || 'vendedor';
+    return sessionStorage.getItem('user_role') || 'vendedor';
   }
 
   debeCambiarPassword(): boolean {
-    return localStorage.getItem('debe_cambiar_password') === 'true';
+    return sessionStorage.getItem('debe_cambiar_password') === 'true';
   }
 
   changePassword(newPassword: string): Observable<any> {

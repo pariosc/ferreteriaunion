@@ -740,6 +740,15 @@ imprimirTicket(venta: any) {
       .replace(/'/g, '&#39;');
   }
 
+  /** Texto de método de pago para tickets: desglosa si la venta tuvo más de
+   * una línea de pago (ej. "EFECTIVO Bs 60.00 + QR Bs 40.00"). */
+  private formatMetodoPagoVenta(detalle: any): string {
+    const pagos: { metodo_pago: string; monto: number }[] = detalle?.pagos || [];
+    if (pagos.length === 0) return (detalle?.metodo_pago || 'efectivo').toUpperCase();
+    if (pagos.length === 1) return pagos[0].metodo_pago.toUpperCase();
+    return pagos.map(p => `${p.metodo_pago.toUpperCase()} Bs ${Number(p.monto).toFixed(2)}`).join(' + ');
+  }
+
   private generarTicketHtml(detalle: any) {
     const items = detalle.detalles || [];
     const subtotal = Number(detalle.subtotal || (detalle.total + (detalle.descuento || 0)));
@@ -797,7 +806,7 @@ ${items.map((i: any) => `
   <div class="total-row grand-total"><span>TOTAL:</span><span>Bs ${Number(detalle.total || 0).toFixed(2)}</span></div>
 </div>
 <div class="divider"></div>
-<div class="info-row"><strong>Metodo:</strong><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
+<div class="info-row"><strong>Metodo:</strong><span>${this.escapeHtml(this.formatMetodoPagoVenta(detalle))}</span></div>
 <div class="footer">
   <p>Gracias por su compra!</p>
   <p><strong>Recibo sin valor fiscal</strong></p>
@@ -805,7 +814,7 @@ ${items.map((i: any) => `
 </div>
 </body></html>`;
     const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
+    if (w) { w.document.write(html); w.document.close(); w.focus(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
   }
 
   private generarNotaHtml(detalle: any) {
@@ -861,7 +870,7 @@ ${items.map((i: any) => `
 <div class="meta-grid">
   <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
   <div class="meta-box"><label>Atendido por</label><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema')}</span></div>
-  <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
+  <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml(this.formatMetodoPagoVenta(detalle))}</span></div>
 </div>
 ${detalle.cliente_nombre ? `
 <div class="meta-grid">
@@ -899,7 +908,7 @@ ${detalle.cliente_nombre ? `
 <div class="doc-footer">Ferretería Unión — Sistema POS</div>
 </body></html>`;
     const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
+    if (w) { w.document.write(html); w.document.close(); w.focus(); w.onload = () => { w.print(); w.onafterprint = () => w.close(); }; }
   }
 
   abrirImprimir(venta: any) {
@@ -1170,6 +1179,37 @@ ${detalle.cliente_nombre ? `
         this.toast(getErrorMessage(err, 'Error al procesar devolución'), 'error');
       }
     });
+  }
+
+  iniciarIntercambio() {
+    if (!this.devolucionMotivo.trim()) {
+      this.toast('Completa el motivo de la devolución para continuar', 'error');
+      return;
+    }
+    const itemsADevolver = this.devolucionItems.filter(i => i.cantidad_a_devolver > 0);
+    if (itemsADevolver.length === 0 || this.devolucionTotal <= 0) {
+      this.toast('Selecciona al menos un producto y una cantidad a devolver', 'error');
+      return;
+    }
+    sessionStorage.setItem('intercambio_venta', JSON.stringify({
+      venta_id: this.ventaDevolucion.id,
+      motivo: this.devolucionMotivo,
+      solicitud_id: this.solicitudEjecucionId || null,
+      sucursal_id: this.ventaDevolucion.sucursal_id || this.selectedSucursal(),
+      credito_total: this.devolucionTotal,
+      devolucion_detalles: itemsADevolver.map(i => ({
+        detalle_venta_id: i.detalle_venta_id,
+        producto_id: i.producto_id,
+        cantidad: i.cantidad_a_devolver,
+        costo_unitario: i.costo_unitario,
+        precio_unitario: i.precio_unitario,
+        subtotal: i.subtotal,
+      })),
+    }));
+    this.toast(`Elige en el POS los productos nuevos. Crédito disponible: Bs ${this.devolucionTotal.toFixed(2)}`);
+    this.cerrarDevolucion();
+    const base = this.esPaginaVendedor() ? '/vendedor/ventas' : '/admin/ventas';
+    this.router.navigate([base], { queryParams: { intercambio: '1' } });
   }
 
   loadDevoluciones() {

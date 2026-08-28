@@ -1,0 +1,331 @@
+import { Component, OnInit } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { HttpClient } from '@angular/common/http';
+import { MatIconModule } from '@angular/material/icon';
+import { MatButtonModule } from '@angular/material/button';
+import { MatTableModule } from '@angular/material/table';
+import { MatSelectModule } from '@angular/material/select';
+import { MatInputModule } from '@angular/material/input';
+import { MatFormFieldModule } from '@angular/material/form-field';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { MatDialog } from '@angular/material/dialog';
+import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
+import { InteradminService } from '../../services/interadmin.service';
+import { InventarioService } from '../../services/inventario.service';
+import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
+import { getErrorMessage } from '../../utils/http-error';
+
+@Component({
+  selector: 'app-interadmin-transferencias',
+  standalone: true,
+  imports: [
+    CommonModule, FormsModule, MatIconModule, MatButtonModule,
+    MatTableModule, MatSelectModule, MatInputModule, MatFormFieldModule,
+    MatProgressSpinnerModule,
+  ],
+  templateUrl: './interadmin-transferencias.html',
+  styleUrls: ['./interadmin-transferencias.scss']
+})
+export class InteradminTransferencias implements OnInit {
+  loading = false;
+  transferencias: any[] = [];
+  cuentas: any[] = [];
+  almacenes: any[] = [];
+  productos: any[] = [];
+  view: 'lista' | 'nueva' | 'detalle' | 'stock-ajeno' = 'lista';
+  selectedTransferencia: any = null;
+  direccionFiltro: 'todas' | 'enviadas' | 'recibidas' = 'todas';
+
+  // Ver stock de otra cuenta
+  stockAjenoCuentaId = '';
+  stockAjeno: any[] = [];
+  loadingStockAjeno = false;
+
+  // Mapeo de producto al recibir (destino)
+  itemMapeando: any = null;
+  productoDestinoBusqueda = '';
+  productosDestino: any[] = [];
+  productoDestinoSeleccionado: any = null;
+  crearProductoNuevo = false;
+
+  // Almacén destino elegido antes de aceptar
+  almacenDestinoSeleccionado = '';
+
+  nueva = {
+    cuenta_destino_id: '',
+    almacen_origen_id: '',
+    observacion: '',
+    items: [] as any[],
+    producto_busqueda: '',
+  };
+
+  productoSeleccionado: any = null;
+  cantidadNueva = 1;
+  costoNuevo = 0;
+
+  constructor(
+    private interadmin: InteradminService,
+    private inventario: InventarioService,
+    private http: HttpClient,
+    private snack: MatSnackBar,
+    private dialog: MatDialog,
+  ) {}
+
+  ngOnInit(): void {
+    this.loadCuentas();
+    this.loadAlmacenes();
+    this.loadTransferencias();
+  }
+
+  loadCuentas(): void {
+    this.interadmin.getCuentasDisponibles().subscribe({
+      next: (c) => this.cuentas = c,
+      error: (e) => this.toast(getErrorMessage(e, 'Error cargando cuentas'), 'error'),
+    });
+  }
+
+  loadAlmacenes(): void {
+    this.inventario.getAlmacenes().subscribe({
+      next: (a) => this.almacenes = a,
+      error: (e) => this.toast(getErrorMessage(e, 'Error cargando almacenes'), 'error'),
+    });
+  }
+
+  loadTransferencias(): void {
+    this.loading = true;
+    const direccion = this.direccionFiltro === 'todas' ? undefined : (this.direccionFiltro === 'enviadas' ? 'origen' : 'destino');
+    this.interadmin.getTransferencias(direccion).subscribe({
+      next: (r) => { this.transferencias = r; this.loading = false; },
+      error: (e) => { this.loading = false; this.toast(getErrorMessage(e, 'Error'), 'error'); },
+    });
+  }
+
+  crear(): void {
+    if (!this.nueva.cuenta_destino_id || !this.nueva.almacen_origen_id || this.nueva.items.length === 0) {
+      this.toast('Completa todos los campos', 'error');
+      return;
+    }
+    this.loading = true;
+    this.interadmin.crearTransferencia({
+      cuenta_destino_id: this.nueva.cuenta_destino_id,
+      almacen_origen_id: this.nueva.almacen_origen_id,
+      observacion: this.nueva.observacion || undefined,
+      items: this.nueva.items.map(i => ({
+        producto_origen_id: i.producto_id,
+        presentacion_origen_id: i.presentacion_id || undefined,
+        cantidad_presentacion: i.cantidad_presentacion,
+        costo_transferencia_presentacion: i.costo,
+      })),
+    }).subscribe({
+      next: (t) => {
+        this.loading = false;
+        this.toast('Transferencia creada');
+        this.enviarTransferencia(t.id);
+      },
+      error: (e) => { this.loading = false; this.toast(getErrorMessage(e, 'Error al crear'), 'error'); },
+    });
+  }
+
+  enviarTransferencia(id: string): void {
+    this.interadmin.enviarTransferencia(id).subscribe({
+      next: () => { this.toast('Transferencia enviada'); this.loadTransferencias(); },
+      error: (e) => this.toast(getErrorMessage(e, 'Error al enviar'), 'error'),
+    });
+  }
+
+  cancelarTransferencia(t: any): void {
+    this.dialog.open(ConfirmDialog, {
+      width: '400px',
+      data: { title: 'Cancelar transferencia', message: '¿Cancelar esta transferencia?', confirmText: 'Sí, cancelar', cancelText: 'No' },
+    }).afterClosed().subscribe((ok: boolean) => {
+      if (!ok) return;
+      this.interadmin.cancelarTransferencia(t.id).subscribe({
+        next: () => { this.toast('Transferencia cancelada'); this.loadTransferencias(); },
+        error: (e) => this.toast(getErrorMessage(e, 'Error'), 'error'),
+      });
+    });
+  }
+
+  rechazarTransferencia(t: any): void {
+    this.dialog.open(InputDialog, {
+      width: '500px',
+      data: { title: 'Rechazar transferencia', message: 'Indica el motivo del rechazo', label: 'Motivo', rows: 3, confirmText: 'Rechazar', cancelText: 'Cancelar' },
+    }).afterClosed().subscribe((motivo: string) => {
+      if (!motivo) return;
+      this.interadmin.rechazarTransferencia(t.id, motivo).subscribe({
+        next: () => { this.toast('Transferencia rechazada'); this.loadTransferencias(); },
+        error: (e) => this.toast(getErrorMessage(e, 'Error'), 'error'),
+      });
+    });
+  }
+
+  aceptarTransferencia(t: any): void {
+    if (!this.almacenDestinoSeleccionado) {
+      this.toast('Elige el almacén destino antes de aceptar', 'error');
+      return;
+    }
+    this.dialog.open(ConfirmDialog, {
+      width: '400px',
+      data: { title: 'Aceptar transferencia', message: '¿Aceptar esta transferencia? Se crearán los lotes en el almacén destino.', confirmText: 'Aceptar', cancelText: 'Cancelar' },
+    }).afterClosed().subscribe((ok: boolean) => {
+      if (!ok) return;
+      this.interadmin.aceptarTransferencia(t.id, this.almacenDestinoSeleccionado).subscribe({
+        next: () => { this.toast('Transferencia aceptada'); this.almacenDestinoSeleccionado = ''; this.loadTransferencias(); this.view = 'lista'; },
+        error: (e) => this.toast(getErrorMessage(e, 'Error al aceptar'), 'error'),
+      });
+    });
+  }
+
+  verDetalle(t: any): void {
+    this.selectedTransferencia = t;
+    this.almacenDestinoSeleccionado = '';
+    this.itemMapeando = null;
+    this.view = 'detalle';
+  }
+
+  private refrescarDetalle(): void {
+    if (!this.selectedTransferencia?.id) return;
+    this.interadmin.getTransferencia(this.selectedTransferencia.id).subscribe({
+      next: (t) => { this.selectedTransferencia = t; },
+      error: (e) => this.toast(getErrorMessage(e, 'Error al refrescar'), 'error'),
+    });
+  }
+
+  // ── Mapeo de producto (destino) ──
+  abrirMapeo(item: any): void {
+    this.itemMapeando = item;
+    this.productoDestinoBusqueda = '';
+    this.productosDestino = [];
+    this.productoDestinoSeleccionado = null;
+    this.crearProductoNuevo = false;
+  }
+
+  cerrarMapeo(): void {
+    this.itemMapeando = null;
+  }
+
+  buscarProductoDestino(query: string): void {
+    if (!query || query.length < 2) { this.productosDestino = []; return; }
+    this.inventario.getProductos().subscribe({
+      next: (p: any[]) => {
+        this.productosDestino = p.filter(x => x.codigo?.includes(query) || x.nombre?.toLowerCase().includes(query.toLowerCase()));
+      },
+    });
+  }
+
+  seleccionarProductoDestino(p: any): void {
+    this.productoDestinoSeleccionado = p;
+    this.productosDestino = [];
+  }
+
+  confirmarMapeo(): void {
+    if (!this.itemMapeando) return;
+    if (!this.crearProductoNuevo && !this.productoDestinoSeleccionado) {
+      this.toast('Selecciona un producto o marca "crear producto nuevo"', 'error');
+      return;
+    }
+    this.interadmin.mapearItem(this.selectedTransferencia.id, this.itemMapeando.id, {
+      producto_destino_id: this.crearProductoNuevo ? undefined : this.productoDestinoSeleccionado.id,
+      crear_producto: this.crearProductoNuevo,
+    }).subscribe({
+      next: () => { this.toast('Producto mapeado'); this.itemMapeando = null; this.refrescarDetalle(); },
+      error: (e) => this.toast(getErrorMessage(e, 'Error al mapear'), 'error'),
+    });
+  }
+
+  // ── Ver stock de otra cuenta ──
+  verStockAjeno(): void {
+    this.view = 'stock-ajeno';
+    this.stockAjeno = [];
+    this.stockAjenoCuentaId = '';
+  }
+
+  cargarStockAjenoCuenta(): void {
+    if (!this.stockAjenoCuentaId) { this.stockAjeno = []; return; }
+    this.loadingStockAjeno = true;
+    this.interadmin.getStockCuenta(this.stockAjenoCuentaId).subscribe({
+      next: (rows) => { this.stockAjeno = rows; this.loadingStockAjeno = false; },
+      error: (e) => { this.loadingStockAjeno = false; this.toast(getErrorMessage(e, 'Error al cargar stock'), 'error'); },
+    });
+  }
+
+  transferirDesdeStockAjeno(): void {
+    if (!this.stockAjenoCuentaId) return;
+    this.nueva.cuenta_destino_id = this.stockAjenoCuentaId;
+    this.view = 'nueva';
+  }
+
+  agregarItem(): void {
+    if (!this.productoSeleccionado || !this.cantidadNueva) return;
+    const presentaciones = this.productoSeleccionado.presentaciones || [];
+    const presentacionBase = presentaciones.find((p: any) => p.es_base) || presentaciones[0];
+    this.nueva.items.push({
+      producto_id: this.productoSeleccionado.id,
+      producto_nombre: this.productoSeleccionado.nombre,
+      presentacion_id: presentacionBase?.id,
+      cantidad_presentacion: this.cantidadNueva,
+      costo: this.costoNuevo,
+    });
+    this.productoSeleccionado = null;
+    this.cantidadNueva = 1;
+    this.costoNuevo = 0;
+  }
+
+  eliminarItem(index: number): void {
+    this.nueva.items.splice(index, 1);
+  }
+
+  buscarProducto(query: string): void {
+    if (!query || query.length < 2) return;
+    this.inventario.getProductos().subscribe({
+      next: (p: any[]) => {
+        this.productos = p.filter(x => x.codigo?.includes(query) || x.nombre?.toLowerCase().includes(query.toLowerCase()));
+      },
+    });
+  }
+
+  seleccionarProducto(p: any): void {
+    this.productoSeleccionado = p;
+    this.productos = [];
+  }
+
+  volver(): void {
+    this.view = 'lista';
+    this.loadTransferencias();
+  }
+
+  estadoLabel(estado: string): string {
+    const map: Record<string, string> = {
+      borrador: 'Borrador', enviada: 'Enviada', aceptada: 'Aceptada',
+      rechazada: 'Rechazada', cancelada: 'Cancelada',
+    };
+    return map[estado] || estado;
+  }
+
+  estadoClass(estado: string): string {
+    const map: Record<string, string> = {
+      borrador: 'badge-default', enviada: 'badge-qr', aceptada: 'badge-efectivo',
+      rechazada: 'badge-anulada', cancelada: 'badge-anulada',
+    };
+    return map[estado] || 'badge-default';
+  }
+
+  puedeEnviar(t: any): boolean {
+    return t.estado === 'borrador' && t.direccion === 'origen';
+  }
+
+  puedeRechazar(t: any): boolean {
+    return t.estado === 'enviada' && t.direccion === 'destino';
+  }
+
+  puedeAceptar(t: any): boolean {
+    return t.estado === 'enviada' && t.direccion === 'destino' &&
+      t.items?.every((i: any) => i.producto_destino_id);
+  }
+
+  toast(message: string, type = 'success'): void {
+    this.snack.open(message, 'Cerrar', { panelClass: [`snack-${type}`], duration: 3000 });
+  }
+}

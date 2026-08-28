@@ -242,9 +242,15 @@
           <mat-icon>badge</mat-icon>
           <span>{{ ventaDetalle?.cliente_nit }}</span>
         </div>
-        <div class="meta-item">
+        <div class="meta-item" *ngIf="(ventaDetalle?.pagos?.length || 0) <= 1">
           <span class="metodo-badge" [ngClass]="getMetodoBadgeClass(ventaDetalle?.metodo_pago)">
             {{ ventaDetalle?.metodo_pago | titlecase }}
+          </span>
+        </div>
+        <div class="meta-item pagos-mixtos" *ngIf="(ventaDetalle?.pagos?.length || 0) > 1">
+          <span class="metodo-badge" *ngFor="let p of ventaDetalle?.pagos" [ngClass]="getMetodoBadgeClass(p.metodo_pago)"
+            [title]="p.referencia ? ('Ref: ' + p.referencia) : null">
+            {{ p.metodo_pago | titlecase }} Bs {{ p.monto | number:'1.2-2' }}
           </span>
         </div>
         <div class="meta-item">
@@ -509,9 +515,13 @@
       <div class="form-group refund-type-group">
         <label>Tipo de reembolso</label>
         <select class="form-input" [(ngModel)]="devolucionTipoReembolso">
-          <option value="efectivo">Efectivo (genera egreso de caja)</option>
-          <option value="intercambio">Intercambio (sin movimiento de dinero)</option>
+          <option value="efectivo">Reembolso (mismo método que el pago original)</option>
+          <option value="intercambio">Intercambio (el cliente se lleva productos nuevos)</option>
         </select>
+        <div class="field-hint" *ngIf="devolucionTipoReembolso === 'intercambio'">
+          <mat-icon>info</mat-icon>
+          El cliente se llevará productos nuevos. En el siguiente paso los eliges en el POS; el crédito de esta devolución (Bs {{ devolucionTotal | number:'1.2-2' }}) se descuenta automáticamente del cobro.
+        </div>
       </div>
 
       <div class="form-group">
@@ -526,8 +536,10 @@
     </div>
     <div class="modal-actions">
       <button class="btn-secondary" (click)="cerrarDevolucion()">Cancelar</button>
-      <button class="btn-primary" [disabled]="loadingDevolucion()" (click)="confirmarDevolucion()">
-        <mat-icon>check_circle</mat-icon> Procesar Devolución
+      <button class="btn-primary" [disabled]="loadingDevolucion()"
+        (click)="devolucionTipoReembolso === 'intercambio' ? iniciarIntercambio() : confirmarDevolucion()">
+        <mat-icon>{{ devolucionTipoReembolso === 'intercambio' ? 'arrow_forward' : 'check_circle' }}</mat-icon>
+        {{ devolucionTipoReembolso === 'intercambio' ? 'Continuar en el POS' : 'Procesar Devolución' }}
       </button>
     </div>
   </div>

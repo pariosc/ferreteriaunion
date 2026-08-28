@@ -1,0 +1,36 @@
+<div class="super-layout">
+  <aside class="super-sidebar">
+    <div class="brand">
+      <div class="brand-mark">SA</div>
+      <div>
+        <strong>Superadmin</strong>
+        <span>Control global</span>
+      </div>
+    </div>
+    <nav>
+      <a *ngFor="let item of navItems" [routerLink]="item.link" routerLinkActive="active">
+        <mat-icon>{{ item.icon }}</mat-icon>
+        <span>{{ item.label }}</span>
+      </a>
+    </nav>
+  </aside>
+
+  <section class="super-shell">
+    <header class="super-topbar">
+      <div>
+        <strong>FERRETERÍA UNIÓN</strong>
+        <span>Consola de administración global</span>
+      </div>
+      <button mat-button [matMenuTriggerFor]="userMenu">
+        <mat-icon>account_circle</mat-icon>
+        {{ currentUser?.nombreCompleto || currentUser?.username || 'Usuario' }}
+      </button>
+      <mat-menu #userMenu="matMenu">
+        <button mat-menu-item (click)="logout()"><mat-icon>logout</mat-icon> Cerrar sesión</button>
+      </mat-menu>
+    </header>
+    <main>
+      <router-outlet></router-outlet>
+    </main>
+  </section>
+</div>

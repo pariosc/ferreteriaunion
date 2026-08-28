@@ -126,22 +126,22 @@ interface DiaSemana {
     </section>
   `,
   styles: [`
-    .seller-dashboard { max-width: 1500px; margin: 0 auto; color: #111827; }
-    .hero-card { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 24px; color: #fff; border-radius: 24px; background: radial-gradient(circle at top left, rgba(255,255,255,.18), transparent 38%), linear-gradient(135deg, #374151, #6B7280); box-shadow: 0 20px 45px rgba(31, 41, 55, .2); margin-bottom: 18px; }
+    .seller-dashboard { max-width: 1500px; margin: 0 auto; color: var(--fu-text-primary); }
+    .hero-card { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 24px; color: var(--fu-text-primary); border-radius: 24px; border: 1px solid var(--fu-border); background: radial-gradient(circle at top left, rgba(255,255,255,.06), transparent 38%), linear-gradient(135deg, var(--fu-surface-1), var(--fu-charcoal)); box-shadow: var(--fu-shadow-md); margin-bottom: 18px; }
     .eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; opacity: .8; } h1 { margin: 5px 0; font-size: clamp(1.9rem, 4vw, 3.2rem); } p { margin: 0; opacity: .88; }
-    .hero-action { background: #fff !important; color: #374151 !important; border-radius: 14px; }
+    .hero-action { background: var(--fu-primary) !important; color: #fff !important; border-radius: 14px; }
     .status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
-    .status-card { background: #fff; border: 1px solid #E5E7EB; border-radius: 20px; padding: 18px; display: grid; gap: 8px; box-shadow: 0 10px 28px rgba(15, 23, 42, .06); }
-    .status-card .icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; color: #374151; background: #F3F4F6; } .status-card span, .status-card small { color: #6B7280; } .status-card strong { font-size: 1.7rem; }
-    .status-card.ok .icon { background: #D1FAE5; color: #047857; }
+    .status-card { background: var(--fu-surface-3); border: 1px solid var(--fu-border); border-radius: 20px; padding: 18px; display: grid; gap: 8px; box-shadow: var(--fu-shadow-sm); }
+    .status-card .icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; color: var(--fu-text-secondary); background: var(--fu-surface-2); } .status-card span, .status-card small { color: var(--fu-text-muted); } .status-card strong { font-size: 1.7rem; }
+    .status-card.ok .icon { background: var(--fu-success-soft); color: var(--fu-success); }
     .vs-semana { font-weight: 700; margin-left: 2px; }
-    .vs-semana.positivo { color: #047857; }
-    .vs-semana.negativo { color: #B42318; }
+    .vs-semana.positivo { color: var(--fu-success); }
+    .vs-semana.negativo { color: var(--fu-danger); }
 
-    .semana-card { background: #fff; border: 1px solid #E5E7EB; border-radius: 20px; padding: 18px; box-shadow: 0 10px 28px rgba(15, 23, 42, .06); margin-bottom: 16px; }
+    .semana-card { background: var(--fu-surface-3); border: 1px solid var(--fu-border); border-radius: 20px; padding: 18px; box-shadow: var(--fu-shadow-sm); margin-bottom: 16px; }
     .semana-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
     .semana-title h2 { margin: 0; font-size: 1.12rem; }
-    .semana-total { font-size: 0.92rem; font-weight: 700; color: #374151; background: #F3F4F6; padding: 6px 14px; border-radius: 10px; }
+    .semana-total { font-size: 0.92rem; font-weight: 700; color: var(--fu-text-secondary); background: var(--fu-surface-2); padding: 6px 14px; border-radius: 10px; }
     .semana-chart-wrapper { position: relative; height: 180px; }
     .semana-chart-wrapper canvas { width: 100% !important; height: 100% !important; }
 
@@ -150,19 +150,19 @@ interface DiaSemana {
       .semana-chart-wrapper { display: none; }
       .semana-barras-movil { display: flex; justify-content: space-between; align-items: flex-end; gap: 4px; height: 140px; padding-top: 8px; }
       .barra-dia { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
-      .barra-label { font-size: 0.7rem; color: #6B7280; font-weight: 600; }
-      .barra-track { width: 100%; max-width: 36px; flex: 1; background: #F3F4F6; border-radius: 8px 8px 0 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+      .barra-label { font-size: 0.8rem; color: var(--fu-text-muted); font-weight: 600; }
+      .barra-track { width: 100%; max-width: 36px; flex: 1; background: var(--fu-surface-2); border-radius: 8px 8px 0 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
       .barra-fill { width: 100%; background: linear-gradient(180deg, var(--fu-primary), var(--fu-primary-soft)); border-radius: 8px 8px 0 0; min-height: 4px; transition: height 400ms ease; }
-      .barra-valor { font-size: 0.62rem; color: #374151; font-weight: 700; white-space: nowrap; }
-      .barra-cero { color: #9CA3AF; }
+      .barra-valor { font-size: 0.62rem; color: var(--fu-text-secondary); font-weight: 700; white-space: nowrap; }
+      .barra-cero { color: var(--fu-text-muted); }
     }
 
     .work-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 16px; }
-    .actions-card, .sales-card { background: #fff; border: 1px solid #E5E7EB; border-radius: 20px; padding: 18px; box-shadow: 0 10px 28px rgba(15, 23, 42, .06); }
+    .actions-card, .sales-card { background: var(--fu-surface-3); border: 1px solid var(--fu-border); border-radius: 20px; padding: 18px; box-shadow: var(--fu-shadow-sm); }
     h2 { margin: 0 0 14px; font-size: 1.12rem; }
-    .quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .quick-actions button { min-height: 88px; border: 1px solid #E5E7EB; border-radius: 16px; background: #F9FAFB; color: #374151; cursor: pointer; display: grid; place-items: center; gap: 6px; font-weight: 800; } .quick-actions mat-icon { font-size: 28px; width: 28px; height: 28px; }
-    .section-title { display: flex; justify-content: space-between; align-items: center; } .sale-row { display: flex; justify-content: space-between; gap: 14px; padding: 12px 0; border-bottom: 1px solid #F3F4F6; } .sale-row span { display: block; color: #6B7280; margin-top: 2px; } .right { text-align: right; } .empty { color: #6B7280; padding: 24px 0; text-align: center; }
-    .readonly-note { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 14px 16px; border-radius: 16px; background: #F3F4F6; color: #374151; border: 1px dashed #9CA3AF; }
+    .quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .quick-actions button { min-height: 88px; border: 1px solid var(--fu-border); border-radius: 16px; background: var(--fu-surface-2); color: var(--fu-text-secondary); cursor: pointer; display: grid; place-items: center; gap: 6px; font-weight: 800; } .quick-actions button:hover { border-color: var(--fu-border-hover); } .quick-actions mat-icon { font-size: 28px; width: 28px; height: 28px; }
+    .section-title { display: flex; justify-content: space-between; align-items: center; } .sale-row { display: flex; justify-content: space-between; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--fu-border); } .sale-row span { display: block; color: var(--fu-text-muted); margin-top: 2px; } .right { text-align: right; } .empty { color: var(--fu-text-muted); padding: 24px 0; text-align: center; }
+    .readonly-note { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 14px 16px; border-radius: 16px; background: var(--fu-surface-2); color: var(--fu-text-secondary); border: 1px dashed var(--fu-border-hover); }
     @media (max-width: 1000px) { .status-grid { grid-template-columns: repeat(2, 1fr); } .work-grid { grid-template-columns: 1fr; } }
     @media (max-width: 640px) { .hero-card { align-items: flex-start; flex-direction: column; } .status-grid, .quick-actions { grid-template-columns: 1fr; } }
   `]
@@ -177,7 +177,7 @@ export class DashboardVendedor implements OnDestroy {
   ventasHoy = signal<any[]>([]);
   cajaActiva = signal<SesionCaja | null>(null);
   semanaData = signal<DiaSemana[]>([]);
-  sucursalNombre = signal(localStorage.getItem('sucursal_nombre') || 'Sucursal');
+  sucursalNombre = signal(sessionStorage.getItem('sucursal_nombre') || 'Sucursal');
   hoy = new Date().toLocaleDateString('es-BO', { weekday: 'long', day: '2-digit', month: 'long' });
   private semanaChart: Chart | null = null;
   private wsSubs: Subscription[] = [];
@@ -201,7 +201,7 @@ export class DashboardVendedor implements OnDestroy {
   constructor() {
     this.cargar();
     this.sucursalContext.sucursal$.subscribe(sucursal => {
-      this.sucursalNombre.set(sucursal?.nombre || localStorage.getItem('sucursal_nombre') || 'Sucursal');
+      this.sucursalNombre.set(sucursal?.nombre || sessionStorage.getItem('sucursal_nombre') || 'Sucursal');
       this.cargar();
     });
     afterNextRender(() => {
@@ -227,7 +227,7 @@ export class DashboardVendedor implements OnDestroy {
   }
 
   cargar() {
-    const sucursalId = this.sucursalContext.id || localStorage.getItem('sucursal_id') || '';
+    const sucursalId = this.sucursalContext.id || sessionStorage.getItem('sucursal_id') || '';
     const today = localYMD(new Date());
     const params: any = { skip: 0, limit: 20, fecha_inicio: today, fecha_fin: today };
     if (sucursalId) params.sucursal_id = sucursalId;
@@ -323,8 +323,8 @@ export class DashboardVendedor implements OnDestroy {
         maintainAspectRatio: false,
         plugins: { legend: { display: false } },
         scales: {
-          y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 10 }, callback: (v) => 'Bs ' + v } },
-          x: { grid: { display: false }, ticks: { font: { size: 10 } } },
+          y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.08)' }, ticks: { color: 'rgba(247,247,246,0.6)', font: { size: 10 }, callback: (v) => 'Bs ' + v } },
+          x: { grid: { display: false }, ticks: { color: 'rgba(247,247,246,0.6)', font: { size: 10 } } },
         },
       },
     });

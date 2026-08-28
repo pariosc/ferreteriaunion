@@ -93,6 +93,7 @@
                 <span class="status-badge" [class.rol-admin]="u.rol?.nombre === 'admin'" [class.rol-vendedor]="u.rol?.nombre === 'vendedor'">
                   {{ u.rol?.nombre || 'Sin rol' }}
                 </span>
+                <span class="status-badge rol-admin" style="margin-left:6px" *ngIf="u.es_dueno" matTooltip="Admin dueño: no puede editarse ni eliminarse por otros">Dueño</span>
               </td>
               <td>{{ u.sucursal?.nombre || u.sucursal_id || '-' }}</td>
               <td>{{ u.telefono || '-' }}</td>
@@ -103,19 +104,20 @@
               </td>
               <td class="col-actions">
                 <div class="row-actions">
-                  <button class="action-btn btn-edit" matTooltip="Editar" 
-                    (click)="openUsuarioDialog(u)">
+                  <button class="action-btn btn-edit" matTooltip="Editar"
+                    (click)="openUsuarioDialog(u)"
+                    [disabled]="!canEditUser(u)">
                     <mat-icon>edit</mat-icon>
                   </button>
                   <button class="action-btn btn-reset" matTooltip="Resetear contraseña"
                     (click)="resetPassword(u)"
-                    [disabled]="!isAdminUser() || !canVerUsuarios()">
+                    [disabled]="!isAdminUser() || !canVerUsuarios() || u.es_dueno">
                     <mat-icon>key</mat-icon>
                   </button>
-                  <button class="action-btn btn-delete" 
-                    matTooltip="{{ u.esta_activo ? 'Desactivar' : 'Activar' }}" 
+                  <button class="action-btn btn-delete"
+                    matTooltip="{{ u.es_dueno ? 'El admin dueño no puede desactivarse' : (u.esta_activo ? 'Desactivar' : 'Activar') }}"
                     (click)="toggleActivo(u)"
-                    [disabled]="!canVerUsuarios()">
+                    [disabled]="!canVerUsuarios() || u.es_dueno">
                     <mat-icon>{{ u.esta_activo ? 'block' : 'check' }}</mat-icon>
                   </button>
                 </div>

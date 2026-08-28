@@ -18,6 +18,22 @@ export const adminGuard: CanActivateFn = (route, state) => {
   return authGuard(route, state);
 };
 
+export const superadminGuard: CanActivateFn = (route, state) => {
+  const authService = inject(AuthService);
+  const router = inject(Router);
+
+  if (!authService.isLoggedIn()) {
+    router.navigate(['/login'], { queryParams: { returnUrl: state.url } });
+    return false;
+  }
+
+  if (authService.isSuperadmin()) {
+    return true;
+  }
+
+  return router.parseUrl(authService.getDefaultRoute());
+};
+
 export const vendedorGuard: CanActivateFn = (route, state) => {
   return authGuard(route, state);
 };
@@ -43,7 +59,7 @@ export const permissionGuard: CanActivateFn = (route: ActivatedRouteSnapshot, st
     return false;
   }
 
-  if (authService.isAdmin()) {
+  if (authService.isAdmin() || authService.isSuperadmin()) {
     return true;
   }
 

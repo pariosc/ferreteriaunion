@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 import os
 import asyncio
+from starlette.concurrency import run_in_threadpool
 from app.core.websocket_manager import manager
 
 
@@ -29,6 +30,8 @@ from app.modules.config.router import router as config_router, backup_scheduler_
 from app.modules.notifications.router import router as notifications_router
 from app.modules.scanner.router import router as scanner_router
 from app.modules.requests.router import router as requests_router
+from app.modules.interadmin.router import router as interadmin_router
+from app.modules.superadmin.router import router as superadmin_router
 from app.core.audit import setup_audit, reset_current_user
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
@@ -39,6 +42,9 @@ app = FastAPI(
     title="API POS Ferreteria Union",
     description="Sistema de Gestion de Inventarios y Ventas para Ferreteria Union",
     version="1.0.0",
+    docs_url="/docs" if settings.docs_enabled else None,
+    redoc_url="/redoc" if settings.docs_enabled else None,
+    openapi_url="/openapi.json" if settings.docs_enabled else None,
 )
 
 
@@ -84,6 +90,27 @@ os.makedirs(static_dir, exist_ok=True)
 app.mount("/static/productos", StaticFilesCached(directory=static_dir), name="productos")
 
 # ── WEBSOCKET PARA TIEMPO REAL ────────────────────
+def _resolve_ws_user_info(token: str) -> dict:
+    """Valida el token y arma user_info. Se ejecuta en threadpool: hace
+    consultas sincronas a la DB (selectinload de rol/permisos/sucursal) y no
+    debe correr en el event loop, que es unico (un solo worker de uvicorn)."""
+    db = SessionLocal()
+    try:
+        user = get_current_user_from_token(token, db)
+        rol_nombre = (user.rol.nombre or '') if user.rol else ''
+        return {
+            'user_id': str(user.id),
+            'username': user.nombre_usuario,
+            'nombre': user.nombre_completo or user.nombre_usuario,
+            'sucursal_id': str(user.sucursal_id) if user.sucursal_id else None,
+            'permisos': [p.codigo for p in (user.rol.permisos if user.rol else [])],
+            'is_admin': rol_nombre.lower() == 'admin',
+            'cuenta_admin_id': str(user.cuenta_admin_id) if user.cuenta_admin_id else None,
+        }
+    finally:
+        db.close()
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     token = websocket.query_params.get("token")
@@ -91,23 +118,11 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close(code=1008)
         return
 
-    db = SessionLocal()
     try:
-        user = get_current_user_from_token(token, db)
-        rol_nombre = (user.rol.nombre or '') if user.rol else ''
-        user_info = {
-            'user_id': str(user.id),
-            'username': user.nombre_usuario,
-            'nombre': user.nombre_completo or user.nombre_usuario,
-            'sucursal_id': str(user.sucursal_id) if user.sucursal_id else None,
-            'permisos': [p.codigo for p in (user.rol.permisos if user.rol else [])],
-            'is_admin': rol_nombre.lower() == 'admin',
-        }
+        user_info = await run_in_threadpool(_resolve_ws_user_info, token)
     except Exception:
         await websocket.close(code=1008)
         return
-    finally:
-        db.close()
 
     await manager.connect(websocket, **user_info)
     try:
@@ -128,6 +143,8 @@ app.include_router(config_router)
 app.include_router(notifications_router)
 app.include_router(scanner_router)
 app.include_router(requests_router)
+app.include_router(interadmin_router)
+app.include_router(superadmin_router)
 
 # ── ENDPOINTS BASE ─────────────────────────────────
 @app.get("/", tags=["Health Check"])
@@ -137,3 +154,8 @@ def read_root():
         "message": "Servidor de Ferreteria Union operando correctamente",
         "version": "1.0.0"
     }
+
+
+@app.get("/health", tags=["Health Check"])
+def health_check():
+    return {"status": "ok"}

@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, func
 from uuid import UUID, uuid4
 from decimal import Decimal
 from fastapi import HTTPException
@@ -7,15 +7,16 @@ from fastapi import HTTPException
 from app.modules.sales import models, schemas
 from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem, ProductoComponenteVenta, ProductoPresentacion, SucursalProducto, SucursalPresentacionPrecio
 from app.modules.config.models import ConfiguracionSistema
+from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado
 from app.core.timezone import utc_now
 
 
 def _consumir_lotes_fifo(db, producto_id: UUID, almacen_id: UUID, cantidad_requerida: Decimal, producto_id_str: str = "") -> list[dict]:
     """
-    Consume stock from oldest active lote items (FIFO).
+    Consume stock from oldest active lote items (FIFO), respecting interadmin reservations.
     Returns [{lote_item_id, cantidad, costo_unitario}].
-    If existing LoteItems are insufficient, creates synthetic ones to match the required amount.
     """
+    from app.modules.interadmin.reservas import reservas_activas_por_lote_item as _reservas_por_lote
     items = db.query(LoteItem).join(Lote).filter(
         LoteItem.producto_id == producto_id,
         Lote.almacen_id == almacen_id,
@@ -23,26 +24,25 @@ def _consumir_lotes_fifo(db, producto_id: UUID, almacen_id: UUID, cantidad_reque
         LoteItem.cantidad_restante > 0
     ).order_by(Lote.creado_en.asc(), LoteItem.id.asc()).with_for_update().all()
 
+    if not items:
+        return []
+    reservados = _reservas_por_lote(db, [i.id for i in items])
     required = Decimal(str(cantidad_requerida))
     consumido = []
 
     for item in items:
         if required <= 0:
             break
-        tomar = min(required, item.cantidad_restante)
+        disponible = Decimal(str(item.cantidad_restante)) - reservados.get(str(item.id), Decimal("0"))
+        if disponible <= 0:
+            continue
+        tomar = min(required, disponible)
         consumido.append({
             "lote_item_id": item.id,
             "cantidad": tomar,
             "costo_unitario": item.costo_unitario,
         })
         required -= tomar
-
-    if required > 0:
-        # NO se crean lotes sintéticos por diferencias de cobertura: eso generaba
-        # un "lote fantasma" por producto en cada venta (cantidad_restante 0 en la
-        # misma transacción) que solo ensuciaba la tab de lotes. La venta registra
-        # su costo real con el precio_compra del producto en el caller.
-        pass
 
     return consumido
 
@@ -154,6 +154,22 @@ def get_movimientos_por_sesion(db: Session, sesion_id: UUID) -> list[models.Movi
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.asc()).all()
 
+def calcular_ingresos_por_metodo(db: Session, sesion_id: UUID) -> dict[str, Decimal]:
+    """Suma los pagos (no las ventas) de la sesión, agrupados por método.
+    Una venta mixta aporta a cada método solo su porción real — no todo su
+    total a un único método. Único punto de cálculo, usado por resumen de
+    caja, reporte Z y reversión de venta."""
+    filas = db.query(
+        models.PagoVenta.metodo_pago,
+        func.sum(models.PagoVenta.monto),
+    ).join(
+        models.Venta, models.Venta.id == models.PagoVenta.venta_id
+    ).filter(
+        models.Venta.sesion_caja_id == sesion_id,
+        models.Venta.anulada == False,
+    ).group_by(models.PagoVenta.metodo_pago).all()
+    return {metodo: Decimal(str(suma)) for metodo, suma in filas}
+
 def abrir_sesion_caja(db: Session, sesion: schemas.SesionCajaCreate, usuario_id: UUID) -> models.SesionCaja:
     db_sesion = models.SesionCaja(
         usuario_id=usuario_id,
@@ -165,10 +181,60 @@ def abrir_sesion_caja(db: Session, sesion: schemas.SesionCajaCreate, usuario_id:
     db.refresh(db_sesion)
     return db_sesion
 
-def cerrar_sesion_caja(db: Session, sesion_id: UUID, monto_real: Decimal, nota: str = None) -> models.SesionCaja | None:
-    db_sesion = get_sesion_caja(db, sesion_id)
+DENOMINACIONES_BOLIVIA_CENTAVOS = {
+    "billetes": {"200": 20000, "100": 10000, "50": 5000, "20": 2000, "10": 1000},
+    "monedas": {"5": 500, "2": 200, "1": 100, "0.50": 50, "0.20": 20, "0.10": 10},
+}
+
+
+def calcular_arqueo_efectivo(desglose: dict) -> tuple[Decimal, Decimal, Decimal]:
+    subtotales = {}
+    for tipo, permitidas in DENOMINACIONES_BOLIVIA_CENTAVOS.items():
+        cantidades = desglose.get(tipo, {})
+        desconocidas = set(cantidades) - set(permitidas)
+        if desconocidas:
+            raise HTTPException(status_code=400, detail=f"Denominaciones no válidas en {tipo}: {', '.join(sorted(desconocidas))}")
+        subtotal_centavos = 0
+        for denominacion, cantidad in cantidades.items():
+            if isinstance(cantidad, bool) or not isinstance(cantidad, int) or cantidad < 0:
+                raise HTTPException(status_code=400, detail="Las cantidades del arqueo deben ser números enteros no negativos")
+            subtotal_centavos += permitidas[denominacion] * cantidad
+        subtotales[tipo] = Decimal(subtotal_centavos) / Decimal("100")
+    total = subtotales["billetes"] + subtotales["monedas"]
+    return subtotales["billetes"], subtotales["monedas"], total
+
+
+def cerrar_sesion_caja(
+    db: Session,
+    sesion_id: UUID,
+    monto_real: Decimal,
+    nota: str = None,
+    arqueo: dict | None = None,
+    efectivo_esperado: Decimal | None = None,
+    usuario_arqueo_id: UUID | None = None,
+) -> models.SesionCaja | None:
+    db_sesion = db.query(models.SesionCaja).filter(models.SesionCaja.id == sesion_id).with_for_update().first()
     if not db_sesion or db_sesion.estado != "abierta":
         return None
+    if arqueo is not None:
+        total_billetes, total_monedas, total_contado = calcular_arqueo_efectivo(arqueo)
+        monto_real = Decimal(str(monto_real)).quantize(Decimal("0.01"))
+        if total_contado != monto_real:
+            raise HTTPException(status_code=400, detail="El total del arqueo no coincide con el monto real declarado")
+        esperado = Decimal(str(efectivo_esperado or 0)).quantize(Decimal("0.01"))
+        cuenta_admin_id = db_sesion.sucursal.cuenta_admin_id
+        db.add(models.ArqueoCaja(
+            sesion_caja_id=db_sesion.id,
+            cuenta_admin_id=cuenta_admin_id,
+            sucursal_id=db_sesion.sucursal_id,
+            usuario_id=usuario_arqueo_id or db_sesion.usuario_id,
+            desglose=arqueo,
+            total_billetes=total_billetes,
+            total_monedas=total_monedas,
+            total_contado=total_contado,
+            efectivo_esperado_snapshot=esperado,
+            diferencia=(total_contado - esperado).quantize(Decimal("0.01")),
+        ))
     db_sesion.cierre_en = utc_now()
     db_sesion.monto_real = monto_real
     db_sesion.estado = "cerrada"
@@ -283,7 +349,7 @@ def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVent
 
 
 def _preparar_detalles_autoritativos(db: Session, detalles: list[schemas.DetalleVentaCreate], sucursal_id: UUID) -> tuple[list[schemas.DetalleVentaCreate], Decimal]:
-    preparados: list[schemas.DetalleVentaCreate] = []
+    detalles_autoritativos: list[schemas.DetalleVentaCreate] = []
     total_bruto = Decimal("0")
     for detalle in detalles:
         producto, presentacion, precio_venta, _precio_minimo = _resolver_item_comercial(db, detalle, sucursal_id)
@@ -307,13 +373,23 @@ def _preparar_detalles_autoritativos(db: Session, detalles: list[schemas.Detalle
         detalle.producto_codigo_snapshot = producto.codigo
         detalle.precio_unitario = precio_unitario
         detalle.subtotal = subtotal
-        preparados.append(detalle)
-    return preparados, total_bruto.quantize(Decimal("0.01"))
+        detalles_autoritativos.append(detalle)
+    return detalles_autoritativos, total_bruto.quantize(Decimal("0.01"))
 
-def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID, commit: bool = True, venta_original_id: UUID = None) -> models.Venta:
+def crear_venta(
+    db: Session,
+    venta: schemas.VentaCreate,
+    usuario_id: UUID,
+    commit: bool = True,
+    venta_original_id: UUID = None,
+    credito_aplicado: Decimal = None,
+) -> models.Venta:
     """Crea una venta con protección contra race conditions en stock y link a caja activa.
 
     Con commit=False permite composición atómica (ej. corrección: reversión + nueva venta).
+    `credito_aplicado` resta directamente del total ya calculado (uso interno de
+    intercambio: crédito de una devolución, no es un descuento comercial y por
+    lo tanto no pasa por la validación de DESCUENTO_MAXIMO_PORCENTAJE).
     """
 
     # Buscar sesión de caja abierta del usuario actual para la sucursal
@@ -380,6 +456,31 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID, commi
     if total < 0:
         total = Decimal("0")
 
+    credito_usado = Decimal("0")
+    if credito_aplicado and credito_aplicado > 0:
+        credito_usado = min(Decimal(str(credito_aplicado)), total)
+        total = (total - credito_usado).quantize(Decimal("0.01"))
+
+    # Si el crédito de intercambio cubre todo el total, no hace falta ningún
+    # método de pago (no hay nada que cobrar).
+    if total > 0 and not venta.pagos:
+        raise HTTPException(status_code=400, detail="Debe indicar al menos un método de pago")
+    for pago in venta.pagos:
+        if Decimal(str(pago.monto)) <= 0:
+            raise HTTPException(status_code=400, detail="El monto de cada pago debe ser mayor a 0")
+    suma_pagos = sum((Decimal(str(p.monto)) for p in venta.pagos), Decimal("0")).quantize(Decimal("0.01"))
+    if suma_pagos != total:
+        raise HTTPException(
+            status_code=400,
+            detail=f"La suma de los pagos (Bs {suma_pagos}) no coincide con el total a cobrar (Bs {total})"
+        )
+    if len(venta.pagos) == 0:
+        metodo_pago_derivado = "credito_intercambio"
+    elif len(venta.pagos) == 1:
+        metodo_pago_derivado = venta.pagos[0].metodo_pago
+    else:
+        metodo_pago_derivado = "mixto"
+
     result = db.execute(text("SELECT nextval('venta_numero_seq')"))
     numero = result.scalar()
 
@@ -390,15 +491,25 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID, commi
         almacen_id=almacen_id,
         cliente_id=venta.cliente_id,
         sesion_caja_id=sesion.id,
+        credito_intercambio_aplicado=credito_usado,
         total_bruto=total_bruto,
         total=total,
         descuento=venta.descuento or Decimal("0"),
         descuento_tipo=venta.descuento_tipo or "bs",
-        metodo_pago=venta.metodo_pago,
+        metodo_pago=metodo_pago_derivado,
         venta_original_id=venta_original_id,
     )
     db.add(db_venta)
     db.flush()
+
+    for pago in venta.pagos:
+        db.add(models.PagoVenta(
+            venta_id=db_venta.id,
+            metodo_pago=pago.metodo_pago,
+            monto=Decimal(str(pago.monto)).quantize(Decimal("0.01")),
+            monto_recibido=Decimal(str(pago.monto_recibido)).quantize(Decimal("0.01")) if pago.monto_recibido is not None else None,
+            referencia=(pago.referencia or "").strip() or None,
+        ))
 
     for detalle in detalles_autoritativos:
         # Obtener producto para verificar si controla stock
@@ -420,12 +531,14 @@ def crear_venta(db: Session, venta: schemas.VentaCreate, usuario_id: UUID, commi
             ).with_for_update().first()
 
             identificador = f"{producto.codigo} - {producto.nombre}" if producto else str(detalle.producto_id)
+            reservado = stock_reservado(db, detalle.producto_id, almacen_id)
+            disponible = Decimal(str(stock.cantidad if stock else 0)) - reservado
 
-            if not stock or stock.cantidad < cantidad_stock:
+            if disponible < cantidad_stock:
                 db.rollback()
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Stock insuficiente para '{identificador}'"
+                    detail=f"Stock insuficiente para '{identificador}': disponible Bs {disponible.quantize(Decimal('0.01'))}"
                 )
 
             stock_antes = Decimal(str(stock.cantidad))
@@ -546,14 +659,19 @@ def reversar_venta(
     if venta.anulada or venta.reversion:
         raise HTTPException(status_code=400, detail="La venta ya fue revertida/anulada")
 
-    es_efectivo = (venta.metodo_pago or "efectivo").lower() == "efectivo"
+    monto_efectivo = sum(
+        (Decimal(str(p.monto)) for p in venta.pagos if (p.metodo_pago or "").lower() == "efectivo"),
+        Decimal("0"),
+    )
     sesion_venta = None
     if venta.sesion_caja_id:
         sesion_venta = db.query(models.SesionCaja).filter(models.SesionCaja.id == venta.sesion_caja_id).first()
 
-    # Política de caja: sesión cerrada -> egreso compensatorio en sesión abierta actual.
+    # Política de caja: sesión cerrada -> egreso compensatorio (solo la porción
+    # en efectivo, no el total de la venta si fue pagada con varios métodos)
+    # en sesión abierta actual.
     sesion_compensacion = None
-    if es_efectivo and sesion_venta and sesion_venta.estado == "cerrada":
+    if monto_efectivo > 0 and sesion_venta and sesion_venta.estado == "cerrada":
         sesion_compensacion = _sesion_caja_abierta(db, venta.sucursal_id, usuario_id)
         if not sesion_compensacion:
             raise HTTPException(
@@ -636,7 +754,7 @@ def reversar_venta(
         db.add(models.MovimientoCaja(
             sesion_caja_id=sesion_compensacion.id,
             tipo="egreso",
-            monto=venta.total,
+            monto=monto_efectivo,
             concepto=f"Reversión Venta #{venta.numero_nota} ({tipo}) — turno cerrado",
             usuario_id=usuario_id,
         ))
@@ -675,19 +793,82 @@ def corregir_venta(
     return reversion, nueva_venta
 
 
-def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UUID) -> models.Devolucion:
+def crear_intercambio(
+    db: Session,
+    motivo: str,
+    devolucion_data: schemas.DevolucionCreate,
+    venta_nueva_data: schemas.VentaCreate,
+    usuario_id: UUID,
+    solicitud_id: UUID = None,
+) -> tuple[models.Devolucion, models.Venta, Decimal]:
+    """Intercambio atómico: registra la devolución (sin mover caja) y la venta de
+    reemplazo en una sola transacción. El crédito de la devolución se descuenta
+    del total de la venta nueva; si sobra crédito, se devuelve en efectivo."""
+    devolucion_data.tipo_reembolso = "intercambio"
+    devolucion_data.solicitud_id = solicitud_id
+    devolucion = crear_devolucion(db, devolucion_data, usuario_id, commit=False)
+
+    venta_nueva = crear_venta(db, venta_nueva_data, usuario_id, commit=False, credito_aplicado=devolucion.total)
+    devolucion.venta_intercambio_id = venta_nueva.id
+
+    sobrante = (devolucion.total - (venta_nueva.credito_intercambio_aplicado or Decimal("0"))).quantize(Decimal("0.01"))
+    if sobrante > Decimal("0"):
+        db.add(models.MovimientoCaja(
+            sesion_caja_id=venta_nueva.sesion_caja_id,
+            tipo="egreso",
+            monto=sobrante,
+            concepto=f"Diferencia a favor del cliente — Intercambio devolución #{devolucion.numero_nota}",
+            usuario_id=usuario_id,
+        ))
+
+    db.commit()
+    db.refresh(devolucion)
+    db.refresh(venta_nueva)
+    return devolucion, venta_nueva, sobrante
+
+
+def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UUID, commit: bool = True) -> models.Devolucion:
     venta = db.query(models.Venta).filter(models.Venta.id == data.venta_id).with_for_update().first()
     if not venta:
         raise HTTPException(status_code=404, detail="Venta no encontrada")
     if venta.anulada:
         raise HTTPException(status_code=400, detail="No se puede devolver una venta anulada")
 
-    if data.tipo_reembolso == "efectivo":
+    splits: list[tuple[str, Decimal]] = []
+    if data.tipo_reembolso == "intercambio":
+        # Crédito de intercambio: no mueve caja, se reaplica directo a la venta
+        # nueva (ver crear_intercambio). No repartir por los métodos originales.
+        splits.append(("intercambio", Decimal(str(data.total))))
+    else:
+        # Reembolso proporcional automático: reparte data.total entre los métodos
+        # de la venta original en la misma proporción en que se pagó cada uno.
+        total_venta = Decimal(str(venta.total)) if venta.total else Decimal("0")
+        factor = (Decimal(str(data.total)) / total_venta) if total_venta > 0 else Decimal("1")
+        pagos_originales = list(venta.pagos)
+        if pagos_originales:
+            acumulado = Decimal("0")
+            for i, pago in enumerate(pagos_originales):
+                if i == len(pagos_originales) - 1:
+                    # Último pago: ajusta por redondeo para que la suma cierre exacto.
+                    monto_split = (Decimal(str(data.total)) - acumulado).quantize(Decimal("0.01"))
+                else:
+                    monto_split = (Decimal(str(pago.monto)) * factor).quantize(Decimal("0.01"))
+                if monto_split > 0:
+                    splits.append((pago.metodo_pago, monto_split))
+                    acumulado += monto_split
+        else:
+            # Venta histórica sin pagos registrados (no debería pasar tras el backfill).
+            splits.append((data.tipo_reembolso or "efectivo", Decimal(str(data.total))))
+
+    tiene_efectivo = data.tipo_reembolso != "intercambio" and any(metodo.lower() == "efectivo" for metodo, _ in splits)
+    tipo_reembolso_derivado = splits[0][0] if len(splits) == 1 else "mixto"
+
+    if tiene_efectivo:
         sesion = _sesion_caja_abierta(db, data.sucursal_id, usuario_id)
         if not sesion:
             raise HTTPException(
                 status_code=400,
-                detail="Debe abrir la caja (iniciar turno) antes de procesar una devolución en efectivo."
+                detail="Debe abrir la caja (iniciar turno) antes de procesar una devolución que incluye efectivo."
             )
 
     db.execute(text("CREATE SEQUENCE IF NOT EXISTS devolucion_numero_seq START 1"))
@@ -702,10 +883,17 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
         usuario_id=usuario_id,
         total=data.total,
         motivo=data.motivo,
-        tipo_reembolso=data.tipo_reembolso,
+        tipo_reembolso=tipo_reembolso_derivado,
     )
     db.add(db_devolucion)
     db.flush()
+
+    for metodo, monto_split in splits:
+        db.add(models.DevolucionPago(
+            devolucion_id=db_devolucion.id,
+            metodo_pago=metodo,
+            monto=monto_split,
+        ))
 
     for detalle_data in data.detalles:
         # Lock de fila: evita que dos devoluciones concurrentes excedan el límite.
@@ -856,7 +1044,8 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
         )
         db.add(movimiento)
 
-    if data.tipo_reembolso == "efectivo":
+    monto_efectivo_devuelto = sum((monto for metodo, monto in splits if metodo.lower() == "efectivo"), Decimal("0"))
+    if monto_efectivo_devuelto > 0:
         sesion = db.query(models.SesionCaja).filter(
             models.SesionCaja.sucursal_id == data.sucursal_id,
             models.SesionCaja.usuario_id == usuario_id,
@@ -866,14 +1055,17 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
             mov_caja = models.MovimientoCaja(
                 sesion_caja_id=sesion.id,
                 tipo="egreso",
-                monto=data.total,
+                monto=monto_efectivo_devuelto,
                 concepto=f"Devolución #{numero} — Venta #{venta.numero_nota}",
                 usuario_id=usuario_id,
             )
             db.add(mov_caja)
 
-    db.commit()
-    db.refresh(db_devolucion)
+    if commit:
+        db.commit()
+        db.refresh(db_devolucion)
+    else:
+        db.flush()
     return db_devolucion
 
 

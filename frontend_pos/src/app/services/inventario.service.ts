@@ -343,6 +343,29 @@ export interface OperacionBorrador {
   confirmado_en?: string;
 }
 
+export interface ImportProductosResponse {
+  success: boolean;
+  creados: number;
+  actualizados: number;
+  errores: string[];
+  advertencias: string[];
+  total_errores: number;
+  total_advertencias: number;
+}
+
+export interface CambioEstadoProductosOmitido {
+  id: string;
+  codigo?: string | null;
+  nombre?: string | null;
+  motivo: string;
+}
+
+export interface CambioEstadoProductosResponse {
+  actualizados: number;
+  esta_activo: boolean;
+  omitidos: CambioEstadoProductosOmitido[];
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -367,6 +390,19 @@ export class InventarioService {
   // Productos
   getProductos(): Observable<Producto[]> {
     return this.productos$ ??= this.http.get<Producto[]>(`${this.apiUrl}/productos`).pipe(shareReplay(1));
+  }
+
+  /** Lista completa incluyendo inactivos (sin caché). Para la gestión de estado en Inventario. */
+  getProductosConInactivos(): Observable<Producto[]> {
+    return this.http.get<Producto[]>(`${this.apiUrl}/productos`, { params: { incluir_inactivos: true } });
+  }
+
+  /** Activa/desactiva varios productos a la vez. */
+  cambiarEstadoProductos(productoIds: string[], estaActivo: boolean): Observable<CambioEstadoProductosResponse> {
+    return this.http.patch<CambioEstadoProductosResponse>(`${this.apiUrl}/productos/estado`, {
+      producto_ids: productoIds,
+      esta_activo: estaActivo,
+    }).pipe(tap(() => { this.invalidateProductos(); this.invalidateStock(); }));
   }
 
   createProducto(producto: Partial<Producto>): Observable<Producto> {
@@ -637,10 +673,10 @@ export class InventarioService {
   }
 
   // Importar productos desde Excel
-  importarProductos(file: File): Observable<any> {
+  importarProductos(file: File): Observable<ImportProductosResponse> {
     const formData = new FormData();
     formData.append('file', file);
-    return this.http.post<any>(`${this.apiUrl}/productos/importar`, formData).pipe(tap(() => this.invalidateStockAndProducts()));
+    return this.http.post<ImportProductosResponse>(`${this.apiUrl}/productos/importar`, formData).pipe(tap(() => this.invalidateStockAndProducts()));
   }
 
   // Anular movimiento de stock

@@ -18,6 +18,7 @@ import { WebSocketService } from '../../services/websocket.service';
 import { ActivatedRoute } from '@angular/router';
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
+import { ArqueoEfectivoDesglose, ContadorEfectivoDialog, ContadorEfectivoResultado } from './contador-efectivo-dialog';
 
 interface ResumenData {
   monto_apertura: number;
@@ -88,6 +89,9 @@ export class Caja implements OnInit, OnDestroy {
   montoReal = 0;
   notaCierre = '';
   diferencia = 0;
+  arqueoEfectivo: ArqueoEfectivoDesglose | null = null;
+  totalBilletesArqueo = 0;
+  totalMonedasArqueo = 0;
 
   selectedSucursal = '';
   montoApertura = 0;
@@ -302,6 +306,7 @@ export class Caja implements OnInit, OnDestroy {
           total_ventas: Number(data.total_ventas) || 0
         });
         this.montoReal = data.efectivo_esperado;
+        this.limpiarArqueoEfectivo();
         this.notaCierre = '';
         this.calcularDiferencia();
         this.showArqueoModal.set(true);
@@ -323,7 +328,8 @@ export class Caja implements OnInit, OnDestroy {
     this.loading.set(true);
     const sub = this.cajaService.cerrarCaja(sesion.id, {
       monto_real: this.montoReal,
-      nota: this.notaCierre || undefined
+      nota: this.notaCierre || undefined,
+      arqueo: this.arqueoEfectivo || undefined,
     }).pipe(timeout(10000), finalize(() => this.loading.set(false))).subscribe({
       next: () => {
         this.showArqueoModal.set(false);
@@ -545,6 +551,7 @@ export class Caja implements OnInit, OnDestroy {
     if (!r) return;
     this.montoReal = r.efectivo_esperado;
     this.notaCierre = '';
+    this.limpiarArqueoEfectivo();
     this.calcularDiferencia();
     this.showArqueoModal.set(true);
   }
@@ -552,6 +559,36 @@ export class Caja implements OnInit, OnDestroy {
   calcularDiferencia() {
     const r = this.resumen();
     if (r) this.diferencia = this.montoReal - r.efectivo_esperado;
+  }
+
+  onMontoRealManualChange() {
+    if (this.arqueoEfectivo) this.limpiarArqueoEfectivo();
+    this.calcularDiferencia();
+  }
+
+  abrirContadorEfectivo() {
+    this.dialog.open(ContadorEfectivoDialog, {
+      panelClass: 'cash-counter-dialog-panel',
+      width: '860px',
+      maxWidth: '94vw',
+      maxHeight: '96vh',
+      autoFocus: false,
+      restoreFocus: false,
+      data: { arqueo: this.arqueoEfectivo || undefined },
+    }).afterClosed().subscribe((resultado?: ContadorEfectivoResultado) => {
+      if (!resultado) return;
+      this.arqueoEfectivo = resultado.arqueo;
+      this.totalBilletesArqueo = resultado.totalBilletes;
+      this.totalMonedasArqueo = resultado.totalMonedas;
+      this.montoReal = resultado.total;
+      this.calcularDiferencia();
+    });
+  }
+
+  limpiarArqueoEfectivo() {
+    this.arqueoEfectivo = null;
+    this.totalBilletesArqueo = 0;
+    this.totalMonedasArqueo = 0;
   }
 
   verDetalleSesion(sesion: SesionCaja) {
@@ -653,7 +690,8 @@ export class Caja implements OnInit, OnDestroy {
     this.loading.set(true);
     const sub = this.cajaService.cerrarCaja(sesion.id, {
       monto_real: this.montoReal,
-      nota: this.notaCierre || undefined
+      nota: this.notaCierre || undefined,
+      arqueo: this.arqueoEfectivo || undefined,
     }).pipe(timeout(10000), finalize(() => this.loading.set(false))).subscribe({
       next: () => {
         this.loading.set(false);

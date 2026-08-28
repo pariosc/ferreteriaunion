@@ -332,7 +332,7 @@ class Phase4BInternalTransfersDockerTests(unittest.TestCase):
         self._seed_lote(self.sec_a, self.prod_sale, "100", "0.90", 7)
         caja = self.client.post("/sales/sesiones-caja", headers=self.h_admin_a, json={"sucursal_id": str(self.suc_a.id), "monto_apertura": 0})
         self.assertIn(caja.status_code, [201, 400], caja.text)
-        venta_payload = {"sucursal_id": str(self.suc_a.id), "almacen_id": str(self.principal_a.id), "total": 1, "metodo_pago": "efectivo", "detalles": [{"producto_id": str(self.prod_sale.id), "presentacion_id": str(self.base_sale.id), "cantidad": 1, "cantidad_presentacion": 1, "precio_unitario": 1, "subtotal": 1}]}
+        venta_payload = {"sucursal_id": str(self.suc_a.id), "almacen_id": str(self.principal_a.id), "total": 1, "metodo_pago": "efectivo", "pagos": [{"metodo_pago": "efectivo", "monto": 1, "monto_recibido": 1}], "detalles": [{"producto_id": str(self.prod_sale.id), "presentacion_id": str(self.base_sale.id), "cantidad": 1, "cantidad_presentacion": 1, "precio_unitario": 1, "subtotal": 1}]}
         res = self.client.post("/sales/ventas", headers=self.h_admin_a, json=venta_payload)
         self.assertGreaterEqual(res.status_code, 400, res.text)
         res, _ = self._transfer(self.sec_a, self.principal_a, [{"producto_id": str(self.prod_sale.id), "cantidad": 100}])

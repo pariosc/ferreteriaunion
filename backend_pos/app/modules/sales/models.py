@@ -1,5 +1,5 @@
 from sqlalchemy import Column, String, DateTime, Numeric, ForeignKey, Integer, Sequence, Boolean, Text, Index
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
 from decimal import Decimal
@@ -44,6 +44,30 @@ class SesionCaja(Base):
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
     movimientos = relationship("MovimientoCaja", back_populates="sesion")
     ventas = relationship("Venta", back_populates="sesion_caja")
+    arqueo = relationship("ArqueoCaja", back_populates="sesion", uselist=False)
+
+
+class ArqueoCaja(Base):
+    __tablename__ = "arqueos_caja"
+    __table_args__ = (
+        Index('ix_arqueos_caja_cuenta_admin_id', 'cuenta_admin_id'),
+        Index('ix_arqueos_caja_sucursal_id', 'sucursal_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    sesion_caja_id = Column(UUID(as_uuid=True), ForeignKey("sesiones_caja.id", ondelete="CASCADE"), nullable=False, unique=True)
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    desglose = Column(JSONB, nullable=False)
+    total_billetes = Column(Numeric(12, 2), nullable=False)
+    total_monedas = Column(Numeric(12, 2), nullable=False)
+    total_contado = Column(Numeric(12, 2), nullable=False)
+    efectivo_esperado_snapshot = Column(Numeric(12, 2), nullable=False)
+    diferencia = Column(Numeric(12, 2), nullable=False)
+    creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    sesion = relationship("SesionCaja", back_populates="arqueo")
+    usuario = relationship("Usuario")
 
 class MovimientoCaja(Base):
     __tablename__ = "movimientos_caja"
@@ -87,6 +111,7 @@ class Venta(Base):
     anulada_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
     anulada_motivo = Column(String(500), nullable=True)
     venta_original_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=True)
+    credito_intercambio_aplicado = Column(Numeric(12, 2), default=Decimal("0"))
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
     cliente = relationship("Cliente", foreign_keys=[cliente_id])
@@ -97,7 +122,24 @@ class Venta(Base):
     detalles = relationship("DetalleVenta", back_populates="venta")
     sesion_caja = relationship("SesionCaja", back_populates="ventas")
     venta_original = relationship("Venta", remote_side=[id], foreign_keys=[venta_original_id])
+    pagos = relationship("PagoVenta", back_populates="venta", cascade="all, delete-orphan")
     reversion = relationship("VentaReversion", back_populates="venta", uselist=False, foreign_keys="VentaReversion.venta_id")
+
+
+class PagoVenta(Base):
+    __tablename__ = "pagos_venta"
+    __table_args__ = (
+        Index('ix_pagos_venta_venta_id', 'venta_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id", ondelete="CASCADE"), nullable=False)
+    metodo_pago = Column(String(20), nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)
+    monto_recibido = Column(Numeric(12, 2), nullable=True)
+    referencia = Column(String(100), nullable=True)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    venta = relationship("Venta", back_populates="pagos")
 
 class DetalleVenta(Base):
     __tablename__ = "detalle_ventas"
@@ -166,14 +208,31 @@ class Devolucion(Base):
     anulada_en = Column(DateTime(timezone=True), nullable=True)
     anulada_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
     anulada_motivo = Column(String(500), nullable=True)
+    venta_intercambio_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), nullable=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
 
     venta = relationship("Venta", foreign_keys=[venta_id])
     usuario = relationship("Usuario", foreign_keys=[usuario_id])
     anulador = relationship("Usuario", foreign_keys=[anulada_por])
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
+    venta_intercambio = relationship("Venta", foreign_keys=[venta_intercambio_id])
     detalles = relationship("DetalleDevolucion", back_populates="devolucion")
     lotes = relationship("DevolucionLote", back_populates="devolucion", cascade="all, delete-orphan")
+    pagos = relationship("DevolucionPago", back_populates="devolucion", cascade="all, delete-orphan")
+
+
+class DevolucionPago(Base):
+    __tablename__ = "devolucion_pagos"
+    __table_args__ = (
+        Index('ix_devolucion_pagos_devolucion_id', 'devolucion_id'),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    devolucion_id = Column(UUID(as_uuid=True), ForeignKey("devoluciones.id", ondelete="CASCADE"), nullable=False)
+    metodo_pago = Column(String(20), nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now())
+
+    devolucion = relationship("Devolucion", back_populates="pagos")
 
 
 class DetalleDevolucion(Base):

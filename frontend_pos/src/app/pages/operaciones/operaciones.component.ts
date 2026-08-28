@@ -13,6 +13,7 @@ import { FilterPersistenceService } from '../../services/filter-persistence.serv
 import { getErrorMessage } from '../../utils/http-error';
 import { BarcodeScannerDialog } from '../../components/shared/barcode-scanner-dialog/barcode-scanner-dialog';
 import { WebSocketService } from '../../services/websocket.service';
+import { ScannerWedgeService } from '../../services/scanner-wedge.service';
 import { Subscription } from 'rxjs';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
@@ -78,6 +79,8 @@ export class Operaciones implements OnDestroy {
   public authService = inject(AuthService);
   private filterPersistence = inject(FilterPersistenceService);
   private ws = inject(WebSocketService);
+  private scannerWedge = inject(ScannerWedgeService);
+  private scannerSub?: Subscription;
   private wsSubs: Subscription[] = [];
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -120,10 +123,24 @@ export class Operaciones implements OnDestroy {
       this.ws.on('solicitud_creada').subscribe(() => this.refreshLive()),
       this.ws.on('solicitud_actualizada').subscribe(() => this.refreshLive()),
     ];
+
+    // Pistola lectora (HID): escanear en entrada/salida/transferencia agrega el
+    // producto directo, aunque el cursor no esté en el campo de búsqueda.
+    this.scannerSub = this.scannerWedge.register({
+      enabled: () => this.activeTab() <= 2,
+      onScan: (code) => {
+        const tab = this.activeTab();
+        if (tab > 2) return;
+        this.buscarCodigo.set(code);
+        this.onBuscarInput(tab);
+        this.buscarYAgregar(tab);
+      },
+    });
   }
 
   ngOnDestroy() {
     this.wsSubs.forEach(s => s.unsubscribe());
+    this.scannerSub?.unsubscribe();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
   }
 
@@ -584,7 +601,7 @@ export class Operaciones implements OnDestroy {
 
     switch (tab) {
       case 0: // Entrada
-        if (!this.entradaAlmacen()) {
+        if (this.canOperarStock() && !this.entradaAlmacen()) {
           this.mensajeAgregarProducto.set('Seleccione un almacén destino primero.');
           this.toast('Seleccione un almacén primero', 'error');
           return false;
@@ -720,10 +737,12 @@ export class Operaciones implements OnDestroy {
     const codigo = this.buscarCodigo().trim().toLowerCase();
     if (!codigo) return;
 
-    const producto = this.sugerencias()[0] || this.productos().find(p => 
-      this.productoMatchesExactCode(p, codigo) ||
-      (p.nombre || '').toLowerCase().includes(codigo)
-    );
+    // Preferir SIEMPRE una coincidencia exacta de código/barras (caso pistola),
+    // luego la primera sugerencia, luego cualquier coincidencia por nombre.
+    const producto =
+      this.productos().find(p => this.productoMatchesExactCode(p, codigo)) ||
+      this.sugerencias()[0] ||
+      this.productos().find(p => (p.nombre || '').toLowerCase().includes(codigo));
 
     if (!producto) {
       this.toast('Producto no encontrado', 'error');
@@ -742,7 +761,7 @@ export class Operaciones implements OnDestroy {
 
     switch (tab) {
       case 0: // Entrada
-        if (!this.entradaAlmacen()) {
+        if (this.canOperarStock() && !this.entradaAlmacen()) {
           this.toast('Seleccione un almacén primero', 'error');
           return;
         }
@@ -811,6 +830,8 @@ export class Operaciones implements OnDestroy {
     }
 
     this.buscarCodigo.set('');
+    this.mostrarSugerencias.set(false);
+    this.sugerencias.set([]);
   }
 
   eliminarItem(tab: number, itemId: string) {

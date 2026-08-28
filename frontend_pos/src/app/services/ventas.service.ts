@@ -6,6 +6,7 @@ import { CacheInvalidationService } from './cache-invalidation.service';
 export interface ItemVenta {
   producto_id: string;
   presentacion_id?: string | null;
+  cantidad_presentacion?: number;
   nombre?: string;
   cantidad: number;
   costo_unitario?: number;
@@ -33,6 +34,9 @@ export interface PosProductoCatalogo {
   imagen_url?: string | null;
   unidad_base: string;
   stock_base: number;
+  stock_fisico_base: number;
+  stock_reservado_base: number;
+  stock_disponible_base: number;
   presentaciones: PosPresentacionCatalogo[];
 }
 
@@ -285,6 +289,15 @@ export class VentasService {
       motivo,
       solicitud_id: solicitudId || undefined,
       venta: ventaPayload,
+    }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
+  }
+
+  crearIntercambio(ventaId: string, motivo: string, devolucion: any, ventaNueva: any, solicitudId?: string): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/ventas/${ventaId}/intercambio`, {
+      motivo,
+      solicitud_id: solicitudId || undefined,
+      devolucion,
+      venta_nueva: ventaNueva,
     }).pipe(tap(() => this.invalidateAfterVentaChange(ventaId)));
   }
 

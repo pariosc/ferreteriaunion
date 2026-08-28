@@ -108,22 +108,25 @@ def seed_roles(db: Session):
 
 def seed_usuarios(db: Session):
     seed_roles(db)
-    superadmin_username = os.getenv("SUPERADMIN_USERNAME")
-    superadmin_email = os.getenv("SUPERADMIN_EMAIL")
-    superadmin_password = os.getenv("SUPERADMIN_PASSWORD")
-    if superadmin_username and superadmin_email and superadmin_password:
-        superadmin_rol = get_rol_by_nombre(db, "superadmin")
-        if superadmin_rol and not get_usuario_by_username(db, superadmin_username):
-            db.add(Usuario(
-                nombre_usuario=superadmin_username,
-                correo=superadmin_email,
-                password_hash=hash_password(superadmin_password),
-                rol_id=superadmin_rol.id,
-                cuenta_admin_id=None,
-                sucursal_id=None,
-                esta_activo=True,
-                debe_cambiar_password=False,
-            ))
+    superadmin_username = os.getenv("SUPERADMIN_USERNAME") or "superadmin"
+    superadmin_email = os.getenv("SUPERADMIN_EMAIL") or "superadmin@ferreteriaunion.local"
+    superadmin_password = os.getenv("SUPERADMIN_PASSWORD") or "superadmin"
+    debe_cambiar_password = not os.getenv("SUPERADMIN_PASSWORD")
+
+    superadmin_rol = get_rol_by_nombre(db, "superadmin")
+    usuario_existente = get_usuario_by_username(db, superadmin_username)
+    correo_existente = db.query(Usuario).filter(Usuario.correo == superadmin_email).first()
+    if superadmin_rol and not usuario_existente and not correo_existente:
+        db.add(Usuario(
+            nombre_usuario=superadmin_username,
+            correo=superadmin_email,
+            password_hash=hash_password(superadmin_password),
+            rol_id=superadmin_rol.id,
+            cuenta_admin_id=None,
+            sucursal_id=None,
+            esta_activo=True,
+            debe_cambiar_password=debe_cambiar_password,
+        ))
     db.commit()
 
 def seed_sucursales(db: Session):

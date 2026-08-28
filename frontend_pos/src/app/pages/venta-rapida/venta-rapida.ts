@@ -11,7 +11,6 @@ import { MatBadgeModule } from '@angular/material/badge';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
-import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
 import { EnviarOrdenRequest, OrdenDestinatario, VentasService, ClienteBusqueda, OrdenEnEsperaResponse, PosPresentacionCatalogo } from '../../services/ventas.service';
 import { ReportingService } from '../../services/reporting.service';
@@ -27,7 +26,7 @@ import { getErrorMessage } from '../../utils/http-error';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { forkJoin, Subscription, of } from 'rxjs';
-import { debounceTime, switchMap } from 'rxjs/operators';
+import { debounceTime, switchMap, map } from 'rxjs/operators';
 
 interface Producto {
   id: string;
@@ -229,8 +228,9 @@ export interface OrdenEnEspera {
           (input)="onBuscarInput()"
           (focus)="searchFocused = true"
           (blur)="searchFocused = false"
+          (keydown.enter)="agregarPrimerResultado()"
           (keydown.escape)="busqueda = ''">
-        <button *ngIf="busqueda" class="search-clear" (click)="busqueda = ''; searchInput.focus()">
+        <button *ngIf="busqueda" class="search-clear" (click)="busqueda = ''; !isMobileView && searchInput.focus()">
           <mat-icon>close</mat-icon>
         </button>
         <button *ngIf="!isMobileView" class="search-camera" (click)="abrirScanner()" matTooltip="Escanear con cámara" [disabled]="!canVender()">
@@ -351,11 +351,14 @@ export interface OrdenEnEspera {
 
   <aside class="cart-panel" [class.mobile-open]="mobileCartOpen">
 
+    <div class="cart-sheet-handle" *ngIf="isMobileView" aria-hidden="true"></div>
+
     <!-- Header del carrito -->
     <div class="cart-header">
       <div class="cart-title">
         <mat-icon>shopping_cart</mat-icon>
-        <span>{{ carrito.length }} Producto{{ carrito.length !== 1 ? 's' : '' }}</span>
+        <span *ngIf="!isMobileView">{{ carrito.length }} Producto{{ carrito.length !== 1 ? 's' : '' }}</span>
+        <span *ngIf="isMobileView">Carrito</span>
         <span class="orden-num">#{{ numeroOrden }}</span>
         <button class="cart-sync-btn" (click)="abrirSyncModal()" matTooltip="Sincronizar carrito">
           <mat-icon>sync</mat-icon>
@@ -368,6 +371,14 @@ export interface OrdenEnEspera {
         </button>
         <button class="cart-mobile-close" *ngIf="isMobileView" (click)="closeMobileCart()">
           <mat-icon>close</mat-icon>
+        </button>
+      </div>
+      <div class="intercambio-chip" *ngIf="intercambioVentaId"
+        style="display:flex;align-items:center;gap:6px;padding:4px 10px;margin:0 0 8px;background:var(--fu-primary-soft-bg,rgba(253,123,65,0.12));border:1px solid rgba(253,123,65,0.28);border-radius:16px;font-size:12.5px;color:var(--fu-text-primary,#F7F7F6);">
+        <mat-icon style="font-size:16px;width:16px;height:16px;color:var(--fu-primary,#FD7B41);">swap_horiz</mat-icon>
+        <span>Intercambio · Crédito Bs {{ intercambioCreditoTotal | number:'1.2-2' }}</span>
+        <button type="button" (click)="resetVenta()" matTooltip="Cancelar intercambio" style="margin-left:auto;line-height:0;color:inherit;">
+          <mat-icon style="font-size:16px;width:16px;height:16px;">close</mat-icon>
         </button>
       </div>
       <div class="cliente-controls" *ngIf="!isMobileView">
@@ -419,7 +430,14 @@ export interface OrdenEnEspera {
           <div class="item-info">
             <div class="item-name-row">
               <span class="item-name">{{ item.producto.nombre }}</span>
-              <span class="item-code" *ngIf="item.presentacion">{{ item.presentacion.nombre }} x{{ item.presentacion.factor_unidad_base | number:'1.0-6' }}</span>
+              <select class="presentation-select" *ngIf="!item.esComponenteAuto && (item.producto.presentaciones?.length || 0) > 1"
+                [ngModel]="item.presentacion?.id"
+                (ngModelChange)="cambiarPresentacionCarrito(item, $event)">
+                <option *ngFor="let pres of item.producto.presentaciones" [value]="pres.id">
+                  {{ pres.nombre }} · x{{ pres.factor_unidad_base | number:'1.0-6' }} · Bs {{ pres.precio_venta | number:'1.2-2' }}
+                </option>
+              </select>
+              <span class="item-code" *ngIf="item.presentacion && (item.producto.presentaciones?.length || 0) <= 1">{{ item.presentacion.nombre }} x{{ item.presentacion.factor_unidad_base | number:'1.0-6' }}</span>
               <span class="item-code" *ngIf="item.esComponenteAuto">Incluido</span>
               <!-- Nota inline para productos de venta libre -->
               <div class="nota-wrap" *ngIf="item.producto.controlar_stock === false">
@@ -596,11 +614,20 @@ export interface OrdenEnEspera {
 </div>
 
 <button class="mobile-cart-bar" *ngIf="isMobileView && !mobileCartOpen" (click)="openMobileCart()">
-  <span class="mobile-cart-bar__left">
-    <mat-icon>shopping_cart</mat-icon>
-    <span>{{ carrito.length }} producto{{ carrito.length !== 1 ? 's' : '' }}</span>
-  </span>
-  <span class="mobile-cart-bar__right">Bs {{ total | number:'1.2-2' }}</span>
+  <ng-container *ngIf="mobileCartFeedback; else mobileCartSummary">
+    <span class="mobile-cart-bar__left mobile-cart-bar__feedback">
+      <mat-icon>check_circle</mat-icon>
+      <span>{{ mobileCartFeedback }}</span>
+    </span>
+  </ng-container>
+  <ng-template #mobileCartSummary>
+    <span class="mobile-cart-bar__left">
+      <mat-icon>shopping_cart</mat-icon>
+      <span>{{ carrito.length }} producto{{ carrito.length !== 1 ? 's' : '' }}</span>
+    </span>
+    <span class="mobile-cart-bar__right">Bs {{ total | number:'1.2-2' }}</span>
+    <mat-icon class="mobile-cart-bar__chevron">keyboard_arrow_up</mat-icon>
+  </ng-template>
 </button>
 
 <div class="keypad-overlay" *ngIf="showNumericPad" (click)="closeNumericPad()">
@@ -919,24 +946,69 @@ export interface OrdenEnEspera {
       <div class="cobrar-pago">
         <span class="cobrar-label">Método de pago</span>
         <div class="pago-icons">
-          <button class="pago-icon-btn" [class.active]="metodoPago === 'efectivo'" (click)="seleccionarMetodoPago('efectivo')" title="Efectivo" [disabled]="!canVender()">
+          <button class="pago-icon-btn" [class.active]="!!getLineaPago('efectivo')" (click)="seleccionarMetodoPago('efectivo')" title="Efectivo" [disabled]="!canVender()">
             <mat-icon>payments</mat-icon>
           </button>
-          <button class="pago-icon-btn" [class.active]="metodoPago === 'tarjeta'" (click)="seleccionarMetodoPago('tarjeta')" title="Tarjeta" [disabled]="!canVender()">
+          <button class="pago-icon-btn" [class.active]="!!getLineaPago('tarjeta')" (click)="seleccionarMetodoPago('tarjeta')" title="Tarjeta" [disabled]="!canVender()">
             <mat-icon>credit_card</mat-icon>
           </button>
-          <button class="pago-icon-btn" [class.active]="metodoPago === 'qr'" (click)="seleccionarMetodoPago('qr')" title="QR" [disabled]="!canVender()">
+          <button class="pago-icon-btn" [class.active]="!!getLineaPago('qr')" (click)="seleccionarMetodoPago('qr')" title="QR" [disabled]="!canVender()">
             <mat-icon>qr_code</mat-icon>
           </button>
-          <button class="pago-icon-btn" [class.active]="metodoPago === 'transferencia'" (click)="seleccionarMetodoPago('transferencia')" title="Transferencia" [disabled]="!canVender()">
+          <button class="pago-icon-btn" [class.active]="!!getLineaPago('transferencia')" (click)="seleccionarMetodoPago('transferencia')" title="Transferencia" [disabled]="!canVender()">
             <mat-icon>account_balance</mat-icon>
           </button>
         </div>
+        <p class="pago-hint" *ngIf="pagos.length === 0">Elige un método de pago.</p>
       </div>
 
-      <div class="cobrar-recibido" *ngIf="metodoPago === 'efectivo'">
+      <!-- Modo simple (un solo método, cubre el total completo): sin editor de
+           montos — nada que dividir todavía. Referencia opcional solo para
+           métodos digitales (efectivo no la necesita). -->
+      <div class="pago-referencia-simple" *ngIf="!modoDividido && pagos.length === 1 && pagos[0].metodo !== 'efectivo'">
+        <input type="text" class="pago-linea-referencia" placeholder="Referencia / N° de operación (opcional)"
+          [ngModel]="pagos[0].referencia"
+          (ngModelChange)="actualizarReferenciaLineaPago(pagos[0].id, $event)"
+          [disabled]="!canVender()">
+      </div>
+
+      <button type="button" class="split-toggle-link" *ngIf="!modoDividido && pagos.length >= 1" (click)="activarModoDividido()">
+        <mat-icon>call_split</mat-icon> Dividir en más de un método de pago
+      </button>
+
+      <!-- Modo dividido: el cajero pidió explícitamente separar el cobro en
+           varias líneas — recién ahí tiene sentido mostrar montos editables. -->
+      <div class="pagos-lineas" *ngIf="modoDividido">
+        <div class="pago-linea" *ngFor="let p of pagos">
+          <span class="pago-linea-metodo">{{ p.metodo | uppercase }}</span>
+          <input type="number" class="pago-linea-monto" min="0" step="0.01"
+            [ngModel]="p.monto"
+            (ngModelChange)="actualizarMontoLineaPago(p.id, $event)"
+            [disabled]="!canVender()">
+          <input type="text" class="pago-linea-referencia" placeholder="Referencia (opcional)"
+            [ngModel]="p.referencia"
+            (ngModelChange)="actualizarReferenciaLineaPago(p.id, $event)"
+            [disabled]="!canVender()">
+          <button type="button" class="pago-linea-quitar" (click)="quitarLineaPago(p.id)" [disabled]="!canVender()">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+        <div class="pago-saldo" [class.completo]="saldoPendiente() === 0" [class.excedido]="totalPagado() > total + 0.01">
+          <span *ngIf="saldoPendiente() > 0">Falta cubrir: Bs {{ saldoPendiente() | number:'1.2-2' }}</span>
+          <span *ngIf="saldoPendiente() === 0 && totalPagado() <= total + 0.01">Total cubierto</span>
+          <span *ngIf="totalPagado() > total + 0.01">Los pagos superan el total</span>
+        </div>
+        <button type="button" class="split-toggle-link" (click)="desactivarModoDividido()">
+          <mat-icon>call_merge</mat-icon> Volver a un solo método
+        </button>
+      </div>
+
+      <!-- Recibido/cambio: siempre visible cuando hay una línea en efectivo,
+           en cualquiera de los dos modos — es el único campo numérico propio
+           de efectivo, sin un "monto" redundante compitiendo al lado. -->
+      <div class="cobrar-recibido" *ngIf="lineaEfectivo()">
         <div class="recibido-row">
-          <label>Recibido</label>
+          <label>Recibido (efectivo)</label>
           <input type="number"
             [ngModel]="montoRecibido ?? ''"
             (ngModelChange)="montoRecibido = $event ? +$event : null; calcularCambio()"
@@ -955,10 +1027,10 @@ export interface OrdenEnEspera {
             Bs {{ monto | number:'1.0-2' }}
           </button>
         </div>
-        <div class="cambio-row" *ngIf="montoRecibido">
+        <div class="cambio-row">
           <span class="cambio-label">Cambio</span>
-          <span class="cambio-valor" [class.negativo]="cambioCalc() < 0">
-            Bs {{ cambioCalc() < 0 ? '— Monto insuficiente' : (cambioCalc() | number:'1.2-2') }}
+          <span class="cambio-valor" [class.negativo]="(montoRecibido ?? 0) < montoEfectivoTotal()">
+            Bs {{ (montoRecibido ?? 0) < montoEfectivoTotal() ? '— Monto insuficiente' : (cambioCalc() | number:'1.2-2') }}
           </span>
         </div>
       </div>
@@ -968,7 +1040,7 @@ export interface OrdenEnEspera {
     <div class="modal-footer cobrar-footer">
       <button class="btn-cancel" (click)="showCobrarModal = false">Cancelar</button>
       <button class="btn-confirmar-cobro"
-        [disabled]="!canVender() || carrito.length === 0 || (metodoPago === 'efectivo' && (montoRecibido ?? 0) < total)"
+        [disabled]="!canVender() || carrito.length === 0 || saldoPendiente() > 0 || (montoEfectivoTotal() > 0 && (montoRecibido ?? 0) < montoEfectivoTotal())"
         (click)="confirmarCobro()">
         <mat-icon>check_circle</mat-icon>
         COBRAR Bs {{ total | number:'1.2-2' }}
@@ -992,7 +1064,6 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private posSessionService = inject(PosSessionService);
   private syncStatus = inject(SyncStatusService);
   private dialog = inject(MatDialog);
-  private snackBar = inject(MatSnackBar);
   private reportingService = inject(ReportingService);
   public authService = inject(AuthService);
   private route = inject(ActivatedRoute);
@@ -1004,6 +1075,15 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private posSessionSyncing = false;
   private restoredLocalCartWithItems = false;
   private correccionPrecargada = false;
+  private correccionVentaId: string | null = null;
+  private correccionMotivo: string | null = null;
+  private correccionSolicitudId: string | null = null;
+  intercambioVentaId: string | null = null;
+  private intercambioMotivo: string | null = null;
+  private intercambioSolicitudId: string | null = null;
+  private intercambioSucursalId: string | null = null;
+  intercambioCreditoTotal = 0;
+  private intercambioDevolucionDetalles: any[] = [];
   private posSessionSubs: Subscription[] = [];
   private syncRefreshSub: Subscription | null = null;
   private wsSubs: Subscription[] = [];
@@ -1017,8 +1097,10 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
 
   backendUrl = '';
   coloresPredeterminados = ['Beige', 'Perlado', 'Aluminio', 'Gris', 'Plateado', 'Bronce', 'Blanco', 'Negro', 'Rojo', 'Azul', 'Amarillo', 'Verde'];
-  isMobileView = typeof window !== 'undefined' ? window.innerWidth <= 900 : false;
+  isMobileView = typeof window !== 'undefined' ? window.innerWidth <= 767 : false;
   mobileCartOpen = false;
+  mobileCartFeedback: string | null = null;
+  private mobileCartFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   showNumericPad = false;
   numericPadValue = '';
   numericPadTarget: NumericPadTarget | null = null;
@@ -1042,7 +1124,7 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
 
   private syncViewport() {
     const wasMobile = this.isMobileView;
-    this.isMobileView = typeof window !== 'undefined' ? window.innerWidth <= 900 : false;
+    this.isMobileView = typeof window !== 'undefined' ? window.innerWidth <= 767 : false;
     if (!this.isMobileView) {
       this.mobileCartOpen = false;
       this.detenerScannerMovil();
@@ -1083,6 +1165,35 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     p.presentacionSeleccionadaId = presentacionId;
     const pres = this.presentacionSeleccionada(p);
     p.precio = Number(pres?.precio_venta) || 0;
+  }
+
+  cambiarPresentacionCarrito(item: CarritoItem, presentacionId: string) {
+    const presentacion = (item.producto.presentaciones || []).find(p => p.id === presentacionId);
+    if (!presentacion || presentacion.id === item.presentacion?.id) return;
+    if (this.carrito.some(otra => otra !== item && otra.producto.id === item.producto.id && otra.presentacion?.id === presentacion.id)) {
+      this.mostrarToast('Esa presentación ya está en el carrito', 'warning');
+      return;
+    }
+    const cantidadBase = Number((item.cantidad * Number(presentacion.factor_unidad_base || 1)).toFixed(6));
+    const solicitadoOtrasLineas = this.carrito
+      .filter(otra => otra !== item && otra.producto.id === item.producto.id)
+      .reduce((total, otra) => total + this.cantidadBaseItem(otra), 0);
+    if (item.producto.controlar_stock !== false && solicitadoOtrasLineas + cantidadBase > item.producto.stock) {
+      this.mostrarToast('Stock insuficiente para esa presentación', 'warning');
+      return;
+    }
+    item.presentacion = presentacion;
+    item.producto.presentacionSeleccionadaId = presentacion.id;
+    item.cantidadBase = cantidadBase;
+    item.precioUnitario = Number(presentacion.precio_venta || 0);
+    item.subtotal = Number((item.cantidad * item.precioUnitario).toFixed(2));
+    this.actualizarPosItem(item);
+    this.guardarEstadoCarrito();
+  }
+
+  private cantidadBaseItem(item: CarritoItem): number {
+    const factor = Number(item.presentacion?.factor_unidad_base || 1);
+    return Number((Number(item.cantidad || 0) * factor).toFixed(6));
   }
 
   descripcionPresentacion(p: Producto): string {
@@ -1248,7 +1359,18 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     return `${galones} g + ${label}`;
   }
 
+  /**
+   * Enfoca el buscador de forma programática SOLO en escritorio.
+   * En móvil eso reabriría el teclado virtual tapando la pantalla; ahí el
+   * teclado debe abrirse únicamente cuando el usuario toca el campo.
+   */
+  private focusSearchInput(delay = 100) {
+    if (this.isMobileView) return;
+    setTimeout(() => this.searchInput?.nativeElement.focus(), delay);
+  }
+
   focusLiquidEditor(productId: string) {
+    if (this.isMobileView) return;
     if (this.liquidFocusTimer) clearTimeout(this.liquidFocusTimer);
     this.liquidFocusTimer = setTimeout(() => {
       const selector = `[data-liquid-product-id="${productId}"] .qty-gallon-input`;
@@ -1329,6 +1451,12 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   searchFocused = false;
   categoriaSeleccionada = 'todos';
   metodoPago = 'efectivo';
+  pagos: { id: number; metodo: string; monto: number; referencia?: string }[] = [];
+  private pagoLineaSeq = 0;
+  /** true solo cuando el cajero pidió explícitamente dividir el cobro en
+   * más de un método — recién ahí tiene sentido mostrar montos editables
+   * por línea. En modo simple, un método cubre el total sin más fricción. */
+  modoDividido = false;
  descuento: number | null = null;
   descuentoInput = '';
   descuentoInputFocused = false;
@@ -1443,7 +1571,7 @@ productos = signal<Producto[]>([]);
     this.loadData();
     this.cargarOrdenesEnEspera();
     this.resetVenta();
-    setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
+    this.focusSearchInput(150);
     this.syncRefreshSub = this.syncStatus.refreshRequested$.subscribe(() => this.refrescarDesdeNavbar());
     this.clienteSearchSub = this.clienteSearch.valueChanges.pipe(
       debounceTime(300),
@@ -1486,6 +1614,7 @@ productos = signal<Producto[]>([]);
     if (this._scannerRemoteTimer) clearInterval(this._scannerRemoteTimer);
     if (this.toastTimer) clearTimeout(this.toastTimer);
     if (this.toastShowTimer) clearTimeout(this.toastShowTimer);
+    if (this.mobileCartFeedbackTimer) clearTimeout(this.mobileCartFeedbackTimer);
     this.detenerScannerMovil();
     this.detenerCamara();
   }
@@ -1569,7 +1698,7 @@ productos = signal<Producto[]>([]);
               color: p.color || '#888888',
               precio: Number(seleccionada?.precio_venta) || 0,
               costo: Number(p.precio_compra) || 0,
-              stock: Number(comercial.stock_base) || 0,
+              stock: Number(comercial.stock_disponible_base ?? comercial.stock_base) || 0,
               categoria: p.categoria?.nombre || 'Sin categoría',
               color_pastel: p.categoria?.color_pastel || null,
               categoria_id: p.categoria_id,
@@ -1592,6 +1721,7 @@ productos = signal<Producto[]>([]);
             this.actualizarConteoCategorias(prods);
             this.clientes.set(clientes || []);
             this.corregirPrecarga();
+            this.intercambioPrecarga();
             this.restaurarEstadoCarrito();
             this.iniciarPosSessionCompartida();
             this.loading.set(false);
@@ -1617,6 +1747,10 @@ productos = signal<Producto[]>([]);
     try {
       const data = JSON.parse(raw);
 
+      this.correccionVentaId = data.venta_id || null;
+      this.correccionMotivo = data.motivo || null;
+      this.correccionSolicitudId = data.solicitud_id || null;
+
       if (data.cliente) {
         this.clienteSeleccionado = data.cliente;
       }
@@ -1641,9 +1775,12 @@ productos = signal<Producto[]>([]);
           unidad: 'L',
           controlar_stock: false,
         } as Producto;
+        const presentacion = prod.presentaciones?.find(x => x.id === d.presentacion_id) || null;
         return {
           producto: prod,
-          cantidad: d.cantidad,
+          presentacion,
+          cantidad: Number(d.cantidad_presentacion ?? d.cantidad),
+          cantidadBase: Number(d.cantidad_base) || undefined,
           precioUnitario: d.precioUnitario,
           subtotal: d.subtotal,
           costoUnitario: 0,
@@ -1658,8 +1795,30 @@ productos = signal<Producto[]>([]);
       console.error('Error precargando corrección:', e);
     }
     this.correccionPrecargada = this.carrito.length > 0;
+    if (!this.correccionPrecargada) {
+      this.correccionVentaId = null;
+      this.correccionMotivo = null;
+      this.correccionSolicitudId = null;
+    }
     this.restoredLocalCartWithItems = this.carrito.length > 0;
     this.guardarEstadoCarrito();
+  }
+
+  private intercambioPrecarga() {
+    const raw = sessionStorage.getItem('intercambio_venta');
+    if (!raw) return;
+    sessionStorage.removeItem('intercambio_venta');
+    try {
+      const data = JSON.parse(raw);
+      this.intercambioVentaId = data.venta_id || null;
+      this.intercambioMotivo = data.motivo || null;
+      this.intercambioSolicitudId = data.solicitud_id || null;
+      this.intercambioSucursalId = data.sucursal_id || null;
+      this.intercambioCreditoTotal = Number(data.credito_total || 0);
+      this.intercambioDevolucionDetalles = data.devolucion_detalles || [];
+    } catch (e) {
+      console.error('Error precargando intercambio:', e);
+    }
   }
 
   private guardarEstadoCarrito() {
@@ -1896,6 +2055,7 @@ return {
       producto_id: item.producto.id,
       presentacion_id: item.presentacion?.id || item.producto.presentacionSeleccionadaId || null,
       cantidad: item.cantidad,
+      cantidad_presentacion: item.cantidad,
       costo_unitario: item.costoUnitario || 0,
       precio_unitario: item.precioUnitario,
       subtotal: item.subtotal,
@@ -1906,6 +2066,23 @@ return {
       producto_principal_id: item.productoPrincipalId || null,
       componente_desemparejado: item.componenteDesemparejado || false,
       line_id: item.lineId,
+    };
+  }
+
+  private ventaDetallePayload(item: CarritoItem) {
+    return {
+      producto_id: item.producto.id,
+      presentacion_id: item.presentacion?.id || item.producto.presentacionSeleccionadaId || null,
+      cantidad: item.cantidad,
+      cantidad_presentacion: item.cantidad,
+      costo_unitario: item.costoUnitario,
+      precio_unitario: item.precioUnitario,
+      subtotal: item.subtotal,
+      nota_adicional: this.getNotaVentaItem(item),
+      codigo_manual: item.codigo_manual || undefined,
+      es_componente_auto: item.esComponenteAuto || false,
+      producto_principal_id: item.productoPrincipalId || undefined,
+      componente_desemparejado: item.componenteDesemparejado || false,
     };
   }
 
@@ -2062,15 +2239,37 @@ return {
     if (this.categoriaSeleccionada !== 'todos')
       // Bug 2 fix: comparar categoria_id (UUID) en vez de categoria (nombre)
       lista = lista.filter(p => p.categoria_id && p.categoria_id.toLowerCase() === this.categoriaSeleccionada.toLowerCase());
-    if (this.busqueda.trim()) {
-      const b = this.busqueda.toLowerCase();
-      lista = lista.filter(p =>
-        p.nombre.toLowerCase().includes(b) ||
-        p.codigo.toLowerCase().includes(b) ||
-        (p.codigo_barras || '').toLowerCase().includes(b)
-      );
+    const b = this.busqueda.trim().toLowerCase();
+    if (b) {
+      lista = lista
+        .filter(p =>
+          p.nombre.toLowerCase().includes(b) ||
+          p.codigo.toLowerCase().includes(b) ||
+          (p.codigo_barras || '').toLowerCase().includes(b)
+        )
+        // Ordenar por relevancia: código/barras exacto primero, luego prefijos,
+        // luego coincidencia dentro del nombre. Así productosFiltrados[0] es
+        // realmente "el de mayor coincidencia" (Enter agrega ése).
+        .sort((x, y) => {
+          const rx = this.puntajeRelevancia(x, b);
+          const ry = this.puntajeRelevancia(y, b);
+          if (rx !== ry) return rx - ry;
+          return x.nombre.length - y.nombre.length || x.nombre.localeCompare(y.nombre);
+        });
     }
     return lista;
+  }
+
+  private puntajeRelevancia(p: Producto, b: string): number {
+    const cod = (p.codigo || '').toLowerCase();
+    const bar = (p.codigo_barras || '').toLowerCase();
+    const nom = (p.nombre || '').toLowerCase();
+    if (cod === b || bar === b) return 0;
+    if (cod.startsWith(b) || bar.startsWith(b)) return 1;
+    if (nom.startsWith(b)) return 2;
+    if (nom.split(/[\s\-/]+/).some(w => w.startsWith(b))) return 3;
+    if (nom.includes(b)) return 4;
+    return 5;
   }
 
   get categoriaActualNombre(): string {
@@ -2178,7 +2377,8 @@ return {
       if (this.esProductoLiquido(p) && !this.usaConversionUnidad(p)) this.focusLiquidEditor(p.id);
       this.actualizarPosItem(item);
       this.sincronizarComponentesVenta(item);
-      setTimeout(() => this.searchInput?.nativeElement.focus(), 50);
+      this.showMobileCartAddedFeedback(item);
+      this.focusSearchInput(50);
     } else {
       const cantidadInicial = this.getPasoCantidad(p);
       if (!this.tieneStockDisponible(p, cantidadInicial)) {
@@ -2198,9 +2398,31 @@ return {
       if (this.esProductoLiquido(p) && !this.usaConversionUnidad(p)) this.focusLiquidEditor(p.id);
       this.crearPosItem(nuevoItem);
       this.sincronizarComponentesVenta(nuevoItem);
-      setTimeout(() => this.searchInput?.nativeElement.focus(), 50);
+      this.showMobileCartAddedFeedback(nuevoItem);
+      this.focusSearchInput(50);
     }
     this.guardarEstadoCarrito();
+  }
+
+  private showMobileCartAddedFeedback(item: CarritoItem) {
+    if (!this.isMobileView) return;
+    const nombre = item.producto.nombre || item.producto.codigo || 'Producto';
+    const cantidad = this.formatCantidadCorta(item.cantidad);
+    this.mobileCartFeedback = `${nombre} añadido · ${cantidad} x Bs ${Number(item.precioUnitario || 0).toFixed(2)}`;
+    if (this.mobileCartFeedbackTimer) clearTimeout(this.mobileCartFeedbackTimer);
+    this.mobileCartFeedbackTimer = setTimeout(() => {
+      this.mobileCartFeedback = null;
+      this.mobileCartFeedbackTimer = null;
+    }, 1800);
+  }
+
+  private formatCantidadCorta(cantidad: number): string {
+    return Number.isInteger(cantidad) ? String(cantidad) : Number(cantidad.toFixed(3)).toString();
+  }
+
+  private vibrateScanSuccess() {
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+    navigator.vibrate(35);
   }
 
   cambiarCantidad(item: CarritoItem, delta: number) {
@@ -2400,36 +2622,117 @@ return {
     this.mobileCartOpen = !this.mobileCartOpen;
   }
 
+  // ── Líneas de pago (pago dividido) ──
+  totalPagado(): number {
+    return Number(this.pagos.reduce((s, p) => s + (p.monto || 0), 0).toFixed(2));
+  }
+
+  saldoPendiente(): number {
+    return Number(Math.max(0, this.total - this.totalPagado()).toFixed(2));
+  }
+
+  lineaEfectivo(): { id: number; metodo: string; monto: number; referencia?: string } | undefined {
+    return this.pagos.find(p => p.metodo === 'efectivo');
+  }
+
+  /** Suma de todas las líneas en efectivo — puede haber más de una si el
+   * cajero divide manualmente (poco común, pero soportado igual que QR). */
+  montoEfectivoTotal(): number {
+    return Number(this.pagos.filter(p => p.metodo === 'efectivo').reduce((s, p) => s + (p.monto || 0), 0).toFixed(2));
+  }
+
+  getLineaPago(metodo: string): { id: number; metodo: string; monto: number; referencia?: string } | undefined {
+    return this.pagos.find(p => p.metodo === metodo);
+  }
+
+  /** Modo simple (default): el método elegido reemplaza cualquier otro y
+   * cubre el total completo — un clic, igual que antes de soportar pagos
+   * mixtos. Modo dividido (activado explícitamente): cada clic agrega una
+   * línea nueva del método con el saldo restante, permitiendo varias líneas
+   * del mismo método (ej. 2-3 QR de cuentas distintas). Para quitar una
+   * línea en modo dividido se usa su botón de basurero individual. */
   seleccionarMetodoPago(metodo: string) {
-    this.metodoPago = metodo;
-    if (metodo !== 'efectivo') {
-      this.montoRecibido = null;
+    if (!this.modoDividido) {
+      const referenciaPrevia = this.pagos.length === 1 && this.pagos[0].metodo === metodo ? this.pagos[0].referencia : undefined;
+      this.pagos = [{ id: ++this.pagoLineaSeq, metodo, monto: this.total, referencia: referenciaPrevia }];
+      this.metodoPago = metodo;
+      this.montoRecibido = metodo === 'efectivo' ? this.total : null;
       this.guardarEstadoCarrito();
       this.actualizarMetaPosSession();
       return;
     }
-    if ((this.montoRecibido ?? 0) < this.total) {
-      this.montoRecibido = this.total;
+    const pendiente = this.saldoPendiente();
+    if (pendiente <= 0) {
+      this.mostrarToast('El total ya está cubierto. Quita o ajusta otra línea de pago primero.', 'error');
+      return;
+    }
+    this.pagos.push({ id: ++this.pagoLineaSeq, metodo, monto: pendiente });
+    this.metodoPago = 'mixto';
+    if (metodo === 'efectivo') {
+      this.montoRecibido = this.montoEfectivoTotal();
     }
     this.guardarEstadoCarrito();
     this.actualizarMetaPosSession();
   }
 
+  activarModoDividido() {
+    this.modoDividido = true;
+  }
+
+  /** Vuelve al modo simple: colapsa todas las líneas en una sola (el primer
+   * método que estuviera activo, o efectivo) cubriendo el total completo. */
+  desactivarModoDividido() {
+    this.modoDividido = false;
+    const metodo = this.pagos[0]?.metodo || 'efectivo';
+    this.pagos = [{ id: ++this.pagoLineaSeq, metodo, monto: this.total }];
+    this.metodoPago = metodo;
+    this.montoRecibido = metodo === 'efectivo' ? this.total : null;
+    this.guardarEstadoCarrito();
+    this.actualizarMetaPosSession();
+  }
+
+  actualizarMontoLineaPago(id: number, valor: number) {
+    const p = this.pagos.find(x => x.id === id);
+    if (!p) return;
+    p.monto = Math.max(0, Number(valor) || 0);
+    // Al cambiar el monto de una línea en efectivo (subir o bajar), el
+    // "recibido" vuelve a seguir la suma — evita un vuelto sin sentido si se
+    // achica la porción en efectivo después de haber quedado precargada.
+    if (p.metodo === 'efectivo') {
+      this.montoRecibido = this.montoEfectivoTotal();
+    }
+  }
+
+  actualizarReferenciaLineaPago(id: number, valor: string) {
+    const p = this.pagos.find(x => x.id === id);
+    if (!p) return;
+    p.referencia = (valor || '').trim() || undefined;
+  }
+
+  quitarLineaPago(id: number) {
+    const eraEfectivo = this.pagos.find(p => p.id === id)?.metodo === 'efectivo';
+    this.pagos = this.pagos.filter(p => p.id !== id);
+    if (eraEfectivo) this.montoRecibido = this.montoEfectivoTotal() || null;
+    this.metodoPago = this.pagos.length === 1 ? this.pagos[0].metodo : (this.pagos.length > 1 ? 'mixto' : 'efectivo');
+  }
+
   setMontoRecibido(monto: number) {
     this.montoRecibido = Number(monto.toFixed(2));
+    const minimo = this.montoEfectivoTotal();
+    if (this.montoRecibido < minimo) this.montoRecibido = minimo;
   }
 
   getMontosRapidos(): number[] {
-    const total = this.total;
-    if (!total) return [];
+    const base = this.montoEfectivoTotal();
+    if (!base) return [];
 
-    const next5 = Math.ceil(total / 5) * 5;
-    const next10 = Math.ceil(total / 10) * 10;
-    const plus20 = total + 20;
-    const plus50 = total + 50;
+    const next5 = Math.ceil(base / 5) * 5;
+    const next10 = Math.ceil(base / 10) * 10;
+    const plus20 = base + 20;
+    const plus50 = base + 50;
 
     return Array.from(new Set([
-      Number(total.toFixed(2)),
+      Number(base.toFixed(2)),
       Number(next5.toFixed(2)),
       Number(next10.toFixed(2)),
       Number(plus20.toFixed(2)),
@@ -2465,6 +2768,28 @@ return {
 
   onBuscarInput() {
     // El search ya filtra productosFiltrados computed
+  }
+
+  /**
+   * Enter en el buscador: agrega el producto de mayor coincidencia
+   * (productosFiltrados ya viene ordenado por relevancia) y limpia el campo.
+   */
+  agregarPrimerResultado() {
+    const q = this.busqueda.trim();
+    if (!q) return;
+    const lista = this.productosFiltrados;
+    if (lista.length === 0) {
+      this.mostrarToast(`Sin resultados para "${q}"`, 'error');
+      return;
+    }
+    const p = lista[0];
+    const unidadesAntes = this.carrito.reduce((n, c) => n + (c.cantidad || 0), 0);
+    this.agregarAlCarrito(p);
+    // Solo limpiar el buscador si realmente se agregó algo (p. ej. no si estaba
+    // sin stock: en ese caso agregarAlCarrito ya mostró el motivo y conviene
+    // dejar el término para reintentar/editar).
+    const unidadesDespues = this.carrito.reduce((n, c) => n + (c.cantidad || 0), 0);
+    if (unidadesDespues > unidadesAntes) this.busqueda = '';
   }
 
   private _scannerBuf = '';
@@ -2600,9 +2925,10 @@ return {
             found.presentaciones = comercial.presentaciones;
             found.presentacionSeleccionadaId = pres.id;
             found.precio = Number(pres.precio_venta) || 0;
-            found.stock = Number(comercial.stock_base) || found.stock || 0;
+            found.stock = Number(comercial.stock_disponible_base ?? comercial.stock_base) || found.stock || 0;
           }
           this.agregarAlCarrito(found);
+          this.vibrateScanSuccess();
           this.busqueda = '';
           this.mostrarToast(`Escaneado: ${found.nombre}${pres ? ' · ' + pres.nombre : ''}`, 'check_circle');
         },
@@ -2633,6 +2959,7 @@ return {
 
     if (found) {
       this.agregarAlCarrito(found);
+      this.vibrateScanSuccess();
       this.busqueda = '';
       this.mostrarToast(`Escaneado: ${found.nombre}`, 'check_circle');
     } else {
@@ -2808,6 +3135,35 @@ return {
     });
   }
 
+  /** Valida que los pagos cubran el total exacto y que, si hay línea en
+   * efectivo, lo recibido alcance esa línea. Devuelve un mensaje de error o
+   * null si está todo bien. */
+  private validarPagos(): string | null {
+    if (this.pagos.length === 0) return 'Selecciona al menos un método de pago';
+    const pendiente = this.saldoPendiente();
+    if (pendiente > 0) return `Falta cubrir Bs ${pendiente.toFixed(2)}`;
+    if (this.totalPagado() > this.total + 0.01) return 'Los pagos superan el total a cobrar';
+    const montoEfectivo = this.montoEfectivoTotal();
+    if (montoEfectivo > 0 && (this.montoRecibido ?? 0) < montoEfectivo) return 'Monto recibido insuficiente';
+    return null;
+  }
+
+  private resumenPagosTexto(): string {
+    if (this.pagos.length <= 1) return this.metodoPago.toUpperCase();
+    return this.pagos.map(p => `${p.metodo.toUpperCase()} Bs ${p.monto.toFixed(2)}`).join(' + ');
+  }
+
+  /** Igual que resumenPagosTexto() pero a partir de una venta ya guardada
+   * (respuesta del backend), para tickets/recibos post-venta. */
+  private formatMetodoPagoVenta(detalle: any): string {
+    const pagos: { metodo_pago: string; monto: number; referencia?: string }[] = detalle?.pagos || [];
+    if (pagos.length === 0) return (detalle?.metodo_pago || 'efectivo').toUpperCase();
+    const fmt = (p: { metodo_pago: string; monto: number; referencia?: string }) =>
+      `${p.metodo_pago.toUpperCase()}${p.referencia ? ' (Ref: ' + p.referencia + ')' : ''}`;
+    if (pagos.length === 1) return fmt(pagos[0]);
+    return pagos.map(p => `${fmt(p)} Bs ${Number(p.monto).toFixed(2)}`).join(' + ');
+  }
+
   cobrar() {
     if (this.carrito.length === 0) return;
     const clienteNombre = this.getClienteNombre();
@@ -2815,8 +3171,9 @@ return {
     const recibido = this.montoRecibido ?? 0;
     const cambioValue = this.cambioCalc();
 
-    if (this.metodoPago === 'efectivo' && recibido < total) {
-      this.mostrarToast('Monto insuficiente', 'error');
+    const error = this.validarPagos();
+    if (error) {
+      this.mostrarToast(error, 'error');
       return;
     }
 
@@ -2825,7 +3182,7 @@ return {
         width: '460px',
         data: {
           title: 'Confirmar venta',
-          message: `Cliente: ${clienteNombre}\nTotal: Bs ${total.toFixed(2)}\nRecibido: Bs ${recibido.toFixed(2)}\nCambio: Bs ${cambioValue.toFixed(2)}\nMétodo: ${this.metodoPago.toUpperCase()}`,
+          message: `Cliente: ${clienteNombre}\nTotal: Bs ${total.toFixed(2)}\nRecibido: Bs ${recibido.toFixed(2)}\nCambio: Bs ${cambioValue.toFixed(2)}\nMétodo: ${this.resumenPagosTexto()}`,
           confirmText: 'Cobrar',
           icon: 'point_of_sale'
         }
@@ -2841,17 +3198,21 @@ return {
 
   abrirCobrarModal() {
     if (this.carrito.length === 0) return;
-    if (this.metodoPago === 'efectivo' && (this.montoRecibido ?? 0) < this.total) {
+    if (this.pagos.length === 0 && this.total > 0) {
+      // Comodidad: precarga efectivo por el total completo, como antes —
+      // el flujo de un solo método sigue siendo un solo click para confirmar.
+      this.pagos = [{ id: ++this.pagoLineaSeq, metodo: 'efectivo', monto: this.total }];
+      this.metodoPago = 'efectivo';
       this.montoRecibido = this.total;
-      this.calcularCambio();
     }
     this.showCobrarModal = true;
   }
 
   confirmarCobro() {
     if (this.carrito.length === 0) return;
-    if (this.metodoPago === 'efectivo' && (this.montoRecibido ?? 0) < this.total) {
-      this.mostrarToast('Monto insuficiente', 'error');
+    const error = this.validarPagos();
+    if (error) {
+      this.mostrarToast(error, 'error');
       return;
     }
     this.showCobrarModal = false;
@@ -3271,12 +3632,23 @@ ${cliente ? `
     }
     this.descuentoTipo = 'bs';
     this.montoRecibido = null;
+    this.pagos = [];
+    this.modoDividido = false;
     this.clienteSeleccionado = null;
     this.clienteSearch.setValue('', { emitEvent: false });
     this.numeroOrden = '';
     this.mobileClientConfirmed = false;
     this.clienteSincronizadoDelServidor = null;
     this.correccionPrecargada = false;
+    this.correccionVentaId = null;
+    this.correccionMotivo = null;
+    this.correccionSolicitudId = null;
+    this.intercambioVentaId = null;
+    this.intercambioMotivo = null;
+    this.intercambioSolicitudId = null;
+    this.intercambioSucursalId = null;
+    this.intercambioCreditoTotal = 0;
+    this.intercambioDevolucionDetalles = [];
     if (sessionToCancel?.id) {
       this.posSessionService.cancel(sessionToCancel.id).subscribe({
         next: () => this.recargarPosSession(),
@@ -3288,7 +3660,7 @@ ${cliente ? `
   nuevaVenta() {
     this.resetVenta();
     this.filterPersistence.clear(this.carritoStorageKey());
-    setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
+    this.focusSearchInput(150);
   }
 
   confirmarCliente(cliente: Cliente | null) {
@@ -3396,7 +3768,7 @@ ${cliente ? `
   <div class="line"></div>
   <div class="row total"><span>TOTAL A COBRAR:</span><span>Bs ${this.total.toFixed(2)}</span></div>
   <div class="line"></div>
-  <div class="row"><span>Método:</span><span>${this.escapeHtml(this.metodoPago.toUpperCase())}</span></div>
+  <div class="row"><span>Método:</span><span>${this.escapeHtml(this.resumenPagosTexto())}</span></div>
   <div class="row"><span>Recibido:</span><span>Bs ${Number(this.montoRecibido ?? 0).toFixed(2)}</span></div>
   <div class="row"><span>Cambio:</span><span>Bs ${this.cambioCalc().toFixed(2)}</span></div>
   <div class="line"></div>
@@ -3404,7 +3776,7 @@ ${cliente ? `
 </body></html>`;
 
     const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); w.print(); }
+    if (w) { w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300); }
   }
 
   // === BÚSQUEDA DE CLIENTES ===
@@ -3449,15 +3821,20 @@ ${cliente ? `
     // Pre-venta: verificar stock suficiente para cada producto
     const productosSinStock: string[] = [];
     const productosStockBajo: { nombre: string; disponible: number; solicitado: number }[] = [];
+    const solicitadoPorProducto = new Map<string, number>();
     for (const item of this.carrito) {
       if (item.producto.controlar_stock === false) continue;
+      solicitadoPorProducto.set(item.producto.id, (solicitadoPorProducto.get(item.producto.id) || 0) + this.cantidadBaseItem(item));
+    }
+    for (const [productoId, solicitado] of solicitadoPorProducto) {
+      const item = this.carrito.find(linea => linea.producto.id === productoId)!;
       const prodActual = this.productos().find(p => p.id === item.producto.id);
       const disponible = prodActual?.stock ?? 0;
       const ident = `${item.producto.codigo} - ${item.producto.nombre}`;
-      if (disponible < item.cantidad) {
+      if (disponible < solicitado) {
         productosSinStock.push(ident);
       } else if (disponible > 0 && disponible <= 3) {
-        productosStockBajo.push({ nombre: ident, disponible, solicitado: item.cantidad });
+        productosStockBajo.push({ nombre: ident, disponible, solicitado });
       }
     }
 
@@ -3496,6 +3873,29 @@ ${cliente ? `
 
     this.loading.set(true);
 
+    const esCorreccion = !!this.correccionVentaId;
+    const esIntercambio = !!this.intercambioVentaId;
+
+    // El intercambio no pasa por el modal de cobro normal: la diferencia (si
+    // la hay, tras aplicar el crédito de la devolución) se cobra en efectivo.
+    // Una venta normal/corrección usa las líneas armadas en el modal de cobro.
+    const pagosPayload = esIntercambio
+      ? (() => {
+          const diferencia = Number((this.totalBruto - this.intercambioCreditoTotal).toFixed(2));
+          return diferencia > 0 ? [{ metodo_pago: 'efectivo', monto: diferencia, monto_recibido: diferencia }] : [];
+        })()
+      : this.pagos.map((p, idx) => ({
+          metodo_pago: p.metodo,
+          monto: p.monto,
+          // Si hay más de una línea en efectivo (caso raro), el "recibido"
+          // ingresado en el modal se atribuye solo a la primera; las demás
+          // se asumen entregadas exactas (sin vuelto propio).
+          monto_recibido: p.metodo === 'efectivo'
+            ? (this.pagos.findIndex(x => x.metodo === 'efectivo') === idx ? (this.montoRecibido ?? p.monto) : p.monto)
+            : undefined,
+          referencia: p.referencia || undefined,
+        }));
+
     const ventaData = {
       sucursal_id: sucursalId,
       // almacen_id se deriva automáticamente del lado del servidor desde la sesión de caja
@@ -3505,37 +3905,62 @@ ${cliente ? `
       descuento: this.descuento,
       descuento_tipo: this.descuentoTipo,
       metodo_pago: this.metodoPago,
-        detalles: this.carrito.map(item => ({
-          producto_id: item.producto.id,
-          cantidad: item.cantidad,
-          costo_unitario: item.costoUnitario,
-          precio_unitario: item.precioUnitario,
-          subtotal: item.subtotal,
-          nota_adicional: this.getNotaVentaItem(item),
-          codigo_manual: item.codigo_manual || undefined,
-          es_componente_auto: item.esComponenteAuto || false,
-          producto_principal_id: item.productoPrincipalId || undefined,
-          componente_desemparejado: item.componenteDesemparejado || false,
-        }))
+      pagos: pagosPayload,
+        detalles: this.carrito.map(item => this.ventaDetallePayload(item))
     };
-
     const activePosSession = this.posSession;
-    const usarCheckoutCompartido = !!activePosSession;
-    const ventaRequest$ = usarCheckoutCompartido
-      ? this.posSessionService.checkout(activePosSession!.id, activePosSession!.version)
-      : this.ventasService.createVenta(ventaData as any);
+    const usarCheckoutCompartido = !esCorreccion && !esIntercambio && !!activePosSession;
+    const ventaRequest$ = esCorreccion
+      ? this.ventasService.corregirVenta(
+          this.correccionVentaId!,
+          this.correccionMotivo || 'Corrección de venta autorizada',
+          ventaData,
+          this.correccionSolicitudId || undefined
+        ).pipe(map((response: any) => ({ ...response, id: response.venta_corregida_id, numero_nota: response.venta_corregida_numero_nota })))
+      : esIntercambio
+        ? this.ventasService.crearIntercambio(
+            this.intercambioVentaId!,
+            this.intercambioMotivo || 'Intercambio de venta',
+            {
+              venta_id: this.intercambioVentaId,
+              sucursal_id: this.intercambioSucursalId,
+              total: this.intercambioCreditoTotal,
+              motivo: this.intercambioMotivo || 'Intercambio de venta',
+              detalles: this.intercambioDevolucionDetalles,
+            },
+            ventaData,
+            this.intercambioSolicitudId || undefined
+          ).pipe(map((response: any) => ({ ...response, id: response.venta_intercambio_id, numero_nota: response.venta_intercambio_numero_nota })))
+        : usarCheckoutCompartido
+          ? this.posSessionService.checkout(activePosSession!.id, activePosSession!.version, pagosPayload)
+          : this.ventasService.createVenta(ventaData as any);
 
-    ventaRequest$.subscribe({
+    const ejecutarVenta = () => ventaRequest$.subscribe({
       next: (res) => {
         this.loading.set(false);
+        if (esCorreccion) {
+          this.correccionVentaId = null;
+          this.correccionMotivo = null;
+          this.correccionSolicitudId = null;
+        }
+        if (esIntercambio) {
+          this.intercambioVentaId = null;
+          this.intercambioMotivo = null;
+          this.intercambioSolicitudId = null;
+          this.intercambioSucursalId = null;
+          this.intercambioCreditoTotal = 0;
+          this.intercambioDevolucionDetalles = [];
+        }
         const numeroReal = String(res.numero_nota);
         const itemsAVendidos = [...this.carrito];
 
         this.productos.update(products =>
           products.map(p => {
-            const vendido = itemsAVendidos.find(i => i.producto.id === p.id);
-            if (vendido && p.controlar_stock !== false) {
-              return { ...p, stock: p.stock - this.cantidadStockRequerida(p, vendido.cantidad) };
+            const cantidadVendidaBase = itemsAVendidos
+              .filter(i => i.producto.id === p.id)
+              .reduce((total, item) => total + this.cantidadBaseItem(item), 0);
+            if (cantidadVendidaBase > 0 && p.controlar_stock !== false) {
+              return { ...p, stock: p.stock - cantidadVendidaBase };
             }
             return p;
           })
@@ -3562,13 +3987,13 @@ ${cliente ? `
             this.filterPersistence.clear(this.carritoStorageKey());
             this.resetVenta(!usarCheckoutCompartido && !!this.posSession);
             if (usarCheckoutCompartido) this.recargarPosSession();
-            setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
+            this.focusSearchInput(150);
           },
           error: () => {
             this.filterPersistence.clear(this.carritoStorageKey());
             this.resetVenta(!usarCheckoutCompartido && !!this.posSession);
             if (usarCheckoutCompartido) this.recargarPosSession();
-            setTimeout(() => this.searchInput?.nativeElement.focus(), 150);
+            this.focusSearchInput(150);
           }
         });
       },
@@ -3577,6 +4002,30 @@ ${cliente ? `
         this.mostrarToast(getErrorMessage(err, 'Error al registrar venta'), 'error');
       }
     });
+
+    if (esIntercambio) {
+      this.loading.set(false);
+      const diferencia = this.totalBruto - this.intercambioCreditoTotal;
+      const resumen = diferencia >= 0
+        ? `Cobrar diferencia: Bs ${diferencia.toFixed(2)}`
+        : `Devolver al cliente: Bs ${Math.abs(diferencia).toFixed(2)}`;
+      this.dialog.open(ConfirmDialog, {
+        width: '480px',
+        data: {
+          title: 'Confirmar intercambio',
+          message: `Devuelve productos por Bs ${this.intercambioCreditoTotal.toFixed(2)}.\nLleva productos nuevos por Bs ${this.totalBruto.toFixed(2)}.\n\n${resumen}`,
+          confirmText: 'Confirmar intercambio',
+          cancelText: 'Revisar carrito',
+          icon: 'swap_horiz',
+        }
+      }).afterClosed().subscribe(ok => {
+        if (!ok) return;
+        this.loading.set(true);
+        ejecutarVenta();
+      });
+    } else {
+      ejecutarVenta();
+    }
   }
 
   postVentaImprimir(formato: 'ticket' | 'nota') {
@@ -3607,6 +4056,8 @@ ${cliente ? `
     }
     this.descuentoTipo = 'bs';
     this.montoRecibido = null;
+    this.pagos = [];
+    this.modoDividido = false;
     this.clienteSeleccionado = null;
     this.metodoPago = 'efectivo';
     this.numeroOrden = '';
@@ -3676,7 +4127,7 @@ ${items.map((i: any) => `
   <div class="total-row grand-total"><span>TOTAL COBRADO:</span><span>Bs ${totalCobrado.toFixed(2)}</span></div>
 </div>
 <div class="divider"></div>
-<div class="info-row"><strong>Metodo:</strong><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
+<div class="info-row"><strong>Metodo:</strong><span>${this.escapeHtml(this.formatMetodoPagoVenta(detalle))}</span></div>
 <div class="footer">
   <p>Gracias por su compra!</p>
   <p><strong>Recibo sin valor fiscal</strong></p>
@@ -3687,6 +4138,7 @@ ${items.map((i: any) => `
     if (w) {
       w.document.write(html);
       w.document.close();
+      w.focus();
       w.onload = () => {
         w.print();
         w.onafterprint = () => w.close();
@@ -3750,7 +4202,7 @@ const html = `<!DOCTYPE html><html><head>
 <div class="meta-grid">
   <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
   <div class="meta-box"><label>Atendido por</label><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema')}</span></div>
-  <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml((detalle.metodo_pago || 'efectivo').toUpperCase())}</span></div>
+  <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml(this.formatMetodoPagoVenta(detalle))}</span></div>
 </div>
 ${detalle.cliente_nombre ? `
 <div class="meta-grid">
@@ -3812,7 +4264,10 @@ ${detalle.cliente_nombre ? `
   }
 
   cambioCalc(): number {
-    return Number(Math.max(0, (this.montoRecibido ?? 0) - this.total).toFixed(2));
+    // El vuelto se calcula solo sobre la porción en efectivo, no sobre el
+    // total de la venta (puede haber otras líneas de pago cubriendo el resto).
+    const montoEfectivo = this.montoEfectivoTotal();
+    return Number(Math.max(0, (this.montoRecibido ?? 0) - montoEfectivo).toFixed(2));
   }
 
   getClienteNombre(): string {

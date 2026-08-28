@@ -11,7 +11,7 @@ services:
       TZ: UTC
       PGTZ: UTC
     ports:
-      - "127.0.0.1:5434:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5434}:5432"
     volumes:
       - ferreteria_union_postgres_data:/var/lib/postgresql/data
     command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
@@ -27,13 +27,14 @@ services:
     build: .
     restart: always
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
       SECRET_KEY: ${SECRET_KEY}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4300,http://127.0.0.1:4300,http://192.168.0.24:4300,https://localhost:4443,https://127.0.0.1:4443,https://192.168.0.24:4443}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4300,http://127.0.0.1:4300}
       ENABLE_DB_RESTORE: ${ENABLE_DB_RESTORE:-false}
       BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
     ports:
-      - "8100:8000"
+      - "${BACKEND_HOST_PORT:-9000}:8000"
     volumes:
       - ferreteria_union_product_images:/app/app/static/productos
       - ferreteria_union_backups:/app/backups
@@ -42,6 +43,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - ferreteria_union_network
 
@@ -52,8 +58,8 @@ services:
         HTTPS_LOCAL_IP: ${HTTPS_LOCAL_IP:-192.168.0.24}
     restart: always
     ports:
-      - "4300:80"
-      - "4443:443"
+      - "${FRONTEND_HTTP_HOST_PORT:-4300}:80"
+      - "${FRONTEND_HTTPS_HOST_PORT:-4443}:443"
     depends_on:
       - backend
     networks:
@@ -65,10 +71,10 @@ services:
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
-    ports:
-      - "127.0.0.1:5051:80"
     depends_on:
       - db
+    ports:
+      - "127.0.0.1:${PGADMIN_HOST_PORT:-5051}:80"
     networks:
       - ferreteria_union_network
 

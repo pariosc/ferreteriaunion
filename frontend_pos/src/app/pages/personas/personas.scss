@@ -101,7 +101,7 @@
 }
 
 .tab-badge {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 10px;
@@ -206,7 +206,7 @@
   th {
     text-align: left;
     padding: 10px 14px;
-    font-size: 0.7rem;
+    font-size: 0.8rem;
     font-weight: 700;
     color: #6B7280;
     text-transform: uppercase;
@@ -255,7 +255,7 @@
   align-items: center;
   padding: 3px 10px;
   border-radius: 20px;
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   font-weight: 600;
   &.active { background: var(--red-dim); color: var(--red); }
   &.inactive { background: rgba(100,100,100,0.15); color: var(--muted); }

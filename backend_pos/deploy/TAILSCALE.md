@@ -8,7 +8,7 @@ Esta opcion es recomendada si el POS sera usado por pocos usuarios internos y no
 Usuarios autorizados
   -> Tailscale
   -> Tailscale Serve HTTPS
-  -> Frontend Nginx local 127.0.0.1:8080
+  -> Frontend Nginx local https://127.0.0.1:4300
   -> Backend interno Docker :8000
   -> PostgreSQL interno Docker
 ```
@@ -20,7 +20,7 @@ El backend y PostgreSQL no se publican a internet. El frontend queda escuchando 
 En `backend_pos/deploy/windows-wsl/.env` usar:
 
 ```env
-FRONTEND_HTTP_BIND=127.0.0.1:8080
+FRONTEND_HTTPS_HOST_PORT=4300
 ALLOWED_ORIGINS=https://NOMBRE-MAQUINA.TAILNET.ts.net
 ```
 
@@ -29,7 +29,7 @@ Reemplaza `NOMBRE-MAQUINA.TAILNET.ts.net` por el nombre MagicDNS real de Tailsca
 Si no usas `tailscale serve` y entras por HTTP directo a la IP Tailscale, usa:
 
 ```env
-FRONTEND_HTTP_BIND=80
+FRONTEND_HTTPS_HOST_PORT=4300
 ALLOWED_ORIGINS=http://100.x.x.x
 ```
 
@@ -43,7 +43,7 @@ sudo tailscale up
 ```
 
 3. Activar MagicDNS en el panel de Tailscale.
-4. Configurar `.env` con `FRONTEND_HTTP_BIND=127.0.0.1:8080`.
+4. Configurar `.env` con `FRONTEND_HTTPS_HOST_PORT=4300`.
 5. Levantar el POS:
 
 ```bash
@@ -53,7 +53,7 @@ docker compose -f backend_pos/deploy/windows-wsl/docker-compose.prod.yml up -d
 6. Publicar el frontend con Tailscale Serve:
 
 ```bash
-sudo tailscale serve --https=443 http://127.0.0.1:8080
+sudo tailscale serve --https=443 https+insecure://127.0.0.1:4300
 ```
 
 7. Entrar desde un dispositivo autorizado por Tailscale:
@@ -65,7 +65,7 @@ https://NOMBRE-MAQUINA.TAILNET.ts.net
 ## Seguridad
 
 - No abrir puertos publicos del backend ni de PostgreSQL.
-- Mantener `FRONTEND_HTTP_BIND=127.0.0.1:8080` si usas `tailscale serve`.
+- Mantener `FRONTEND_HTTPS_HOST_PORT=4300` si usas `tailscale serve`.
 - Agregar solo usuarios/dispositivos confiables al tailnet.
 - Rotar `POSTGRES_PASSWORD` y `SECRET_KEY` antes de produccion.
 - Mantener backups en `/app/backups`.

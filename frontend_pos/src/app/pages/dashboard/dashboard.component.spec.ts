@@ -11,7 +11,6 @@ function buildMockState(overrides?: Partial<DashboardState>): DashboardState {
       { label: 'Ventas totales', value: 24580, change: 12.5, isPositive: true, icon: 'trending_up', currency: true },
       { label: 'Ganancia real neto', value: 8420, change: 8.3, isPositive: true, icon: 'trending_up', currency: true, subtext: 'Margen: 34%' },
       { label: 'Notas de venta', value: 342, change: 5.2, isPositive: true, icon: 'receipt_long', currency: false },
-      { label: 'Preparados realizados', value: 86, change: 3.1, isPositive: false, icon: 'palette', currency: false },
     ],
     trendData: [
       { day: 'Sem 1', sales: 5800, ganancia: 2000 },
@@ -22,7 +21,6 @@ function buildMockState(overrides?: Partial<DashboardState>): DashboardState {
     topClientes: [
       { position: 1, name: 'Taller Pintura El Dorado', notasVenta: 47, volumen: 6240, percentage: 25.4, color: 'warn' },
     ],
-    doughnutData: { estante: { value: 14748, percent: 60 }, preparados: { value: 9832, percent: 40 } },
     marginPercent: 34,
     topProveedores: [
       { name: 'Pinturas Monopol', percentage: 35 },
@@ -104,7 +102,6 @@ describe('DashboardComponent', () => {
     expect(component.topProductsGanancia.length).toBe(1);
     expect(component.topProveedoresVolumen.length).toBe(1);
     expect(component.topProveedoresGanancia.length).toBe(1);
-    expect(component.doughnutData.estante.value).toBe(14748);
     expect(component.prevSales).toBe(20000);
     expect(component.currentSales).toBe(24580);
     expect(component.variationPercent).toBe(22.9);
@@ -129,7 +126,7 @@ describe('DashboardComponent', () => {
 
     const compiled = fixture.nativeElement as HTMLElement;
     const miniKpiEls = compiled.querySelectorAll('.mini-kpi');
-    expect(miniKpiEls.length).toBe(5);
+    expect(miniKpiEls.length).toBe(4);
     expect(miniKpiEls[0].textContent).toContain('VENTAS');
   });
 
@@ -141,9 +138,8 @@ describe('DashboardComponent', () => {
     expect(compiled.querySelector('#mainEvolChart')).toBeTruthy();
     expect(compiled.querySelector('#varMesChart')).toBeTruthy();
     expect(compiled.querySelector('#histChart')).toBeTruthy();
-    expect(compiled.querySelector('#catChart')).toBeTruthy();
     expect(compiled.querySelector('#spark1')).toBeTruthy();
-    expect(compiled.querySelector('#spark5')).toBeTruthy();
+    expect(compiled.querySelector('#spark4')).toBeTruthy();
   });
 
   it('should render Block 5 card titles', () => {

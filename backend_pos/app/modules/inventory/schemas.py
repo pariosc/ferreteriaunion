@@ -269,6 +269,21 @@ class ProductoUpdate(BaseModel):
     imagen_url: Optional[str] = None
     componentes_venta: Optional[list[ProductoComponenteVentaCreate]] = None
 
+class ProductoEstadoBulkRequest(BaseModel):
+    producto_ids: list[UUID]
+    esta_activo: bool
+
+class ProductoEstadoBulkOmitido(BaseModel):
+    id: UUID
+    codigo: Optional[str] = None
+    nombre: Optional[str] = None
+    motivo: str
+
+class ProductoEstadoBulkResponse(BaseModel):
+    actualizados: int
+    esta_activo: bool
+    omitidos: list[ProductoEstadoBulkOmitido] = []
+
 class Producto(ProductoBase):
     id: UUID
     unidad: str

@@ -2,6 +2,7 @@ from pydantic_settings import BaseSettings
 from functools import lru_cache
 
 class Settings(BaseSettings):
+    ENVIRONMENT: str = "development"
     DATABASE_URL: str
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
@@ -10,6 +11,10 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: str = "http://localhost:4300,http://127.0.0.1:4300"
     ENABLE_DB_RESTORE: bool = False
     BACKUP_ALLOWED_ROOTS: str = "/app/backups"
+
+    @property
+    def docs_enabled(self) -> bool:
+        return self.ENVIRONMENT.lower() not in {"production", "prod"}
 
     @property
     def allowed_origins_list(self) -> list[str]:

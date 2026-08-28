@@ -13,9 +13,9 @@ Usar esta lista antes de entregar o poner en produccion una instalacion del POS.
 
 ## 2. Acceso
 
-- Para Tailscale, usar `FRONTEND_HTTP_BIND=127.0.0.1:8080`.
+- Para Tailscale, apuntar el proxy al frontend HTTPS local `https://127.0.0.1:4300`.
 - Para Tailscale, configurar `ALLOWED_ORIGINS` exactamente igual a la URL HTTPS MagicDNS del navegador.
-- Ejecutar `sudo tailscale serve --https=443 http://127.0.0.1:8080`.
+- Ejecutar `sudo tailscale serve --https=443 https+insecure://127.0.0.1:4300`.
 - Verificar acceso desde un dispositivo autorizado: `https://NOMBRE-MAQUINA.TAILNET.ts.net`.
 - No publicar el backend `:8000` ni PostgreSQL a internet.
 
@@ -58,6 +58,6 @@ Usar esta lista antes de entregar o poner en produccion una instalacion del POS.
 
 - Confirmar `ALLOWED_ORIGINS` sin localhost en produccion Tailscale/cloud.
 - Confirmar `ENABLE_DB_RESTORE=false` despues de cualquier restauracion.
-- Confirmar que `backend` usa `expose: 8000`, no `ports: 8000:8000`, en produccion.
+- Confirmar que `backend` publica solo `127.0.0.1:9000:8000`, no `8000:8000`, en produccion.
 - Confirmar headers de seguridad activos en `frontend_pos/nginx.conf`.
 - Confirmar que los usuarios tienen permisos minimos necesarios.

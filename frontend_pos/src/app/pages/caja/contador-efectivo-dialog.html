@@ -1,0 +1,44 @@
+<div class="cash-counter">
+  <header>
+    <div>
+      <span class="eyebrow">Arqueo de caja</span>
+      <h2>Contar billetes y monedas</h2>
+      <p>Cuenta el efectivo físico. La comparación con el sistema aparecerá al terminar.</p>
+    </div>
+    <button type="button" class="icon-btn" (click)="dialogRef.close()" aria-label="Cerrar"><mat-icon>close</mat-icon></button>
+  </header>
+
+  <main>
+    <section>
+      <div class="section-title"><mat-icon>payments</mat-icon><strong>Billetes</strong><span>Bs {{ formatCentavos(totalBilletesCentavos) }}</span></div>
+      <div class="denomination-row" *ngFor="let item of billetes">
+        <strong>{{ item.label }}</strong>
+        <div class="quantity-control">
+          <button type="button" (click)="cambiar(item, -1)" [disabled]="item.cantidad === 0">−</button>
+          <input type="number" min="0" step="1" inputmode="numeric" [(ngModel)]="item.cantidad" (ngModelChange)="normalizarCantidad(item)" [attr.aria-label]="'Cantidad de ' + item.label">
+          <button type="button" (click)="cambiar(item, 1)">+</button>
+        </div>
+        <span class="subtotal">Bs {{ formatCentavos(subtotalCentavos(item)) }}</span>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-title"><mat-icon>toll</mat-icon><strong>Monedas</strong><span>Bs {{ formatCentavos(totalMonedasCentavos) }}</span></div>
+      <div class="denomination-row" *ngFor="let item of monedas">
+        <strong>{{ item.label }}</strong>
+        <div class="quantity-control">
+          <button type="button" (click)="cambiar(item, -1)" [disabled]="item.cantidad === 0">−</button>
+          <input type="number" min="0" step="1" inputmode="numeric" [(ngModel)]="item.cantidad" (ngModelChange)="normalizarCantidad(item)" [attr.aria-label]="'Cantidad de ' + item.label">
+          <button type="button" (click)="cambiar(item, 1)">+</button>
+        </div>
+        <span class="subtotal">Bs {{ formatCentavos(subtotalCentavos(item)) }}</span>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <button type="button" class="clear-btn" (click)="limpiar()"><mat-icon>restart_alt</mat-icon> Limpiar</button>
+    <div class="total"><span>Total contado</span><strong>Bs {{ formatCentavos(totalCentavos) }}</strong></div>
+    <button type="button" class="apply-btn" (click)="aplicar()"><mat-icon>check</mat-icon> Usar este total</button>
+  </footer>
+</div>

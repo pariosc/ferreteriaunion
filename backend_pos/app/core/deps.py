@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from jose import JWTError, jwt
@@ -14,7 +14,7 @@ from app.core.audit import set_current_user
 security = HTTPBearer()
 
 
-def _decode_user_from_token(token: str, db: Session) -> Usuario:
+def _decode_user_from_token(token: str, db: Session, request: Request | None = None) -> Usuario:
     from sqlalchemy.orm import selectinload
 
     credentials_exception = HTTPException(
@@ -49,15 +49,23 @@ def _decode_user_from_token(token: str, db: Session) -> Usuario:
     if usuario.esta_activo is False:
         raise HTTPException(status_code=403, detail="Usuario inactivo")
 
+    if request is not None:
+        from app.modules.superadmin.security_devices import is_device_revoked
+
+        client_host = request.client.host if request.client else "unknown"
+        if is_device_revoked(db, usuario.id, client_host, request.headers.get("user-agent", "")):
+            raise HTTPException(status_code=401, detail="Dispositivo desvinculado. Inicie sesion nuevamente.")
+
     set_current_user(str(usuario.id))
     return usuario
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ) -> Usuario:
-    return _decode_user_from_token(credentials.credentials, db)
+    return _decode_user_from_token(credentials.credentials, db, request)
 
 
 def get_current_user_from_token(token: str, db: Session) -> Usuario:
