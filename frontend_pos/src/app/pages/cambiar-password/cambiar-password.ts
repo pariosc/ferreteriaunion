@@ -73,19 +73,30 @@ import { getErrorMessage } from '../../utils/http-error';
     </div>
   `,
   styles: [`
+    :host {
+      --cp-surface: var(--fu-surface-2, #23262A);
+      --cp-border: var(--fu-border, #34383C);
+      --cp-text: var(--fu-text-primary, #F7F7F6);
+      --cp-muted: var(--fu-text-muted, #8D9093);
+      --cp-primary: var(--fu-primary, #FD7B41);
+      --cp-danger: var(--fu-danger, #EF5350);
+    }
     .change-password-container {
       display: flex;
       justify-content: center;
       align-items: center;
       min-height: 100vh;
-      background: #f5f5f5;
+      background: var(--fu-bg, #14171A);
+      padding: 24px;
     }
     .change-password-card {
       width: 100%;
-      max-width: 400px;
+      max-width: 420px;
       padding: 24px;
-      background: #ffffff;
-      color: #000000;
+      background: var(--cp-surface) !important;
+      color: var(--cp-text);
+      border: 1px solid var(--cp-border);
+      border-radius: 14px;
     }
     mat-card-header {
       margin-bottom: 16px;
@@ -94,10 +105,11 @@ import { getErrorMessage } from '../../utils/http-error';
       display: flex;
       align-items: center;
       gap: 8px;
-      color: #333333;
+      color: var(--cp-text);
     }
+    mat-card-title mat-icon { color: var(--cp-primary); }
     mat-card-subtitle {
-      color: #666666;
+      color: var(--cp-muted);
     }
     .password-form {
       display: flex;
@@ -108,41 +120,9 @@ import { getErrorMessage } from '../../utils/http-error';
       width: 100%;
     }
     .error-message {
-      color: #f44336;
+      color: var(--cp-danger);
       font-size: 12px;
       margin-top: 4px;
-    }
-    ::ng-deep .mat-mdc-form-field {
-      background-color: #ffffff !important;
-    }
-    ::ng-deep .mat-mdc-text-field-wrapper {
-      background-color: #ffffff !important;
-    }
-    ::ng-deep .mat-mdc-form-field-flex {
-      background-color: #ffffff !important;
-    }
-    ::ng-deep .mdc-text-field--outlined .mdc-notched-outline__leading,
-    ::ng-deep .mdc-text-field--outlined .mdc-notched-outline__notch,
-    ::ng-deep .mdc-text-field--outlined .mdc-notched-outline__trailing {
-      border-color: #cccccc !important;
-    }
-    ::ng-deep .mat-mdc-form-field-label {
-      color: #666666 !important;
-    }
-    ::ng-deep .mdc-text-field--focused .mdc-notched-outline__leading,
-    ::ng-deep .mdc-text-field--focused .mdc-notched-outline__notch,
-    ::ng-deep .mdc-text-field--focused .mdc-notched-outline__trailing {
-      border-color: #1976d2 !important;
-    }
-    ::ng-deep input.mat-mdc-input-element {
-      color: #000000 !important;
-    }
-    ::ng-deep .mat-mdc-form-field-icon-button {
-      color: #666666;
-    }
-    ::ng-deep .mat-mdc-button.mat-primary {
-      background-color: #1976d2 !important;
-      color: #ffffff !important;
     }
   `]
 })

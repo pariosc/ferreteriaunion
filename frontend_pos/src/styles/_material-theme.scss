@@ -197,6 +197,21 @@ mat-card {
   box-shadow: var(--fu-shadow-md) !important;
 }
 
+/* El panel de notificaciones (panelClass real: .noti-menu-trigger) */
+.noti-menu-trigger.mat-mdc-menu-panel,
+.noti-menu-panel.mat-mdc-menu-panel {
+  max-width: 400px !important;   /* Material limita a 280px por defecto */
+  min-width: 0 !important;
+  overflow: hidden !important;
+}
+.noti-menu-trigger .mat-mdc-menu-content,
+.noti-menu-panel .mat-mdc-menu-content {
+  padding: 0 !important;
+  width: auto !important;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
 .mat-mdc-menu-item { color: var(--fu-text-secondary) !important; }
 .mat-mdc-menu-item:hover { background: rgba(253, 123, 65, 0.1) !important; color: var(--fu-text-primary) !important; }
 .mat-mdc-menu-item .mat-icon { color: var(--fu-text-muted) !important; }

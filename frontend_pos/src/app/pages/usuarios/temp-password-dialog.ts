@@ -34,9 +34,18 @@ export interface TempPasswordDialogData {
     </mat-dialog-actions>
   `,
   styles: [`
-    .hint { margin: 0 0 12px; color: #4b5563; font-size: 0.92rem; }
+    .hint { margin: 0 0 12px; color: var(--fu-text-secondary, #B8B9BA); font-size: 0.92rem; }
+    .hint strong { color: var(--fu-text-primary, #F7F7F6); }
     .password-box { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
-    .password-input { flex: 1; min-width: 220px; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px 12px; font-family: 'Courier New', monospace; font-size: 1rem; font-weight: 700; color: #111827; background: #f9fafb; }
+    .password-input {
+      flex: 1; min-width: 220px;
+      border: 1px solid var(--fu-border, #34383C); border-radius: 8px;
+      padding: 10px 12px;
+      font-family: 'Courier New', monospace; font-size: 1rem; font-weight: 700; letter-spacing: .5px;
+      color: var(--fu-primary, #FD7B41);
+      background: var(--fu-surface-1, #2B2E31);
+      outline: none;
+    }
     button mat-icon { margin-right: 6px; }
     @media (max-width: 560px) { .password-box { flex-direction: column; align-items: stretch; } .password-input { min-width: 0; width: 100%; } }
   `]

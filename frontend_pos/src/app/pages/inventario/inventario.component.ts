@@ -21,6 +21,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { BarcodeScannerDialog } from '../../components/shared/barcode-scanner-dialog/barcode-scanner-dialog';
 import { WebSocketService } from '../../services/websocket.service';
 import { ActualizarPrecios } from '../actualizar-precios/actualizar-precios';
+import { SugerenciaPedido } from '../sugerencia-pedido/sugerencia-pedido';
 import { Subscription } from 'rxjs';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 
@@ -44,7 +45,7 @@ export interface Categoria { id: string; nombre: string; controlar_stock_default
 export interface Proveedor  { id: string; nombre: string; }
 export interface Almacen    { id: string; nombre: string; sucursal_id: string; sucursal?: string; }
 
-export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes' | 'conteo' | 'ajustes' | 'actualizar-precios';
+export type TabId = 'productos' | 'stock' | 'alertas' | 'movimientos' | 'categorias' | 'lotes' | 'conteo' | 'ajustes' | 'actualizar-precios' | 'sugerencia-pedido';
 
 export interface FormEntrada {
   producto_id: string;
@@ -84,6 +85,7 @@ export interface FormTransferencia {
     MatFormFieldModule, MatInputModule, MatSelectModule, MatSnackBarModule,
     MatCheckboxModule,
     ActualizarPrecios,
+    SugerenciaPedido,
     AutoSelectDirective,
   ],
   templateUrl: './inventario.component.html',
@@ -103,6 +105,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   tabActivo       = signal<TabId>('productos');
   busqueda        = signal('');
   filtroCategoria = signal('todas');
+  filtroProveedorAlerta = signal('todos'); // 'todos' | <proveedor_id> | 'sin'
   filtroAlmacen   = signal('todos');
   filtroCategoriaStock = signal('todas');
   filtroEstadoStock = signal<'todos' | 'agotado' | 'bajo' | 'ok'>('todos');
@@ -374,6 +377,36 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   verAlertasOcultas = signal(false);
 
+  // ─── Filtro de proveedor en Alertas ───
+  private proveedorIdDeProducto(productoId: string): string | null {
+    return this.productos().find(p => p.id === productoId)?.proveedor_id ?? null;
+  }
+
+  /** Proveedores que tienen al menos un producto en alerta (para el desplegable). */
+  proveedoresConAlerta = computed(() => {
+    const ids = new Set<string>();
+    let haySin = false;
+    for (const s of this.alertasSituacion()) {
+      const pid = this.proveedorIdDeProducto(s.producto_id);
+      if (pid) ids.add(pid); else haySin = true;
+    }
+    const lista = this.proveedores()
+      .filter(p => ids.has(p.id))
+      .map(p => ({ id: p.id, nombre: p.nombre }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre));
+    return { lista, haySin };
+  });
+
+  private pasaFiltroProveedor(s: StockItem): boolean {
+    const f = this.filtroProveedorAlerta();
+    if (f === 'todos') return true;
+    const pid = this.proveedorIdDeProducto(s.producto_id);
+    return f === 'sin' ? !pid : pid === f;
+  }
+
+  alertasFiltradas = computed(() => this.alertas().filter(s => this.pasaFiltroProveedor(s)));
+  alertasOcultasFiltradas = computed(() => this.alertasOcultas().filter(s => this.pasaFiltroProveedor(s)));
+
   ignorarAlerta(s: StockItem) {
     this.dialog.open(ConfirmDialog, {
       data: {
@@ -503,6 +536,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
         tabActivo: this.tabActivo(),
         busqueda: this.busqueda(),
         filtroCategoria: this.filtroCategoria(),
+        filtroProveedorAlerta: this.filtroProveedorAlerta(),
         filtroEstadoProducto: this.filtroEstadoProducto(),
         filtroAlmacen: this.filtroAlmacen(),
         filtroCategoriaStock: this.filtroCategoriaStock(),
@@ -532,6 +566,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (tab && this.tabPermitido(tab)) this.tabActivo.set(tab);
     if (saved['busqueda']) this.busqueda.set(saved['busqueda']);
     if (saved['filtroCategoria']) this.filtroCategoria.set(saved['filtroCategoria']);
+    if (saved['filtroProveedorAlerta']) this.filtroProveedorAlerta.set(saved['filtroProveedorAlerta']);
     if (saved['filtroEstadoProducto']) this.filtroEstadoProducto.set(saved['filtroEstadoProducto']);
     if (saved['filtroAlmacen']) this.filtroAlmacen.set(saved['filtroAlmacen']);
     if (saved['filtroCategoriaStock']) this.filtroCategoriaStock.set(saved['filtroCategoriaStock']);
@@ -562,6 +597,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   canVerCategorias(): boolean { return this.authService.canAccess(['inventario']); }
   canVerConteo(): boolean { return this.authService.isAdmin(); }
   canActualizarPrecios(): boolean { return this.authService.canAccess(['inventario', 'configuracion']); }
+  canVerSugerenciaPedido(): boolean { return this.authService.canAccess(['inventario']); }
 
   tabPermitido(t: TabId): boolean {
     if (t === 'productos' || t === 'stock' || t === 'alertas' || t === 'movimientos' || t === 'categorias') return this.canVerProductos();
@@ -569,6 +605,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (t === 'conteo') return this.canVerConteo();
     if (t === 'ajustes') return this.canStockAjustar();
     if (t === 'actualizar-precios') return this.canActualizarPrecios();
+    if (t === 'sugerencia-pedido') return this.canVerSugerenciaPedido();
     return false;
   }
 
@@ -611,7 +648,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.route.queryParams.subscribe(params => {
       const raw = params['tab'] as string | undefined;
       if (!raw) return;
-      const valid = ['productos', 'stock', 'alertas', 'movimientos', 'categorias', 'lotes', 'conteo', 'ajustes', 'actualizar-precios'] as string[];
+      const valid = ['productos', 'stock', 'alertas', 'movimientos', 'categorias', 'lotes', 'conteo', 'ajustes', 'actualizar-precios', 'sugerencia-pedido'] as string[];
       const tab = (raw === 'precios' ? 'actualizar-precios' : raw) as TabId | undefined;
       if (tab && valid.includes(tab as string)) {
         this.setTab(tab);

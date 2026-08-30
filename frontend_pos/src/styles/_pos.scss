@@ -79,7 +79,9 @@ app-venta-rapida {
 .search-icon { font-size: 20px; width: 20px; height: 20px; color: var(--muted); flex-shrink: 0; }
 
 .search-input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;      /* evita que el input desborde la .search-bar */
+  width: 100%;
   border: none;
   outline: none;
   background: transparent;

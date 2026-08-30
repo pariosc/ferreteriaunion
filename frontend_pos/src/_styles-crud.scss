@@ -174,7 +174,9 @@
 }
 
 .search-box input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;      /* evita que el input se salga del recuadro */
+  width: 100%;
   border: none;
   outline: none;
   background: transparent;

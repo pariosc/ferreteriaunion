@@ -269,6 +269,34 @@ class ProductoUpdate(BaseModel):
     imagen_url: Optional[str] = None
     componentes_venta: Optional[list[ProductoComponenteVentaCreate]] = None
 
+class SugerenciaPedidoItem(BaseModel):
+    producto_id: UUID
+    producto_codigo: str
+    producto_nombre: str
+    unidad: str
+    stock_actual: float
+    reservado: float
+    disponible: float
+    stock_minimo: float
+    faltante: float
+    cantidad_sugerida: float
+    precio_estimado: float
+    subtotal_estimado: float
+
+class SugerenciaPedidoGrupo(BaseModel):
+    proveedor_id: Optional[UUID] = None
+    proveedor_nombre: str
+    total_items: int
+    total_estimado_bs: float
+    items: list[SugerenciaPedidoItem]
+
+class SugerenciaPedidoResponse(BaseModel):
+    generado_en: datetime
+    almacen_id: Optional[UUID] = None
+    factor: float
+    total_general_bs: float
+    grupos: list[SugerenciaPedidoGrupo]
+
 class ProductoEstadoBulkRequest(BaseModel):
     producto_ids: list[UUID]
     esta_activo: bool

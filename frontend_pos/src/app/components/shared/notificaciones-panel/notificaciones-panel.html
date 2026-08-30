@@ -1,36 +1,46 @@
 <div class="noti-panel">
   <div class="noti-header">
-    <span class="noti-title">Notificaciones</span>
-    <button *ngIf="noLeidas > 0" class="noti-mark-all" (click)="marcarTodasLeidas()">Marcar todas leídas</button>
+    <div class="noti-header-title">
+      <span class="noti-title">Notificaciones</span>
+      <span class="noti-count" *ngIf="noLeidas > 0">{{ noLeidas > 99 ? '99+' : noLeidas }}</span>
+    </div>
+    <button *ngIf="noLeidas > 0" class="noti-mark-all" (click)="marcarTodasLeidas()">
+      <mat-icon>done_all</mat-icon> Marcar leídas
+    </button>
   </div>
+
   <div class="noti-list" *ngIf="notificaciones.length > 0; else empty">
     <div *ngFor="let n of notificaciones"
          class="noti-item"
          [class.noti-item--unread]="!n.leida"
          (click)="irA(n)">
-      <div class="noti-icon">
-        <mat-icon [class.noti-icon--info]="n.tipo === 'entrada'"
-                  [class.noti-icon--success]="n.tipo === 'venta'"
-                  [class.noti-icon--warn]="n.tipo === 'venta_anulada'"
-                  [class.noti-icon--accent]="n.tipo === 'transferencia'">{{ getTipoIcon(n.tipo) }}</mat-icon>
+      <div class="noti-icon" [attr.data-tono]="getTipoTono(n.tipo)">
+        <mat-icon>{{ getTipoIcon(n.tipo) }}</mat-icon>
       </div>
       <div class="noti-body">
-        <div class="noti-titulo">{{ n.titulo }}</div>
+        <div class="noti-titulo">
+          {{ n.titulo }}
+          <span class="noti-dot" *ngIf="!n.leida" aria-hidden="true"></span>
+        </div>
         <div class="noti-mensaje" *ngIf="n.mensaje">{{ n.mensaje }}</div>
         <div class="noti-meta">
           <span class="noti-tipo">{{ getTipoLabel(n.tipo) }}</span>
+          <span class="noti-sep">·</span>
           <span class="noti-time">{{ timeAgo(n.creado_en) }}</span>
         </div>
       </div>
-      <button *ngIf="!n.leida" class="noti-mark-btn" (click)="marcarLeida($event, n.id)" mat-icon-button>
-        <mat-icon>check_circle</mat-icon>
+      <button *ngIf="!n.leida" class="noti-mark-btn" (click)="marcarLeida($event, n.id)"
+              matTooltip="Marcar como leída" mat-icon-button>
+        <mat-icon>check</mat-icon>
       </button>
     </div>
   </div>
+
   <ng-template #empty>
     <div class="noti-empty">
-      <mat-icon>notifications_none</mat-icon>
-      <span>No hay notificaciones</span>
+      <div class="noti-empty-icon"><mat-icon>notifications_none</mat-icon></div>
+      <span class="noti-empty-title">Sin notificaciones</span>
+      <span class="noti-empty-sub">Te avisaremos cuando pase algo.</span>
     </div>
   </ng-template>
 </div>

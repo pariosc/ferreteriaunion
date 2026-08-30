@@ -1,0 +1,139 @@
+<div class="sp-page">
+
+  <div class="sp-head">
+    <div>
+      <h2 class="sp-title"><mat-icon>list_alt</mat-icon> Sugerencia de pedido</h2>
+      <p class="sp-sub">Productos bajo el mínimo, agrupados por proveedor, con una cantidad sugerida para reponer.</p>
+    </div>
+  </div>
+
+  <div class="sp-toolbar">
+    <label class="sp-field">
+      <span>Almacén</span>
+      <select [ngModel]="almacenId()" (ngModelChange)="almacenId.set($event)">
+        <option value="">Todos los almacenes</option>
+        <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+      </select>
+    </label>
+
+    <label class="sp-field sp-field-sm">
+      <span>Reponer hasta</span>
+      <div class="sp-factor">
+        <input type="number" min="1" max="10" step="0.5"
+          [ngModel]="factor()" (ngModelChange)="factor.set($event)">
+        <em>× el stock mínimo</em>
+      </div>
+    </label>
+
+    <label class="sp-field" *ngIf="yaGenerado() && grupos().length">
+      <span>Proveedor</span>
+      <select [ngModel]="proveedorSel()" (ngModelChange)="proveedorSel.set($event)">
+        <option value="__todos__">Todos los proveedores</option>
+        <option *ngFor="let p of proveedoresDisponibles()" [value]="p.key">
+          {{ p.nombre }} ({{ p.items }})
+        </option>
+      </select>
+    </label>
+
+    <button class="btn-primary" (click)="generar()" [disabled]="loading()">
+      <mat-icon>{{ loading() ? 'hourglass_empty' : 'auto_awesome' }}</mat-icon>
+      {{ loading() ? 'Generando…' : 'Generar sugerencia' }}
+    </button>
+  </div>
+
+  <div class="sp-summary" *ngIf="yaGenerado() && grupos().length">
+    <span><strong>{{ gruposVisibles().length }}</strong> de {{ grupos().length }} proveedor(es)</span>
+    <span class="sp-dot">·</span>
+    <span>Total estimado <strong>Bs {{ totalGeneral() | number:'1.2-2' }}</strong></span>
+    <span class="sp-dot">·</span>
+    <span class="sp-muted">Generado {{ generadoEn() | date:'short' }}</span>
+  </div>
+
+  <div class="sp-empty" *ngIf="yaGenerado() && !grupos().length">
+    <mat-icon>check_circle</mat-icon>
+    <p>No hay productos en o bajo el mínimo con estos filtros.</p>
+  </div>
+
+  <div class="sp-empty sp-empty-idle" *ngIf="!yaGenerado() && !loading()">
+    <mat-icon>list_alt</mat-icon>
+    <p>Elegí el almacén y el factor de reposición, y generá la sugerencia.</p>
+  </div>
+
+  <!-- Grupos por proveedor -->
+  <div class="sp-grupo" *ngFor="let g of gruposVisibles()">
+    <div class="sp-grupo-head" [class.enviado]="g.borradorCreadoId">
+      <button class="sp-toggle" (click)="g.expandido = !g.expandido">
+        <mat-icon>{{ g.expandido ? 'expand_more' : 'chevron_right' }}</mat-icon>
+      </button>
+      <div class="sp-grupo-info">
+        <span class="sp-prov">
+          <mat-icon *ngIf="!g.proveedor_id" class="sp-warn-icon" matTooltip="Sin proveedor asignado">warning</mat-icon>
+          {{ g.proveedor_nombre }}
+        </span>
+        <span class="sp-grupo-meta">
+          {{ itemsConCantidad(g) }} ítem(s) · Bs {{ totalGrupo(g) | number:'1.2-2' }}
+        </span>
+      </div>
+      <div class="sp-grupo-actions">
+        <span class="sp-chip-ok" *ngIf="g.borradorCreadoId">
+          <mat-icon>task_alt</mat-icon> Borrador creado
+        </span>
+        <button class="btn-secondary btn-sm" (click)="exportarExcel(g)" matTooltip="Exportar a Excel">
+          <mat-icon>table_chart</mat-icon>
+        </button>
+        <button class="btn-secondary btn-sm" (click)="exportarPdf(g)" matTooltip="Exportar a PDF">
+          <mat-icon>picture_as_pdf</mat-icon>
+        </button>
+        <button class="btn-primary btn-sm" *ngIf="canEnviar()"
+          (click)="enviarAOperaciones(g)"
+          [disabled]="g.enviando || !!g.borradorCreadoId || !g.proveedor_id"
+          matTooltip="Crear un borrador de entrada en Operaciones">
+          <mat-icon>{{ g.enviando ? 'hourglass_empty' : 'send' }}</mat-icon>
+          <span class="btn-label">Enviar a Operaciones</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="sp-table-wrap" *ngIf="g.expandido">
+      <table class="sp-table">
+        <thead>
+          <tr>
+            <th>Producto</th>
+            <th class="num">Stock</th>
+            <th class="num">Disp.</th>
+            <th class="num">Mín.</th>
+            <th class="num">Faltante</th>
+            <th class="num">Pedir</th>
+            <th class="num">P. Compra</th>
+            <th class="num">Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let i of g.items" [class.cero]="(i.cantidad || 0) <= 0">
+            <td>
+              <div class="sp-prod-name">{{ i.producto_nombre }}</div>
+              <div class="sp-prod-code">{{ i.producto_codigo }}</div>
+            </td>
+            <td class="num">{{ i.stock_actual | number:'1.0-2' }} {{ i.unidad }}</td>
+            <td class="num">{{ i.disponible | number:'1.0-2' }}</td>
+            <td class="num">{{ i.stock_minimo | number:'1.0-2' }}</td>
+            <td class="num sp-falt">{{ i.faltante | number:'1.0-2' }}</td>
+            <td class="num">
+              <input type="number" min="0" step="1" class="sp-qty"
+                [(ngModel)]="i.cantidad">
+            </td>
+            <td class="num">Bs {{ i.precio_estimado | number:'1.2-2' }}</td>
+            <td class="num sp-strong">Bs {{ subtotalItem(i) | number:'1.2-2' }}</td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colspan="7" class="num">Total {{ g.proveedor_nombre }}</td>
+            <td class="num sp-strong">Bs {{ totalGrupo(g) | number:'1.2-2' }}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  </div>
+
+</div>

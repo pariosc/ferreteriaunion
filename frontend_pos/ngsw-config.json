@@ -9,6 +9,8 @@
         "files": [
           "/favicon.ico",
           "/manifest.webmanifest",
+          "/icon-192x192.png",
+          "/icon-512x512.png",
           "/*.css",
           "/*.js"
         ]

@@ -104,10 +104,13 @@
       <button class="tab-btn" *ngIf="canActualizarPrecios()" [class.active]="tabActivo()==='actualizar-precios'" (click)="setTab('actualizar-precios')">
         <mat-icon>price_change</mat-icon> Precios
       </button>
+      <button class="tab-btn" *ngIf="canVerSugerenciaPedido()" [class.active]="tabActivo()==='sugerencia-pedido'" (click)="setTab('sugerencia-pedido')">
+        <mat-icon>list_alt</mat-icon> Sugerencia de pedido
+      </button>
     </div>
 
     <!-- TOOLBAR (tabs productos / stock) -->
-    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias' && tabActivo() !== 'lotes' && tabActivo() !== 'conteo' && tabActivo() !== 'actualizar-precios' && tabActivo() !== 'ajustes'">
+    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias' && tabActivo() !== 'lotes' && tabActivo() !== 'conteo' && tabActivo() !== 'actualizar-precios' && tabActivo() !== 'ajustes' && tabActivo() !== 'sugerencia-pedido'">
       <div class="toolbar-left-inner">
         <div class="search-box" [class.focused]="searchFocused">
           <mat-icon>search</mat-icon>
@@ -430,7 +433,17 @@
     <!-- TAB 3 — ALERTAS -->
     <div *ngIf="tabActivo()==='alertas' && canVerAlertas()">
       <div class="alertas-toolbar" *ngIf="alertas().length > 0 || alertasOcultas().length > 0">
-        <span class="result-count">{{ alertas().length }} en alerta</span>
+        <div class="alertas-toolbar-left">
+          <span class="result-count">
+            {{ alertasFiltradas().length }} en alerta<span *ngIf="filtroProveedorAlerta() !== 'todos'"> (de {{ alertas().length }})</span>
+          </span>
+          <select class="select-sm" [ngModel]="filtroProveedorAlerta()" (ngModelChange)="filtroProveedorAlerta.set($event)"
+            matTooltip="Filtrar alertas por proveedor">
+            <option value="todos">Todos los proveedores</option>
+            <option *ngFor="let p of proveedoresConAlerta().lista" [value]="p.id">{{ p.nombre }}</option>
+            <option *ngIf="proveedoresConAlerta().haySin" value="sin">Sin proveedor</option>
+          </select>
+        </div>
         <div class="table-actions">
           <button class="btn-sm btn-secondary" *ngIf="alertasOcultas().length > 0"
             (click)="verAlertasOcultas.set(!verAlertasOcultas())">
@@ -447,9 +460,14 @@
         <p class="empty-title">Todo en orden</p>
         <p class="empty-sub">No hay productos con stock crítico.</p>
       </div>
-      <div class="alertas-list" *ngIf="alertas().length > 0">
+      <div class="empty-state" *ngIf="alertas().length > 0 && alertasFiltradas().length === 0">
+        <div class="empty-icon"><mat-icon>filter_alt_off</mat-icon></div>
+        <p class="empty-title">Sin alertas de este proveedor</p>
+        <p class="empty-sub">Cambiá el filtro para ver otras.</p>
+      </div>
+      <div class="alertas-list" *ngIf="alertasFiltradas().length > 0">
         <div class="alerta-item"
-          *ngFor="let s of alertas()"
+          *ngFor="let s of alertasFiltradas()"
           [class.alerta-agotado]="s.cantidad===0"
           [class.alerta-bajo]="s.cantidad>0 && s.cantidad<=s.stock_minimo">
           <div class="alerta-icon-wrap">
@@ -494,8 +512,8 @@
         </div>
       </div>
 
-      <div class="alertas-list alertas-ocultas" *ngIf="verAlertasOcultas() && alertasOcultas().length > 0">
-        <div class="alerta-item alerta-oculta" *ngFor="let s of alertasOcultas()">
+      <div class="alertas-list alertas-ocultas" *ngIf="verAlertasOcultas() && alertasOcultasFiltradas().length > 0">
+        <div class="alerta-item alerta-oculta" *ngFor="let s of alertasOcultasFiltradas()">
           <div class="alerta-icon-wrap"><mat-icon>visibility_off</mat-icon></div>
           <ng-container *ngIf="s.imagen_url; else sinImgOculta">
             <img [src]="s.imagen_url" class="product-thumb" alt="{{ s.producto }}">
@@ -1964,6 +1982,11 @@
 <!-- PRECIOS TAB CONTENT -->
 <div *ngIf="tabActivo()==='actualizar-precios' && canActualizarPrecios()">
   <app-actualizar-precios [embedded]="true"></app-actualizar-precios>
+</div>
+
+<!-- SUGERENCIA DE PEDIDO TAB CONTENT -->
+<div *ngIf="tabActivo()==='sugerencia-pedido' && canVerSugerenciaPedido()">
+  <app-sugerencia-pedido></app-sugerencia-pedido>
 </div>
 
 <!-- MODAL: Nueva/Editar Categoría -->

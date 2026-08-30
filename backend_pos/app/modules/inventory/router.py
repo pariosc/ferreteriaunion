@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, Alignment, PatternFill
@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import text, func, or_
 from typing import List, Optional
 from uuid import UUID, uuid4
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 from datetime import datetime, time as dt_time, timedelta
 import os
 
@@ -2005,6 +2005,144 @@ def cambiar_estado_productos(
         db.rollback()
 
     return {"actualizados": actualizados, "esta_activo": target, "omitidos": omitidos}
+
+
+@router.get("/sugerencia-pedido", response_model=schemas.SugerenciaPedidoResponse)
+def sugerencia_pedido(
+    almacen_id: Optional[UUID] = None,
+    proveedor_ids: List[UUID] = Query(default=[]),
+    factor: float = 2.0,
+    incluir_sin_proveedor: bool = True,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Sugerencia de pedido a proveedores en base a las alertas de stock.
+
+    Toma los productos cuyo stock disponible está en o por debajo del mínimo y
+    propone una cantidad a pedir para reponer hasta `stock_minimo * factor`,
+    agrupando por proveedor asignado al producto.
+    """
+    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    cuenta_admin_id = get_target_cuenta_admin_id(current_user, None)
+
+    allowed = get_allowed_almacen_ids(db, current_user)
+    if almacen_id:
+        assert_almacen_access(db, current_user, almacen_id)
+        almacen_ids = [almacen_id]
+    else:
+        almacen_ids = list(allowed)
+
+    factor = max(1.0, min(float(factor or 2.0), 10.0))
+
+    if not almacen_ids:
+        return schemas.SugerenciaPedidoResponse(
+            generado_en=utc_now(), almacen_id=almacen_id, factor=factor,
+            total_general_bs=0.0, grupos=[],
+        )
+
+    # Stock físico agregado por producto en los almacenes del alcance.
+    stock_rows = (
+        db.query(models.Stock.producto_id, func.coalesce(func.sum(models.Stock.cantidad), 0))
+        .filter(models.Stock.almacen_id.in_(almacen_ids))
+        .group_by(models.Stock.producto_id)
+        .all()
+    )
+    stock_por_producto = {pid: Decimal(str(cant or 0)) for pid, cant in stock_rows}
+
+    prod_q = (
+        db.query(models.Producto)
+        .options(joinedload(models.Producto.proveedor))
+        .filter(models.Producto.cuenta_admin_id == cuenta_admin_id)
+        .filter(models.Producto.esta_activo == True)
+        .filter(models.Producto.controlar_stock == True)
+        .filter(models.Producto.stock_minimo > 0)
+    )
+    if proveedor_ids:
+        prod_q = prod_q.filter(models.Producto.proveedor_id.in_(proveedor_ids))
+    elif not incluir_sin_proveedor:
+        prod_q = prod_q.filter(models.Producto.proveedor_id.isnot(None))
+    productos = prod_q.all()
+
+    # Último precio de compra conocido por producto (movimiento de entrada más reciente).
+    ultimos_precios: dict = {}
+    prod_ids = [p.id for p in productos]
+    if prod_ids:
+        rows = db.execute(text(
+            "SELECT DISTINCT ON (producto_id) producto_id, precio_compra "
+            "FROM movimientos_stock "
+            "WHERE tipo = 'entrada' AND precio_compra IS NOT NULL AND producto_id = ANY(:ids) "
+            "ORDER BY producto_id, creado_en DESC"
+        ), {"ids": prod_ids}).fetchall()
+        ultimos_precios = {r[0]: Decimal(str(r[1])) for r in rows}
+
+    grupos_map: dict = {}
+    for p in productos:
+        stock_actual = stock_por_producto.get(p.id, Decimal("0"))
+        reservado = Decimal("0")
+        for aid in almacen_ids:
+            reservado += Decimal(str(stock_reservado(db, p.id, aid) or 0))
+        disponible = stock_actual - reservado
+        minimo = Decimal(str(p.stock_minimo or 0))
+        if disponible > minimo:
+            continue  # no está en alerta
+
+        objetivo = minimo * Decimal(str(factor))
+        sugerida = objetivo - disponible
+        if sugerida <= 0:
+            continue
+        sugerida = sugerida.quantize(Decimal("1"), rounding=ROUND_CEILING)  # redondear hacia arriba
+        precio = ultimos_precios.get(p.id) or Decimal(str(p.precio_compra or 0))
+        subtotal = (sugerida * precio).quantize(Decimal("0.01"))
+        faltante = max(minimo - disponible, Decimal("0"))
+
+        key = str(p.proveedor_id) if p.proveedor_id else "__sin__"
+        grp = grupos_map.get(key)
+        if grp is None:
+            grp = {
+                "proveedor_id": p.proveedor_id,
+                "proveedor_nombre": p.proveedor.nombre if p.proveedor else "Sin proveedor",
+                "items": [],
+            }
+            grupos_map[key] = grp
+        grp["items"].append(schemas.SugerenciaPedidoItem(
+            producto_id=p.id,
+            producto_codigo=p.codigo,
+            producto_nombre=p.nombre,
+            unidad=p.unidad or "unidad",
+            stock_actual=float(stock_actual),
+            reservado=float(round(reservado, 6)),
+            disponible=float(round(disponible, 6)),
+            stock_minimo=float(minimo),
+            faltante=float(round(faltante, 3)),
+            cantidad_sugerida=float(sugerida),
+            precio_estimado=float(precio),
+            subtotal_estimado=float(subtotal),
+        ))
+
+    grupos = []
+    total_general = 0.0
+    for grp in grupos_map.values():
+        if not grp["items"]:
+            continue
+        total_grp = round(sum(i.subtotal_estimado for i in grp["items"]), 2)
+        total_general += total_grp
+        grupos.append(schemas.SugerenciaPedidoGrupo(
+            proveedor_id=grp["proveedor_id"],
+            proveedor_nombre=grp["proveedor_nombre"],
+            total_items=len(grp["items"]),
+            total_estimado_bs=total_grp,
+            items=sorted(grp["items"], key=lambda i: i.producto_nombre.lower()),
+        ))
+    grupos.sort(key=lambda g: (g.proveedor_id is None, g.proveedor_nombre.lower()))
+
+    return schemas.SugerenciaPedidoResponse(
+        generado_en=utc_now(),
+        almacen_id=almacen_id,
+        factor=factor,
+        total_general_bs=round(total_general, 2),
+        grupos=grupos,
+    )
+
 
 @router.delete("/productos/{producto_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_producto(producto_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):

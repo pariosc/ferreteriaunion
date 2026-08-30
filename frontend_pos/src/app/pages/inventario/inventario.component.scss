@@ -357,6 +357,21 @@
   min-width: 140px;
   max-width: 200px;
   flex-shrink: 0;
+
+  input {
+    flex: 1 1 auto;
+    min-width: 0;      /* permite que el input encoja dentro del recuadro */
+    width: 100%;
+    height: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    font-size: 0.875rem;
+    color: var(--text);
+
+    &::placeholder { color: var(--muted); }
+  }
 }
 
 .toolbar-right {
@@ -1215,6 +1230,13 @@ tr.row-selected td { background: var(--info-soft, #eff6ff); }
   padding: 10px 16px 2px;
   gap: 10px;
   flex-wrap: wrap;
+
+  .alertas-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
 }
 
 .alerta-action-btn,

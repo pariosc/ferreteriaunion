@@ -366,6 +366,37 @@ export interface CambioEstadoProductosResponse {
   omitidos: CambioEstadoProductosOmitido[];
 }
 
+export interface SugerenciaPedidoItem {
+  producto_id: string;
+  producto_codigo: string;
+  producto_nombre: string;
+  unidad: string;
+  stock_actual: number;
+  reservado: number;
+  disponible: number;
+  stock_minimo: number;
+  faltante: number;
+  cantidad_sugerida: number;
+  precio_estimado: number;
+  subtotal_estimado: number;
+}
+
+export interface SugerenciaPedidoGrupo {
+  proveedor_id: string | null;
+  proveedor_nombre: string;
+  total_items: number;
+  total_estimado_bs: number;
+  items: SugerenciaPedidoItem[];
+}
+
+export interface SugerenciaPedidoResponse {
+  generado_en: string;
+  almacen_id: string | null;
+  factor: number;
+  total_general_bs: number;
+  grupos: SugerenciaPedidoGrupo[];
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -403,6 +434,15 @@ export class InventarioService {
       producto_ids: productoIds,
       esta_activo: estaActivo,
     }).pipe(tap(() => { this.invalidateProductos(); this.invalidateStock(); }));
+  }
+
+  /** Sugerencia de pedido a proveedores en base a las alertas de stock. */
+  getSugerenciaPedido(opts: { almacenId?: string; proveedorIds?: string[]; factor?: number } = {}): Observable<SugerenciaPedidoResponse> {
+    let params = new HttpParams();
+    if (opts.almacenId) params = params.set('almacen_id', opts.almacenId);
+    if (opts.factor != null) params = params.set('factor', String(opts.factor));
+    for (const pid of opts.proveedorIds || []) params = params.append('proveedor_ids', pid);
+    return this.http.get<SugerenciaPedidoResponse>(`${this.apiUrl}/sugerencia-pedido`, { params });
   }
 
   createProducto(producto: Partial<Producto>): Observable<Producto> {

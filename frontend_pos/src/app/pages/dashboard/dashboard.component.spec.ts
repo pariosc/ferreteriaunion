@@ -62,6 +62,8 @@ describe('DashboardComponent', () => {
   beforeEach(async () => {
     mockService = {
       getDashboardData: () => of(buildMockState()),
+      getVendedoresReport: () => of({ desde: '', hasta: '', rows: [] }),
+      guardarMeta: () => of(void 0),
     };
 
     await TestBed.configureTestingModule({
