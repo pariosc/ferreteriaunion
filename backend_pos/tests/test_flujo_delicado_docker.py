@@ -210,12 +210,16 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
         return res
 
     def _salida(self, prod, almacen, cantidad, motivo="merma"):
-        """Salida/merma por el motor de ajustes (consume FIFO desde lotes)."""
-        res = self.client.post("/inventory/ajustes", headers=self.h, json={
+        """Salida/merma por salidas-bulk (debe consumir FIFO desde lotes tras el fix)."""
+        res = self.client.post("/inventory/movimientos/salidas-bulk", headers=self.h, json={
             "almacen_id": str(almacen.id), "motivo": motivo,
-            "items": [{"producto_id": str(prod.id), "cantidad_base": f"-{int(cantidad)}"}],
+            "observaciones": f"{self.prefix} salida",
+            "items": [{"producto_id": str(prod.id), "cantidad": float(cantidad), "razon": motivo}],
         })
         self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body.get("fallidos", 0), 0, body)
+        self.assertGreaterEqual(body.get("exitosos", 0), 1, body)
         return res
 
     def _venta(self, cantidad, precio=Decimal("10.00"), almacen=None):
@@ -297,13 +301,12 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
         lis = self._lote_items(self.prod, self.alm_a)
         self.assertEqual([D(str(li.cantidad_restante)) for li in lis], [D("90"), D("60")])
         self.assertEqual(self._stock(self.prod, self.alm_a), D("150"))
-        # trazabilidad FIFO del ajuste negativo
-        traza = self.db.execute(text(
-            "SELECT COALESCE(SUM(ail.cantidad_base),0) FROM ajuste_inventario_lotes ail "
-            "JOIN ajuste_inventario_items aii ON aii.id=ail.ajuste_detalle_id WHERE aii.producto_id=:pid"
+        # el movimiento de salida referencia la capa FIFO mas antigua (la @4.00)
+        mov_lote = self.db.execute(text(
+            "SELECT lote_item_id FROM movimientos_stock WHERE tipo='salida' AND producto_id=:pid ORDER BY creado_en DESC LIMIT 1"
         ), {"pid": str(self.prod.id)}).scalar()
-        self.assertEqual(D(str(traza)), D("10"))
-        self.summary["salida"] = "merma 10 (ajuste FIFO) consume capa @4.00 (90 restante), stock 150"
+        self.assertEqual(str(mov_lote), str(lis[0].id), "el movimiento apunta a la capa FIFO consumida")
+        self.summary["salida"] = "merma 10 (salidas-bulk) consume capa @4.00 (90 restante), stock 150"
 
         # ===== 3) VENTA V1: 40u, capa unica @4.00 =====
         v1 = self._venta(40)
@@ -345,20 +348,20 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
         dev_id = UUID(dev.json()["id"])
         dl = self.db.query(sales_models.DevolucionLote).filter(sales_models.DevolucionLote.devolucion_id == dev_id).all()
         self.assertEqual(sum(D(str(x.cantidad)) for x in dl), D("12"), "trazabilidad DevolucionLote suma 12")
-        for x in dl:
-            li_r = self.db.query(inv_models.LoteItem).filter(inv_models.LoteItem.id == x.lote_item_id).one()
-            self.assertLessEqual(D(str(li_r.cantidad_restante)), D(str(li_r.cantidad_original)),
-                                 "capa reabierta nunca supera su cantidad original (sin lote sintetico)")
-            self.assertIn(D(str(li_r.costo_unitario)), (D("4.00"), D("6.00")))
+        # fix #4: reapertura determinista -> primero el lote mas nuevo (capa @6.00, ultima consumida en FIFO)
+        self.assertEqual(len(dl), 1)
+        li_r = self.db.query(inv_models.LoteItem).filter(inv_models.LoteItem.id == dl[0].lote_item_id).one()
+        self.assertEqual(D(str(li_r.costo_unitario)), D("6.00"), "reabre la capa @6.00 (LIFO del consumo), determinista")
+        self.assertLessEqual(D(str(li_r.cantidad_restante)), D(str(li_r.cantidad_original)))
         dv2 = self._detalle_venta(v2)
         self.assertEqual(D(str(dv2.cantidad)), D("80"), "cantidad vendida intacta")
         self.assertEqual(D(str(dv2.cantidad_devuelta)), D("12"))
         self.assertEqual(D(str(dv2.subtotal)), D("800.00"), "subtotal de la venta NO cambia por devolucion")
         self.assertEqual(D(str(dv2.costo_unitario)), D("4.75"), "costo_unitario de la venta NO cambia por devolucion")
         self.assertEqual(self._stock(self.prod, self.alm_a), D("42"), "devolucion de 12 restaura stock 30 -> 42")
-        self.assertEqual(sum(D(str(li.cantidad_restante)) for li in self._lote_items(self.prod, self.alm_a)), D("42"),
-                         "suma de capas == stock fisico (FIFO consistente)")
-        self.summary["devolucion"] = "devuelve 12 de V2: reabre capa(s) consumida(s), stock 30->42; venta intacta (subtotal 800, costo 4.75)"
+        lis = self._lote_items(self.prod, self.alm_a)
+        self.assertEqual([D(str(li.cantidad_restante)) for li in lis], [D("0"), D("42")])
+        self.summary["devolucion"] = "devuelve 12 de V2: reabre capa @6.00 (determinista), stock 30->42; venta intacta (subtotal 800, costo 4.75)"
 
         # ===== 6) VENTA V3 + CORRECCION -> V3c =====
         v3 = self._venta(20)
@@ -391,11 +394,11 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
         self.assertFalse(venta_v3c.anulada)
         self.assertEqual(venta_v3c.venta_original_id, v3, "nueva venta enlazada a la original")
         dv3c = self._detalle_venta(v3c)
-        self.assertIn(D(str(dv3c.costo_unitario)), (D("4.00"), D("6.00"), D("4.29")))  # depende de capas FIFO vigentes
-        # 22 (post V3) + 20 (revertida V3) - 14 (V3c) = 28  (invariante, no depende del costo)
+        self.assertEqual(D(str(dv3c.costo_unitario)), D("6.00"), "V3c consume capa @6.00 (unica vigente)")
+        # 22 (post V3) + 20 (revertida V3) - 14 (V3c) = 28
         self.assertEqual(self._stock(self.prod, self.alm_a), D("28"))
         self.assertEqual(sum(D(str(li.cantidad_restante)) for li in self._lote_items(self.prod, self.alm_a)), D("28"))
-        self.summary["correccion"] = f"V3 (#{n_v3}) anulada + V3c 14u enlazada; stock neto 28; suma capas == stock"
+        self.summary["correccion"] = f"V3 (#{n_v3}) anulada + V3c 14u@6.00 enlazada; stock neto 28"
 
         # ===== 7) VENTA V4 + ANULACION =====
         v4 = self._venta(5)
@@ -429,13 +432,13 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
         lis_b = self._lote_items(self.prod, self.alm_b)
         self.assertGreaterEqual(len(lis_b), 1)
         self.assertEqual(sum(D(str(li.cantidad_restante)) for li in lis_b), D("15"))
-        self.assertTrue(all(D(str(li.costo_unitario)) in (D("4.00"), D("6.00")) for li in lis_b),
-                        "destino conserva costos de origen (4.00/6.00), nunca un promedio ciego")
-        self.summary["transferencia_interna"] = "A->B 15u: A=13, B=15, capas de costo de origen preservadas (sin promedio)"
+        self.assertTrue(all(D(str(li.costo_unitario)) == D("6.00") for li in lis_b),
+                        "destino conserva el costo de origen @6.00, nunca un promedio ciego")
+        self.summary["transferencia_interna"] = "A->B 15u: A=13, B=15 @6.00, capa de costo de origen preservada (sin promedio)"
 
-        # ===== 10) CORRESPONDENCIA EN DASHBOARD / REPORTES =====
-        # --- verdad de campo directa sobre las tablas ---
-        gt_sales = float(self._gt(
+        # ===== 10) CORRESPONDENCIA EN DASHBOARD / REPORTES (NETO de devoluciones) =====
+        # --- verdad de campo directa sobre las tablas (imputada a la fecha de la venta) ---
+        gt_sales_bruto = float(self._gt(
             "SELECT COALESCE(SUM(total),0) FROM ventas WHERE anulada=false "
             "AND creado_en>=:s AND creado_en<:e AND almacen_id = ANY(:aids)"
         ))
@@ -443,42 +446,56 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
             "SELECT COUNT(*) FROM ventas WHERE anulada=false "
             "AND creado_en>=:s AND creado_en<:e AND almacen_id = ANY(:aids)"
         ))
-        gt_costo = float(self._gt(
+        gt_costo_bruto = float(self._gt(
             "SELECT COALESCE(SUM(dv.costo_unitario*COALESCE(dv.cantidad_base,dv.cantidad)),0) "
             "FROM detalle_ventas dv JOIN ventas v ON v.id=dv.venta_id "
             "WHERE v.anulada=false AND v.creado_en>=:s AND v.creado_en<:e AND v.almacen_id = ANY(:aids)"
         ))
-        gt_profit = round(gt_sales - gt_costo, 2)
-        # cifras deterministas (no dependen de que capa FIFO se consumio)
-        self.assertAlmostEqual(gt_sales, 1340.0, places=2)   # 400 + 800 + 140 (V3 y V4 anuladas fuera)
+        gt_refund = float(self._gt(
+            "SELECT COALESCE(SUM(d.total),0) FROM devoluciones d JOIN ventas v ON v.id=d.venta_id "
+            "WHERE d.anulada=false AND v.anulada=false AND v.creado_en>=:s AND v.creado_en<:e AND v.almacen_id = ANY(:aids)"
+        ))
+        gt_costo_devuelto = float(self._gt(
+            "SELECT COALESCE(SUM(dl.cantidad*dl.costo_unitario),0) FROM devolucion_lotes dl "
+            "JOIN devoluciones d ON d.id=dl.devolucion_id JOIN ventas v ON v.id=d.venta_id "
+            "WHERE d.anulada=false AND v.anulada=false AND v.creado_en>=:s AND v.creado_en<:e AND v.almacen_id = ANY(:aids)"
+        ))
+        gt_sales = round(gt_sales_bruto - gt_refund, 2)
+        gt_profit = round((gt_sales_bruto - gt_costo_bruto) - (gt_refund - gt_costo_devuelto), 2)
+        # cifras esperadas (FIFO determinista tras fix #4):
+        self.assertAlmostEqual(gt_sales_bruto, 1340.0, places=2)   # 400 + 800 + 140
+        self.assertAlmostEqual(gt_refund, 120.0, places=2)
+        self.assertAlmostEqual(gt_costo_devuelto, 72.0, places=2)  # 12 u @ 6.00
+        self.assertAlmostEqual(gt_sales, 1220.0, places=2)         # 1340 - 120
+        self.assertAlmostEqual(gt_profit, 668.0, places=2)         # 716 bruto - (120 - 72)
         self.assertEqual(gt_tickets, 3)
 
         dash = self.client.get("/dashboard", headers=self.h, params={"period": "today"})
         self.assertEqual(dash.status_code, 200, dash.text)
         dj = dash.json()
-        # CORRESPONDENCIA: el dashboard reproduce exactamente el libro (ventas + detalle_ventas)
+        # CORRESPONDENCIA: dashboard == libro, NETO de devoluciones (fix #3)
         self.assertAlmostEqual(dj["currentSales"], gt_sales, places=2)
-        self.assertEqual(dj["currentTickets"], gt_tickets)
+        self.assertAlmostEqual(dj["currentSales"], 1220.0, places=2,
+                               msg="la devolucion de 120 SI se descuenta del total de ventas del dashboard")
+        self.assertEqual(dj["currentTickets"], gt_tickets)  # devolucion parcial no cambia el conteo de tickets
         self.assertAlmostEqual(dj["gananciaActual"], gt_profit, places=2)
-        self.assertAlmostEqual(dj["currentSales"], 1340.0, places=2,
-                               msg="la devolucion de 12u NO debe descontar del total de ventas del dashboard")
         self.assertEqual(dj["prevSales"], 0)
         self.assertEqual(dj["variationPercent"], 0)
         self.assertAlmostEqual(dj["marginPercent"], round(gt_profit / gt_sales * 100, 1), places=1)
-        self.summary["dashboard"] = f"currentSales={dj['currentSales']} tickets={dj['currentTickets']} ganancia={dj['gananciaActual']} == verdad de campo (ventas-costo FIFO); devolucion NO neteada"
+        self.summary["dashboard"] = f"currentSales={dj['currentSales']} (1340-120), tickets={dj['currentTickets']}, ganancia={dj['gananciaActual']} (716-48) == libro NETO"
 
-        # --- margen por producto: coincide con dashboard y con el libro ---
+        # --- margen por producto: NETO y == dashboard ---
         mp = self.client.get("/reports/margen-por-producto", headers=self.h,
                              params={"desde": self.today.isoformat(), "hasta": self.today.isoformat()})
         self.assertEqual(mp.status_code, 200, mp.text)
         row_p = next((r for r in mp.json()["rows"] if r["producto_id"] == str(self.prod.id)), None)
         self.assertIsNotNone(row_p)
-        self.assertAlmostEqual(row_p["cantidad_total"], 134.0, places=2)   # 40 + 80 + 14 (V3 anulada fuera)
-        self.assertAlmostEqual(row_p["ventas_bs"], 1340.0, places=2)
-        self.assertAlmostEqual(row_p["costo_bs"], gt_costo, places=2)
+        self.assertAlmostEqual(row_p["cantidad_total"], 122.0, places=2)   # 134 - 12 devueltas
+        self.assertAlmostEqual(row_p["ventas_bs"], 1220.0, places=2)       # 1340 - 120
+        self.assertAlmostEqual(row_p["costo_bs"], round(gt_costo_bruto - gt_costo_devuelto, 2), places=2)  # 624 - 72 = 552
         self.assertAlmostEqual(row_p["ganancia_bs"], gt_profit, places=2)
         self.assertAlmostEqual(row_p["ganancia_bs"], dj["gananciaActual"], places=2)  # reporte == dashboard
-        self.summary["margen_producto"] = f"P: cant 134, ventas 1340, costo {round(gt_costo,2)}, ganancia {gt_profit} (== dashboard)"
+        self.summary["margen_producto"] = f"P NETO: cant 122, ventas 1220, costo {round(gt_costo_bruto-gt_costo_devuelto,2)}, ganancia {gt_profit} (== dashboard)"
 
         # --- stock critico: Q con fisico/reservado/disponible ---
         sc = self.client.get("/reports/stock-critico", headers=self.h)
@@ -536,27 +553,40 @@ class FlujoDelicadoDockerTests(unittest.TestCase):
         self.assertGreaterEqual(gt_anul, 2)
         self.summary["reporte_ventas_anuladas"] = f"contiene V3 (#{n_v3}, 200) y V4 (#{n_v4}, 50)"
 
-    def test_bug_salidas_bulk_referencia_atributo_inexistente(self):
-        """DEFECTO CONOCIDO: POST /inventory/movimientos/salidas-bulk revienta 500.
-
-        El handler `registrar_salidas_bulk` lee `data.proveedor_id`, pero el schema
-        `SalidaBulkCreate` no define ese campo -> AttributeError -> 500 en toda
-        llamada. Ademas ni este endpoint ni `/movimientos/salidas` consumen FIFO de
-        `lote_items` (solo bajan `stock.cantidad`), lo que rompe la correspondencia
-        stock fisico vs valorizacion FIFO. La via correcta para mermas es
-        POST /inventory/ajustes (cantidad_base negativa), que si consume FIFO.
-
-        Este test fija el sintoma actual; al corregir el bug debera actualizarse.
-        """
-        self._entrada(self.prod, self.pres, self.alm_a, 20, "4.00")
+    def test_salidas_bulk_consume_fifo(self):
+        """Tras el fix: salidas-bulk responde 200, descuenta de las capas FIFO
+        y bloquea (soft-fail) cuando los lotes no cubren la cantidad."""
+        self._entrada(self.prod, self.pres, self.alm_a, 100, "4.00")
+        self._entrada(self.prod, self.pres, self.alm_a, 20, "6.00")
+        self.db.expire_all()
+        # salida 110 -> agota capa @4.00 (100) + 10 de @6.00
         res = self.client.post("/inventory/movimientos/salidas-bulk", headers=self.h, json={
             "almacen_id": str(self.alm_a.id), "motivo": "merma",
-            "observaciones": f"{self.prefix} salida",
-            "items": [{"producto_id": str(self.prod.id), "cantidad": 5, "razon": "merma"}],
+            "items": [{"producto_id": str(self.prod.id), "cantidad": 110, "razon": "merma"}],
         })
-        self.assertEqual(res.status_code, 500, res.text)
-        self.assertIn("proveedor_id", res.text)
-        self.summary["bug_salidas_bulk"] = "500: 'SalidaBulkCreate' object has no attribute 'proveedor_id' (endpoint inutilizable)"
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["fallidos"], 0, res.text)
+        self.db.expire_all()
+        lis = self._lote_items(self.prod, self.alm_a)
+        self.assertEqual([str(li.costo_unitario) for li in lis], ["4.00", "6.00"])
+        self.assertEqual([str(li.cantidad_restante) for li in lis], ["0.000000", "10.000000"])
+        self.assertEqual(self._stock(self.prod, self.alm_a), Decimal("10"))
+        mov = self.db.execute(text(
+            "SELECT lote_item_id FROM movimientos_stock WHERE tipo='salida' AND producto_id=:pid ORDER BY creado_en DESC LIMIT 1"
+        ), {"pid": str(self.prod.id)}).scalar()
+        self.assertIsNotNone(mov, "el movimiento de salida referencia una capa FIFO")
+
+        # pedir mas de lo que cubren los lotes -> item falla, stock intacto
+        res2 = self.client.post("/inventory/movimientos/salidas-bulk", headers=self.h, json={
+            "almacen_id": str(self.alm_a.id), "motivo": "merma",
+            "items": [{"producto_id": str(self.prod.id), "cantidad": 999, "razon": "merma"}],
+        })
+        self.assertEqual(res2.status_code, 200, res2.text)
+        self.assertEqual(res2.json()["exitosos"], 0, res2.text)
+        self.assertEqual(res2.json()["fallidos"], 1, res2.text)
+        self.db.expire_all()
+        self.assertEqual(self._stock(self.prod, self.alm_a), Decimal("10"), "stock intacto cuando los lotes no cubren")
+        self.summary["salidas_bulk_fix"] = "salidas-bulk 200 + consumo FIFO (capa @4.00 agotada, @6.00 en 10); sin cobertura -> item falla, stock intacto"
 
     # ---------------- cleanup ----------------
 

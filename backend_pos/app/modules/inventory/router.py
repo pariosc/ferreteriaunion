@@ -338,6 +338,47 @@ def _capas_fifo_transferencia(db: Session, producto_id: UUID, almacen_id: UUID, 
     return resultado
 
 
+def _consumir_fifo_salida(db: Session, producto_id: UUID, almacen_id: UUID, cantidad: Decimal):
+    """Descuenta `cantidad` de las capas FIFO (más antiguas primero) respetando reservas.
+
+    Aplica el descuento sobre `LoteItem.cantidad_restante`. Lanza 409 si los lotes
+    activos no cubren la cantidad (sin lotes sintéticos). Devuelve
+    [(lote_item, consumido)] con el detalle por capa (para trazabilidad ligera).
+    """
+    cantidad = Decimal(str(cantidad))
+    if cantidad <= 0:
+        return []
+    items = db.query(models.LoteItem).join(models.Lote).filter(
+        models.LoteItem.producto_id == producto_id,
+        models.Lote.almacen_id == almacen_id,
+        models.Lote.esta_activo == True,
+        models.LoteItem.cantidad_restante > 0,
+    ).order_by(models.Lote.creado_en.asc(), models.LoteItem.id.asc()).with_for_update().all()
+    reservados = reservas_activas_por_lote_item(db, [i.id for i in items]) if items else {}
+    disponibles = []
+    total_disp = Decimal("0")
+    for item in items:
+        disp = Decimal(str(item.cantidad_restante)) - reservados.get(str(item.id), Decimal("0"))
+        if disp > 0:
+            disponibles.append((item, disp))
+            total_disp += disp
+    if total_disp < cantidad:
+        raise HTTPException(
+            status_code=409,
+            detail="Inventario inconsistente: los lotes disponibles no cubren la salida solicitada",
+        )
+    restante = cantidad
+    consumo = []
+    for item, disp in disponibles:
+        if restante <= 0:
+            break
+        tomar = min(restante, disp)
+        item.cantidad_restante = (Decimal(str(item.cantidad_restante)) - tomar).quantize(Decimal("0.000001"))
+        consumo.append((item, tomar))
+        restante -= tomar
+    return consumo
+
+
 def _capas_fifo_ajuste(db: Session, producto_id: UUID, almacen_id: UUID, cantidad_base: Decimal) -> list[tuple]:
     items = db.query(models.LoteItem).join(models.Lote).filter(
         models.LoteItem.producto_id == producto_id,
@@ -2950,18 +2991,27 @@ def registrar_salidas_bulk(
                 mensajes.append(f"Stock insuficiente para {producto.nombre}: disponible {stock_actual}, solicitado {item.cantidad}")
                 fallidos += 1
                 continue
-            
+
+            # Consumo FIFO real sobre los lotes (mantiene coherente la valorización).
+            try:
+                consumo_fifo = _consumir_fifo_salida(db, item.producto_id, data.almacen_id, item.cantidad)
+            except HTTPException as exc:
+                mensajes.append(f"{producto.nombre}: {exc.detail}")
+                fallidos += 1
+                continue
+
             stock_antes = stock_reg.cantidad
             stock_reg.cantidad -= item.cantidad
-            
+
             nota = f"{data.motivo}: {item.razon}" + (f" - {data.observaciones}" if data.observaciones else "")
-            
+
             mov = models.MovimientoStock(
                 operacion_id=operacion_id,
                 tipo='salida',
                 producto_id=item.producto_id,
                 almacen_id=data.almacen_id,
                 cantidad=item.cantidad,
+                lote_item_id=consumo_fifo[0][0].id if consumo_fifo else None,
                 stock_antes=stock_antes,
                 stock_despues=stock_antes - item.cantidad,
                 usuario_id=current_user.id,
@@ -3917,15 +3967,19 @@ def registrar_salida(
     
     if not stock_reg or stock_reg.cantidad < movimiento.cantidad:
         raise HTTPException(status_code=400, detail="Stock insuficiente")
-    
+
+    # Consumo FIFO real sobre los lotes (mantiene coherente la valorización).
+    consumo_fifo = _consumir_fifo_salida(db, movimiento.producto_id, movimiento.almacen_id, movimiento.cantidad)
+
     stock_antes = stock_reg.cantidad
     stock_reg.cantidad -= movimiento.cantidad
-    
+
     mov = models.MovimientoStock(
         tipo='salida',
         producto_id=movimiento.producto_id,
         almacen_id=movimiento.almacen_id,
         cantidad=movimiento.cantidad,
+        lote_item_id=consumo_fifo[0][0].id if consumo_fifo else None,
         stock_antes=stock_antes,
         stock_despues=stock_antes - movimiento.cantidad,
         usuario_id=current_user.id,

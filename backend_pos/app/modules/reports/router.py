@@ -296,10 +296,43 @@ def reporte_margen_por_producto(
         .all()
     )
 
+    # Devoluciones no anuladas, imputadas a la fecha de la venta: se restan de
+    # ventas / costo / unidades por producto para reportar cifras NETAS.
+    dev_params = {"s": start_utc, "e": end_utc, "aids": almacen_ids}
+    dev_rev = {
+        str(row.pid): float(row.rev or 0)
+        for row in db.execute(text("""
+            SELECT dd.producto_id AS pid, COALESCE(SUM(dd.subtotal), 0) AS rev
+            FROM detalle_devoluciones dd
+            JOIN devoluciones d ON d.id = dd.devolucion_id
+            JOIN ventas v ON v.id = d.venta_id
+            WHERE d.anulada = FALSE AND v.anulada = FALSE
+              AND v.creado_en >= :s AND v.creado_en < :e AND v.almacen_id = ANY(:aids)
+            GROUP BY dd.producto_id
+        """), dev_params).fetchall()
+    }
+    dev_cost, dev_qty = {}, {}
+    for row in db.execute(text("""
+        SELECT li.producto_id AS pid,
+               COALESCE(SUM(dl.cantidad * dl.costo_unitario), 0) AS costo,
+               COALESCE(SUM(dl.cantidad), 0) AS qty
+        FROM devolucion_lotes dl
+        JOIN devoluciones d ON d.id = dl.devolucion_id
+        JOIN ventas v ON v.id = d.venta_id
+        JOIN lote_items li ON li.id = dl.lote_item_id
+        WHERE d.anulada = FALSE AND v.anulada = FALSE
+          AND v.creado_en >= :s AND v.creado_en < :e AND v.almacen_id = ANY(:aids)
+        GROUP BY li.producto_id
+    """), dev_params).fetchall():
+        dev_cost[str(row.pid)] = float(row.costo or 0)
+        dev_qty[str(row.pid)] = float(row.qty or 0)
+
     out = []
     for r in rows:
-        ventas = float(r.ventas_bs or 0)
-        costo = float(r.costo_bs or 0)
+        pid = str(r.producto_id)
+        ventas = float(r.ventas_bs or 0) - dev_rev.get(pid, 0.0)
+        costo = float(r.costo_bs or 0) - dev_cost.get(pid, 0.0)
+        cantidad = float(r.cantidad_total or 0) - dev_qty.get(pid, 0.0)
         gan = ventas - costo
         margen = (gan / ventas * 100) if ventas else 0.0
         out.append(
@@ -307,7 +340,7 @@ def reporte_margen_por_producto(
                 producto_id=r.producto_id,
                 producto_codigo=r.producto_codigo,
                 producto_nombre=r.producto_nombre,
-                cantidad_total=float(r.cantidad_total or 0),
+                cantidad_total=round(cantidad, 6),
                 ventas_bs=round(ventas, 2),
                 costo_bs=round(costo, 2),
                 ganancia_bs=round(gan, 2),

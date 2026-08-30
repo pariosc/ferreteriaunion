@@ -136,6 +136,42 @@ prev_profit AS (
       AND v.creado_en < :prev_end
       AND v.almacen_id = ANY(:almacen_ids)
 ),
+current_devoluciones AS (
+    SELECT
+        COALESCE(SUM(d.total), 0) AS refund,
+        COALESCE((
+            SELECT SUM(dl.cantidad * dl.costo_unitario)
+            FROM devolucion_lotes dl
+            JOIN devoluciones d2 ON d2.id = dl.devolucion_id
+            JOIN ventas v2 ON v2.id = d2.venta_id
+            WHERE d2.anulada = FALSE AND v2.anulada = FALSE
+              AND v2.creado_en >= :start AND v2.creado_en < :end
+              AND v2.almacen_id = ANY(:almacen_ids)
+        ), 0) AS costo_devuelto
+    FROM devoluciones d
+    JOIN ventas v ON v.id = d.venta_id
+    WHERE d.anulada = FALSE AND v.anulada = FALSE
+      AND v.creado_en >= :start AND v.creado_en < :end
+      AND v.almacen_id = ANY(:almacen_ids)
+),
+prev_devoluciones AS (
+    SELECT
+        COALESCE(SUM(d.total), 0) AS refund,
+        COALESCE((
+            SELECT SUM(dl.cantidad * dl.costo_unitario)
+            FROM devolucion_lotes dl
+            JOIN devoluciones d2 ON d2.id = dl.devolucion_id
+            JOIN ventas v2 ON v2.id = d2.venta_id
+            WHERE d2.anulada = FALSE AND v2.anulada = FALSE
+              AND v2.creado_en >= :prev_start AND v2.creado_en < :prev_end
+              AND v2.almacen_id = ANY(:almacen_ids)
+        ), 0) AS costo_devuelto
+    FROM devoluciones d
+    JOIN ventas v ON v.id = d.venta_id
+    WHERE d.anulada = FALSE AND v.anulada = FALSE
+      AND v.creado_en >= :prev_start AND v.creado_en < :prev_end
+      AND v.almacen_id = ANY(:almacen_ids)
+),
 trend AS (
     SELECT
         period,
@@ -146,8 +182,10 @@ trend AS (
         SELECT
             date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS period,
             v.id,
-            MAX(v.total) AS sale_total,
-            COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit
+            MAX(v.total) - COALESCE((SELECT SUM(d.total) FROM devoluciones d WHERE d.venta_id = v.id AND d.anulada = FALSE), 0) AS sale_total,
+            COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0)
+              - COALESCE((SELECT SUM(d.total) FROM devoluciones d WHERE d.venta_id = v.id AND d.anulada = FALSE), 0)
+              + COALESCE((SELECT SUM(dl.cantidad * dl.costo_unitario) FROM devolucion_lotes dl JOIN devoluciones d ON d.id = dl.devolucion_id WHERE d.venta_id = v.id AND d.anulada = FALSE), 0) AS profit
         FROM ventas v
         JOIN detalle_ventas dv ON dv.venta_id = v.id
         JOIN productos p ON dv.producto_id = p.id
@@ -171,8 +209,10 @@ prev_trend AS (
         SELECT
             date_trunc(:group_unit, v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS period,
             v.id,
-            MAX(v.total) AS sale_total,
-            COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit
+            MAX(v.total) - COALESCE((SELECT SUM(d.total) FROM devoluciones d WHERE d.venta_id = v.id AND d.anulada = FALSE), 0) AS sale_total,
+            COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0)
+              - COALESCE((SELECT SUM(d.total) FROM devoluciones d WHERE d.venta_id = v.id AND d.anulada = FALSE), 0)
+              + COALESCE((SELECT SUM(dl.cantidad * dl.costo_unitario) FROM devolucion_lotes dl JOIN devoluciones d ON d.id = dl.devolucion_id WHERE d.venta_id = v.id AND d.anulada = FALSE), 0) AS profit
         FROM ventas v
         JOIN detalle_ventas dv ON dv.venta_id = v.id
         JOIN productos p ON dv.producto_id = p.id
@@ -233,7 +273,7 @@ top_prov AS (
 six_month AS (
     SELECT
         date_trunc('month', v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz') AS month,
-        COALESCE(SUM(v.total), 0) AS total
+        COALESCE(SUM(v.total - COALESCE((SELECT SUM(d.total) FROM devoluciones d WHERE d.venta_id = v.id AND d.anulada = FALSE), 0)), 0) AS total
     FROM ventas v
     WHERE v.anulada = FALSE
       AND v.creado_en >= :six_month_start
@@ -242,13 +282,15 @@ six_month AS (
     GROUP BY date_trunc('month', v.creado_en AT TIME ZONE 'UTC' AT TIME ZONE 'America/La_Paz')
     ORDER BY month
 )
+-- current_sales / current_profit se reportan NETOS de devoluciones no anuladas
+-- (imputadas a la fecha de la venta): ventas -= reembolso; ganancia -= (reembolso - costo devuelto).
 SELECT json_build_object(
-    'current_sales', (SELECT total FROM current_sales),
+    'current_sales', (SELECT total FROM current_sales) - (SELECT refund FROM current_devoluciones),
     'current_tickets', (SELECT tickets FROM current_sales),
-    'prev_sales', (SELECT total FROM prev_sales),
+    'prev_sales', (SELECT total FROM prev_sales) - (SELECT refund FROM prev_devoluciones),
     'prev_tickets', (SELECT tickets FROM prev_sales),
-    'current_profit', (SELECT profit FROM current_profit),
-    'prev_profit', (SELECT profit FROM prev_profit),
+    'current_profit', (SELECT profit FROM current_profit) - ((SELECT refund FROM current_devoluciones) - (SELECT costo_devuelto FROM current_devoluciones)),
+    'prev_profit', (SELECT profit FROM prev_profit) - ((SELECT refund FROM prev_devoluciones) - (SELECT costo_devuelto FROM prev_devoluciones)),
     'trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit, 'tickets', tickets) ORDER BY period) FROM trend), '[]'::json),
     'prev_trend', COALESCE((SELECT json_agg(json_build_object('period', period, 'sales', sales, 'profit', profit, 'tickets', tickets) ORDER BY period) FROM prev_trend), '[]'::json),
     'top_clientes', COALESCE((SELECT json_agg(json_build_object('nombre_completo', nombre_completo, 'notas_venta', notas_venta, 'volumen', volumen)) FROM top_clientes), '[]'::json),

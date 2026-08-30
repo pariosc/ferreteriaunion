@@ -635,6 +635,7 @@ class SalidaBulkCreate(BaseModel):
     almacen_id: UUID
     motivo: str
     observaciones: Optional[str] = None
+    proveedor_id: Optional[UUID] = None
     items: list[SalidaBulkItem]
 
 class OperacionBulkResponse(BaseModel):

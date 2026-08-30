@@ -967,11 +967,17 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 db.add(stock)
                 stock_despues = cantidad_stock
 
-            # Criterio determinista: reabrir primero las capas consumidas más
-            # recientemente (id DESC). Siempre reabrimos el LoteItem original.
-            tracks = db.query(models.DetalleVentaLote).filter(
-                models.DetalleVentaLote.detalle_venta_id == detalle_venta.id,
-            ).order_by(models.DetalleVentaLote.id.desc()).all()
+            # Criterio determinista: reabrir primero las capas del lote más nuevo
+            # (LIFO respecto del consumo FIFO de la venta). `DetalleVentaLote.id`
+            # es un UUID aleatorio, así que se ordena por la fecha del lote.
+            tracks = (
+                db.query(models.DetalleVentaLote)
+                .join(LoteItem, LoteItem.id == models.DetalleVentaLote.lote_item_id)
+                .join(Lote, Lote.id == LoteItem.lote_id)
+                .filter(models.DetalleVentaLote.detalle_venta_id == detalle_venta.id)
+                .order_by(Lote.creado_en.desc(), LoteItem.id.desc())
+                .all()
+            )
 
             pendiente = cantidad_stock
             for t in tracks:
