@@ -7,8 +7,9 @@ from uuid import UUID
 
 from app.core.database import get_db
 from app.core.config import settings
-from app.modules.auth.models import Usuario, Rol
+from app.modules.auth.models import Usuario, Rol, CuentaAdmin
 from app.core.audit import set_current_user
+from app.core.security_policy import token_esta_invalidado
 
 
 security = HTTPBearer()
@@ -30,6 +31,7 @@ def _decode_user_from_token(token: str, db: Session, request: Request | None = N
         usuario_id = payload.get("sub")
         if usuario_id is None:
             raise credentials_exception
+        token_iat = payload.get("iat")
     except ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -42,12 +44,25 @@ def _decode_user_from_token(token: str, db: Session, request: Request | None = N
     usuario = db.query(Usuario).options(
         selectinload(Usuario.rol).selectinload(Rol.permisos),
         selectinload(Usuario.sucursal),
+        selectinload(Usuario.cuenta_admin),
     ).filter(Usuario.id == UUID(usuario_id)).first()
 
     if usuario is None:
         raise credentials_exception
     if usuario.esta_activo is False:
         raise HTTPException(status_code=403, detail="Usuario inactivo")
+
+    # Cuenta administradora suspendida: ningún usuario de ese tenant puede operar.
+    if usuario.cuenta_admin_id and usuario.cuenta_admin and usuario.cuenta_admin.esta_activo is False:
+        raise HTTPException(status_code=403, detail="La cuenta administradora está suspendida")
+
+    # Kill switch server-side: el superadmin pudo invalidar las sesiones del usuario.
+    if token_esta_invalidado(db, usuario.id, token_iat):
+        raise HTTPException(
+            status_code=401,
+            detail="Sesión revocada por el administrador. Inicie sesión nuevamente.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     if request is not None:
         from app.modules.superadmin.security_devices import is_device_revoked

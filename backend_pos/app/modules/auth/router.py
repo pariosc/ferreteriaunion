@@ -17,6 +17,7 @@ from app.modules.auth import models, schemas
 from app.modules.inventory.models import Sucursal
 from app.modules.superadmin.security_devices import register_login_device
 from app.core.scope import assert_cuenta_admin_access, assert_superadmin, is_admin, is_superadmin, require_user_cuenta_admin
+from app.core.security_policy import get_security_config, ip_permitida, validar_password
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -57,6 +58,20 @@ def _require_perm(user: models.Usuario, required: str, detail: str = "No autoriz
 def _require_module_action(user: models.Usuario, modules: list[str], action: str, detail: str = "No autorizado"):
     if not _has_any_perm(user, modules) or not _has_perm(user, action):
         raise HTTPException(status_code=403, detail=detail)
+
+
+def _assert_puede_asignar_rol(db: Session, current_user: models.Usuario, rol_id) -> None:
+    """Evita escalada de privilegios: nadie asigna un rol por encima del suyo."""
+    if rol_id is None:
+        return
+    rol = db.query(models.Rol).filter(models.Rol.id == rol_id).first()
+    if not rol:
+        raise HTTPException(status_code=400, detail="Rol no encontrado")
+    nombre = (rol.nombre or "").lower()
+    if nombre == "superadmin" and not is_superadmin(current_user):
+        raise HTTPException(status_code=403, detail="Solo el superadministrador puede asignar el rol superadmin")
+    if nombre == "admin" and not (is_admin(current_user) or is_superadmin(current_user)):
+        raise HTTPException(status_code=403, detail="Solo un administrador puede asignar el rol administrador")
 
 @router.post("/login")
 def login(
@@ -106,6 +121,19 @@ def login(
     if not user.esta_activo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciales incorrectas")
 
+    # Cuenta administradora suspendida por el superadmin → nadie de ese tenant entra.
+    if user.cuenta_admin_id:
+        cuenta = db.query(models.CuentaAdmin).filter(models.CuentaAdmin.id == user.cuenta_admin_id).first()
+        if cuenta and cuenta.esta_activo is False:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="La cuenta administradora está suspendida. Contacte al superadministrador.")
+
+    security_cfg = get_security_config(db)
+
+    # Whitelist de IPs (si está configurada). El superadmin queda exento para
+    # poder corregir una whitelist mal puesta.
+    if not is_superadmin(user) and not ip_permitida(security_cfg, client_host):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acceso no permitido desde esta dirección IP.")
+
     if user.totp_habilitado:
         if not totp_codigo:
             return {"requiere_2fa": True}
@@ -144,9 +172,12 @@ def login(
             sucursal_nombre = suc.nombre
     
     token_data = {"sub": str(user.id)}
-    access_token = create_access_token(data=token_data)
+    access_token = create_access_token(data=token_data, expires_minutes=security_cfg["sesion_max_duracion"])
     refresh_token = create_refresh_token(data=token_data)
     register_login_device(db, user, client_host, request.headers.get("user-agent", ""))
+    # 2FA obligatorio (config superadmin): si el usuario aún no lo tiene, entra
+    # pero el frontend debe forzar el enrolamiento (igual que debe_cambiar_password).
+    debe_configurar_2fa = bool(security_cfg["twofa_requerido"]) and not user.totp_habilitado and not is_superadmin(user)
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -158,6 +189,7 @@ def login(
             "rol": rol_nombre,
         },
         "debe_cambiar_password": user.debe_cambiar_password,
+        "debe_configurar_2fa": debe_configurar_2fa,
         "userRole": rol_nombre,
         "userPermissions": user_permissions,
         "sucursal_id": str(sucursal_id) if sucursal_id else None,
@@ -185,9 +217,18 @@ def refresh_token(body: dict, db: Session = Depends(get_db)):
     user = db.query(models.Usuario).filter(models.Usuario.id == UUID(usuario_id)).first()
     if not user or not user.esta_activo:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Usuario inválido")
+    if user.cuenta_admin_id:
+        cuenta = db.query(models.CuentaAdmin).filter(models.CuentaAdmin.id == user.cuenta_admin_id).first()
+        if cuenta and cuenta.esta_activo is False:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="La cuenta administradora está suspendida")
 
+    from app.core.security_policy import token_esta_invalidado
+    if token_esta_invalidado(db, user.id, payload.get("iat")):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión revocada. Inicie sesión nuevamente.")
+
+    security_cfg = get_security_config(db)
     return {
-        "access_token": create_access_token(data={"sub": str(user.id)}),
+        "access_token": create_access_token(data={"sub": str(user.id)}, expires_minutes=security_cfg["sesion_max_duracion"]),
         "token_type": "bearer",
     }
 
@@ -231,6 +272,14 @@ def crear_usuario(usuario: schemas.UsuarioCreate, background_tasks: BackgroundTa
     cuenta_admin_id = usuario.cuenta_admin_id if is_superadmin(current_user) else require_user_cuenta_admin(current_user)
     # Solo el superadmin puede marcar un admin como dueño (inmutable) de una cuenta.
     es_dueno = bool(usuario.es_dueno) and is_superadmin(current_user)
+    # Anti-escalada: nadie crea un usuario con un rol por encima del suyo.
+    _assert_puede_asignar_rol(db, current_user, usuario.rol_id)
+    # Invariante: como máximo un admin dueño por cuenta.
+    if es_dueno and db.query(models.Usuario).filter(
+        models.Usuario.cuenta_admin_id == cuenta_admin_id,
+        models.Usuario.es_dueno == True,
+    ).first():
+        raise HTTPException(status_code=400, detail="La cuenta administradora ya tiene un admin dueño")
     if usuario.sucursal_id:
         sucursal = db.query(Sucursal).filter(Sucursal.id == usuario.sucursal_id).first()
         if not sucursal:
@@ -378,6 +427,9 @@ def actualizar_usuario(usuario_id: UUID, usuario: schemas.UsuarioUpdate, backgro
         if db_usuario.id != current_user.id:
             raise HTTPException(status_code=403, detail="El admin dueño no puede modificarse")
 
+    # Anti-escalada: no se puede promover a un usuario a un rol superior al propio.
+    _assert_puede_asignar_rol(db, current_user, usuario.model_dump(exclude_unset=True).get('rol_id'))
+
     data = usuario.model_dump(exclude_unset=True)
     if not is_superadmin(current_user):
         data.pop('cuenta_admin_id', None)
@@ -447,7 +499,11 @@ def toggle_activo(usuario_id: UUID, background_tasks: BackgroundTasks, db: Sessi
 def listar_roles(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     _require_perm(current_user, "personas", "No autorizado: roles")
     from sqlalchemy.orm import selectinload
-    return db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.nombre != "almacenista").all()
+    query = db.query(models.Rol).options(selectinload(models.Rol.permisos)).filter(models.Rol.nombre != "almacenista")
+    if not is_superadmin(current_user):
+        # El rol superadmin no se ofrece a nadie más (defensa en profundidad de la anti-escalada).
+        query = query.filter(models.Rol.nombre != "superadmin")
+    return query.all()
 
 @router.post("/roles", response_model=schemas.Rol, status_code=status.HTTP_201_CREATED)
 def crear_rol(rol: schemas.RolCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
@@ -530,13 +586,20 @@ def crear_permiso(permiso: schemas.PermisoCreate, db: Session = Depends(get_db),
 @router.post("/usuarios/{usuario_id}/reset-password", response_model=schemas.PasswordResetResponse)
 def reset_password(usuario_id: UUID, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
     from app.core.security import reset_password_temporarily
+    from sqlalchemy.orm import selectinload
     if not (is_admin(current_user) or is_superadmin(current_user)):
         raise HTTPException(status_code=403, detail="Solo el administrador puede resetear contraseñas")
 
-    usuario = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    usuario = db.query(models.Usuario).options(selectinload(models.Usuario.rol)).filter(models.Usuario.id == usuario_id).first()
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     assert_cuenta_admin_access(current_user, usuario.cuenta_admin_id)
+
+    if usuario.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Usa 'cambiar contraseña' para tu propia cuenta")
+    # El admin dueño solo lo recupera el superadmin (vía /superadmin/seguridad/recovery).
+    if usuario.es_dueno and not is_superadmin(current_user):
+        raise HTTPException(status_code=403, detail="Solo el superadministrador puede resetear la contraseña del admin dueño")
 
     temp_password = reset_password_temporarily(db, usuario)
 
@@ -552,7 +615,9 @@ def cambiar_password(usuario_id: UUID, body: schemas.CambiarPasswordRequest, db:
     
     if usuario.id != current_user.id:
         raise HTTPException(status_code=403, detail="No puedes cambiar la contraseña de otro usuario")
-    
+
+    validar_password(get_security_config(db), body.new_password)
+
     usuario.password_hash = get_password_hash(body.new_password)
     usuario.debe_cambiar_password = False
     db.commit()
@@ -563,3 +628,73 @@ def cambiar_password(usuario_id: UUID, body: schemas.CambiarPasswordRequest, db:
 @router.get("/usuarios-activos")
 def usuarios_activos(current_user: models.Usuario = Depends(get_current_user)):
     return {"usuarios": manager.get_active_users()}
+
+
+# ─── 2FA self-service (cualquier usuario autenticado gestiona SU propio 2FA) ───
+# Necesario para que `2fa_requerido` (config superadmin) sea aplicable a los admins,
+# que antes no tenían ninguna vía de enrolamiento.
+
+from pydantic import BaseModel as _BaseModel
+
+
+class TwoFACodigo(_BaseModel):
+    codigo: str
+
+
+_TWOFA_BACKUP_CODES = 8
+
+
+@router.get("/2fa/estado")
+def mi_2fa_estado(current_user: models.Usuario = Depends(get_current_user)):
+    return {"habilitado": bool(current_user.totp_habilitado)}
+
+
+@router.post("/2fa/iniciar")
+def mi_2fa_iniciar(db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    import io
+    import pyotp
+    import qrcode
+    import qrcode.image.svg
+
+    if current_user.totp_habilitado:
+        raise HTTPException(status_code=400, detail="El 2FA ya está activo en esta cuenta")
+    secret = pyotp.random_base32()
+    current_user.totp_secret = secret
+    db.commit()
+    otpauth_uri = pyotp.totp.TOTP(secret).provisioning_uri(name=current_user.nombre_usuario, issuer_name="Ferretería Unión")
+    buf = io.BytesIO()
+    qrcode.make(otpauth_uri, image_factory=qrcode.image.svg.SvgPathImage).save(buf)
+    return {"secret": secret, "otpauth_uri": otpauth_uri, "qr_svg": buf.getvalue().decode("utf-8")}
+
+
+@router.post("/2fa/activar")
+def mi_2fa_activar(body: TwoFACodigo, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    import json as _json
+    import secrets as _secrets
+    import pyotp
+    from app.core.security import get_password_hash
+
+    if not current_user.totp_secret:
+        raise HTTPException(status_code=400, detail="Primero debe iniciar la configuración del 2FA")
+    if not pyotp.TOTP(current_user.totp_secret).verify(body.codigo.strip(), valid_window=1):
+        raise HTTPException(status_code=400, detail="Código de verificación inválido")
+    backup_codes = [_secrets.token_hex(4).upper() for _ in range(_TWOFA_BACKUP_CODES)]
+    current_user.totp_habilitado = True
+    current_user.totp_backup_codes = _json.dumps([get_password_hash(c) for c in backup_codes])
+    db.commit()
+    return {"mensaje": "2FA activado exitosamente", "codigos_respaldo": backup_codes}
+
+
+@router.post("/2fa/desactivar")
+def mi_2fa_desactivar(body: TwoFACodigo, db: Session = Depends(get_db), current_user: models.Usuario = Depends(get_current_user)):
+    from app.core.security import verify_totp_or_backup_code
+
+    if not current_user.totp_habilitado:
+        raise HTTPException(status_code=400, detail="El 2FA no está activo en esta cuenta")
+    if not verify_totp_or_backup_code(db, current_user, body.codigo):
+        raise HTTPException(status_code=400, detail="Código de verificación inválido")
+    current_user.totp_secret = None
+    current_user.totp_habilitado = False
+    current_user.totp_backup_codes = None
+    db.commit()
+    return {"mensaje": "2FA desactivado exitosamente"}

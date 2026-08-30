@@ -32,7 +32,7 @@ from app.modules.scanner.router import router as scanner_router
 from app.modules.requests.router import router as requests_router
 from app.modules.interadmin.router import router as interadmin_router
 from app.modules.superadmin.router import router as superadmin_router
-from app.core.audit import setup_audit, reset_current_user
+from app.core.audit import setup_audit, reset_current_user, set_current_ip
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
 from app.core.config import settings
@@ -62,9 +62,12 @@ async def stop_backup_scheduler():
 # ── MIDDLEWARE PARA LIMPIAR CONTEXTO DE AUDITORÍA ────
 @app.middleware("http")
 async def cleanup_audit_context(request: Request, call_next):
-    """Limpiar el contexto de auditoría después de cada request."""
-    response = await call_next(request)
-    reset_current_user()
+    """Fijar la IP de origen para la auditoría y limpiar el contexto al terminar."""
+    set_current_ip(request.client.host if request.client else None)
+    try:
+        response = await call_next(request)
+    finally:
+        reset_current_user()
     return response
 
 # ── MIDDLEWARE CORS OFICIAL ────────────────────────────

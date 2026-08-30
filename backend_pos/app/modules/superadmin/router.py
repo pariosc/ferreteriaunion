@@ -9,16 +9,17 @@ from uuid import UUID
 import pyotp
 import qrcode
 import qrcode.image.svg
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.audit import LogAuditoria
+from app.core.audit import LogAuditoria, get_current_ip
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import assert_superadmin
+from app.core.scope import assert_superadmin, is_superadmin
 from app.core.security import get_password_hash, reset_password_temporarily, verify_totp_or_backup_code
+from app.core.security_policy import invalidar_sesiones_usuario
 from app.core.timezone import local_day_to_utc_range, utc_to_local_iso
 from app.modules.auth.models import CuentaAdmin, Usuario
 from app.modules.config.models import ConfiguracionSistema
@@ -29,6 +30,7 @@ from app.modules.superadmin.security_devices import list_devices, unlink_device
 
 class RecoveryRequest(BaseModel):
     username: str
+    confirmar_dueno: bool = False
 
 
 class RecoveryResponse(BaseModel):
@@ -516,6 +518,7 @@ def desactivar_2fa(
 
 @router.post("/seguridad/recovery", response_model=RecoveryResponse)
 def recuperar_acceso(data: RecoveryRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
@@ -525,9 +528,55 @@ def recuperar_acceso(data: RecoveryRequest,
     ).first()
     if not usuario:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if usuario.id == current_user.id:
+        raise HTTPException(status_code=400, detail="No puede recuperarse a sí mismo; use su cambio de contraseña o un código de respaldo 2FA")
+    if is_superadmin(usuario):
+        raise HTTPException(status_code=403, detail="No se puede recuperar una cuenta superadmin por esta vía; use los códigos de respaldo 2FA")
+    if usuario.es_dueno and not data.confirmar_dueno:
+        raise HTTPException(status_code=400, detail="El objetivo es el admin dueño de una cuenta. Reenvíe la solicitud con confirmar_dueno=true.")
+
     temp_password = reset_password_temporarily(db, usuario)
+    db.add(LogAuditoria(
+        usuario_id=str(current_user.id),
+        accion="UPDATE",
+        tabla_afectada="usuarios",
+        registro_id=str(usuario.id),
+        datos_nuevos={"evento": "superadmin_recovery", "objetivo": usuario.nombre_usuario, "es_dueno": bool(usuario.es_dueno)},
+        ip_origen=(request.client.host if request.client else None) or get_current_ip(),
+    ))
+    db.commit()
     return RecoveryResponse(
         username=usuario.nombre_usuario,
         temp_password=temp_password,
         mensaje="Contraseña temporal generada. El usuario deberá cambiarla en su próximo inicio de sesión.",
     )
+
+
+@router.post("/seguridad/usuarios/{usuario_id}/revocar-sesiones")
+def revocar_sesiones_usuario(
+    usuario_id: UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Kill switch real: invalida TODOS los tokens (access y refresh) del usuario
+    emitidos antes de ahora. A diferencia de 'desvincular dispositivo', no depende
+    de IP/User-Agent y no se deshace con un simple re-login del propio usuario:
+    el usuario debe volver a autenticarse para obtener un token nuevo."""
+    assert_superadmin(current_user)
+    usuario = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if usuario.id == current_user.id:
+        raise HTTPException(status_code=400, detail="No puede revocar sus propias sesiones desde aquí")
+    corte = invalidar_sesiones_usuario(db, usuario.id)
+    db.add(LogAuditoria(
+        usuario_id=str(current_user.id),
+        accion="UPDATE",
+        tabla_afectada="usuarios",
+        registro_id=str(usuario.id),
+        datos_nuevos={"evento": "revocar_sesiones", "objetivo": usuario.nombre_usuario, "corte_epoch": corte},
+        ip_origen=(request.client.host if request.client else None) or get_current_ip(),
+    ))
+    db.commit()
+    return {"mensaje": "Sesiones revocadas. El usuario deberá iniciar sesión nuevamente.", "corte_epoch": corte}

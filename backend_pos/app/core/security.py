@@ -50,10 +50,11 @@ def verify_totp_or_backup_code(db, usuario, codigo: str) -> bool:
                 return True
     return False
 
-def create_access_token(data: dict) -> str:
+def create_access_token(data: dict, expires_minutes: int | None = None) -> str:
     to_encode = data.copy()
     issued_at = utc_now()
-    expire = issued_at + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    minutes = expires_minutes if expires_minutes and expires_minutes > 0 else settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    expire = issued_at + timedelta(minutes=minutes)
     to_encode.update({"iat": issued_at, "nbf": issued_at, "exp": expire, "type": "access"})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 

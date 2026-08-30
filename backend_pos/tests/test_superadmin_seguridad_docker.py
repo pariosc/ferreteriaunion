@@ -190,16 +190,22 @@ class SuperadminSeguridadDockerTests(unittest.TestCase):
     # ---------- Recuperación de acceso ----------
 
     def test_02_recuperacion_genera_password_temporal_y_fuerza_cambio(self):
+        admin_rol = self.db.query(Rol).filter(Rol.nombre == "admin").first()
+        self.assertIsNotNone(admin_rol)
         target = Usuario(
             nombre_usuario=f"{self.prefix}_target",
             correo=f"{self.prefix}_target@example.test",
             password_hash=get_password_hash("PasswordOriginal1"),
-            rol_id=self.superadmin_rol.id,
+            rol_id=admin_rol.id,
             cuenta_admin_id=None,
             esta_activo=True,
         )
         self.db.add(target)
         self.db.commit()
+
+        # Un superadmin NO puede recuperarse por esta vía.
+        propio = self.client.post("/superadmin/seguridad/recovery", headers=self.headers, json={"username": self.operador.nombre_usuario})
+        self.assertEqual(propio.status_code, 403, propio.text)
 
         recovery = self.client.post("/superadmin/seguridad/recovery", headers=self.headers, json={"username": target.nombre_usuario})
         self.assertEqual(recovery.status_code, 200, recovery.text)

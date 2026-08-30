@@ -27,10 +27,20 @@ def get_current_user() -> Optional[str]:
     return getattr(_thread_local, 'user_id', None)
 
 
+def set_current_ip(ip: Optional[str]) -> None:
+    """Establecer la IP de origen del request actual en el thread-local."""
+    _thread_local.ip_origen = ip
+
+
+def get_current_ip() -> Optional[str]:
+    return getattr(_thread_local, 'ip_origen', None)
+
+
 def reset_current_user() -> None:
-    """Limpiar el usuario del thread-local al finalizar el request."""
-    if hasattr(_thread_local, 'user_id'):
-        del _thread_local.user_id
+    """Limpiar el contexto de auditoría (usuario + IP) al finalizar el request."""
+    for attr in ('user_id', 'ip_origen'):
+        if hasattr(_thread_local, attr):
+            delattr(_thread_local, attr)
 
 
 class LogAuditoria(Base):
@@ -92,7 +102,7 @@ def setup_audit():
             table_name = obj.__tablename__
             obj_id = str(obj.id)
             new_values = serialize_object(obj)
-            
+
             connection.execute(
                 LogAuditoria.__table__.insert().values(
                     usuario_id=user_id,
@@ -101,11 +111,13 @@ def setup_audit():
                     registro_id=obj_id,
                     datos_anteriores=old_values,
                     datos_nuevos=new_values if action != "DELETE" else None,
+                    ip_origen=get_current_ip(),
                 )
             )
         except Exception as e:
             # No fallar la transacción principal si falla la auditoría
-            print(f"Error en auditoría: {e}")
+            import logging
+            logging.getLogger("audit").warning("Error en auditoría: %s", e)
     
     # Registrar listeners para cada modelo mapeado
     for mapper_instance in Base.registry.mappers:
