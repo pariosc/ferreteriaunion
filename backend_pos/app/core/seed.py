@@ -27,6 +27,7 @@ PERMISOS_BASE = [
     {"codigo": "configuracion", "nombre": "Configuración", "descripcion": "Acceso a Configuración"},
     {"codigo": "reportes", "nombre": "Reportes", "descripcion": "Acceso a Reportes"},
     {"codigo": "solicitudes", "nombre": "Solicitudes", "descripcion": "Acceso al buzón de solicitudes"},
+    {"codigo": "notas", "nombre": "Notas", "descripcion": "Acceso a notas y tareas operativas"},
     # Acciones
     {"codigo": "editar", "nombre": "Editar", "descripcion": "Permite editar productos, usuarios, roles, clientes, sucursales"},
     {"codigo": "eliminar", "nombre": "Eliminar", "descripcion": "Permite eliminar productos, usuarios, roles, clientes, sucursales"},
@@ -40,16 +41,16 @@ PERMISOS_BASE = [
 ROLES_BASE = [
     {"nombre": "admin", "descripcion": "Administrador del sistema", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
-        "caja", "operaciones", "configuracion", "reportes", "solicitudes",
+        "caja", "operaciones", "configuracion", "reportes", "solicitudes", "notas",
         "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular", "ventas_devolucion",
     ]},
     {"nombre": "vendedor", "descripcion": "Vendedor de piso", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "caja_abrir", "caja_cerrar",
-        "operaciones", "solicitudes",
+        "operaciones", "solicitudes", "notas",
     ]},
     {"nombre": "superadmin", "descripcion": "Superadministrador global", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
-        "caja", "operaciones", "configuracion", "reportes", "solicitudes",
+        "caja", "operaciones", "configuracion", "reportes", "solicitudes", "notas",
         "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular", "ventas_devolucion",
     ]},
 ]

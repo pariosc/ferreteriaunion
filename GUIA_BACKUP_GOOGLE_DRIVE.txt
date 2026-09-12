@@ -1,0 +1,192 @@
+GUIA PARA ACTIVAR BACKUPS EN GOOGLE DRIVE
+FERRETERIA UNION
+=========================================
+
+QUE SE VA A RESPALDAR
+---------------------
+
+El backup es GENERAL para todo el sistema. Incluye todas las cuentas admin,
+sucursales y datos almacenados en PostgreSQL. La copia de Google Drive tambien
+incluye las imagenes de productos y un manifiesto de integridad.
+
+Politica aplicada:
+
+- Una ejecucion automatica cada dia, por defecto a las 22:00 de Bolivia.
+- Se conservan las 3 copias locales de base de datos mas recientes.
+- Google Drive conserva la union de 7 diarias, 4 semanales y 3 mensuales.
+- No se suben archivos repetidos para cada periodo. Una copia puede cubrir
+  simultaneamente el respaldo diario, semanal y mensual.
+
+
+PASO 1. CREAR LA CUENTA GRATUITA
+--------------------------------
+
+1. Crear una cuenta Gmail dedicada, por ejemplo:
+   backups.ferreteria@gmail.com
+2. Usar una contraseña fuerte.
+3. Activar la verificacion en dos pasos de Google.
+4. Guardar la cuenta y su recuperacion en el gestor de contraseñas de la empresa.
+
+No usar una cuenta de servicio de Google Cloud. Para el plan gratuito se conecta
+una cuenta Gmail normal mediante OAuth.
+
+
+PASO 2. CREAR EL PROYECTO EN GOOGLE CLOUD
+-----------------------------------------
+
+1. Entrar a https://console.cloud.google.com/ con la cuenta responsable.
+2. Crear un proyecto, por ejemplo: Ferreteria Union Backups.
+3. Abrir APIs y servicios > Biblioteca.
+4. Buscar Google Drive API y pulsar Habilitar.
+5. Abrir APIs y servicios > Pantalla de consentimiento OAuth.
+6. Elegir aplicacion Externa y completar nombre, correo de soporte y contacto.
+7. Agregar los permisos:
+      openid
+      email
+      https://www.googleapis.com/auth/drive.file
+8. Publicar la aplicacion en modo Produccion. Si queda en modo Prueba, Google
+   puede hacer vencer la autorizacion a los 7 dias.
+
+El permiso drive.file permite que el sistema administre solamente la carpeta y
+los archivos creados por esta aplicacion.
+
+
+PASO 3. CREAR LAS CREDENCIALES OAUTH
+------------------------------------
+
+1. Abrir APIs y servicios > Credenciales.
+2. Crear credenciales > ID de cliente OAuth.
+3. Elegir Aplicacion web.
+4. Asignar un nombre, por ejemplo: POS Ferreteria Union.
+5. Registrar una URI de redireccion EXACTA.
+
+Produccion con dominio:
+   https://TU-DOMINIO/config/backup/google-drive/callback
+
+Instalacion local por IP y puerto HTTPS 4443:
+   https://IP-DEL-SERVIDOR:4443/config/backup/google-drive/callback
+
+Ejemplo:
+   https://192.168.0.24:4443/config/backup/google-drive/callback
+
+La misma direccion debe escribirse despues en GOOGLE_DRIVE_REDIRECT_URI.
+Copiar el ID de cliente y el secreto de cliente. No enviarlos por WhatsApp ni
+guardarlos en documentos publicos.
+
+
+PASO 4. CONFIGURAR EL ARCHIVO .env
+----------------------------------
+
+Editar backend_pos/.env y agregar estas variables:
+
+GOOGLE_DRIVE_CLIENT_ID=PEGAR_AQUI_EL_ID_DE_CLIENTE
+GOOGLE_DRIVE_CLIENT_SECRET=PEGAR_AQUI_EL_SECRETO
+GOOGLE_DRIVE_REDIRECT_URI=https://TU-DOMINIO/config/backup/google-drive/callback
+BACKUP_ENCRYPTION_KEY=PEGAR_AQUI_UNA_CLAVE_DE_RECUPERACION
+
+Para una instalacion local, sustituir GOOGLE_DRIVE_REDIRECT_URI por la URL con
+IP y puerto 4443 registrada en el paso anterior.
+
+Generar BACKUP_ENCRYPTION_KEY desde una terminal:
+
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+
+IMPORTANTE:
+
+- Guardar BACKUP_ENCRYPTION_KEY fuera del servidor, preferiblemente en un gestor
+  de contraseñas y en una segunda copia segura.
+- No cambiar esta clave después de comenzar a crear backups. Las copias antiguas
+  no se pueden descifrar sin la clave original.
+- Conservar tambien SECRET_KEY y una copia segura del archivo .env.
+
+
+PASO 5. RECONSTRUIR Y ARRANCAR EL SISTEMA
+-----------------------------------------
+
+Desde la carpeta backend_pos ejecutar:
+
+docker compose up -d --build
+
+Comprobar el estado:
+
+docker compose ps
+
+El servicio backend debe aparecer como healthy.
+
+
+PASO 6. CONECTAR GOOGLE DRIVE
+-----------------------------
+
+1. Entrar al sistema como superadmin.
+2. Abrir Superadmin > Backups.
+3. Pulsar Conectar Google Drive.
+4. Iniciar sesion con la cuenta Gmail dedicada.
+5. Aceptar los permisos solicitados.
+6. Cerrar la ventana de confirmacion si no se cierra automaticamente.
+7. Activar:
+      - Activo diariamente
+      - Subir backups automaticos
+8. Mantener la hora 22:00 o elegir otra hora de Bolivia.
+9. Pulsar Guardar.
+
+
+PASO 7. HACER LA PRUEBA OBLIGATORIA
+-----------------------------------
+
+1. Escribir la contraseña del superadmin en Acciones manuales.
+2. Pulsar Ejecutar ahora.
+3. Esperar el mensaje Backup generado.
+4. Verificar en la pantalla:
+      Estado general: ok
+      Estado Google Drive: ok
+5. Entrar a Google Drive con la cuenta dedicada.
+6. Confirmar que existe la carpeta Ferreteria Union Backups.
+7. Confirmar que contiene un archivo con extension .fubackup.
+8. Confirmar la copia local desde la carpeta backend_pos con:
+
+   docker compose exec backend ls -lh /app/backups
+
+   Debe aparecer el archivo .dump local.
+
+No considerar terminada la instalacion hasta completar esta prueba.
+
+
+RESTAURACION
+------------
+
+- Un archivo local .dump restaura la base de datos.
+- Un archivo .fubackup descargado de Drive restaura la base de datos y repone
+  las imagenes incluidas.
+- La restauracion esta bloqueada normalmente. Solo debe habilitarse durante una
+  recuperacion controlada con ENABLE_DB_RESTORE=true.
+- Probar periodicamente una restauracion en un entorno aislado. Nunca hacer la
+  primera prueba sobre la base de datos de produccion.
+
+
+PROBLEMAS FRECUENTES
+--------------------
+
+Error redirect_uri_mismatch:
+La URI registrada en Google Cloud no coincide exactamente con
+GOOGLE_DRIVE_REDIRECT_URI. Revisar protocolo https, dominio/IP, puerto y ruta.
+
+La autorizacion vence despues de 7 dias:
+La pantalla OAuth sigue en modo Prueba. Publicarla en modo Produccion y volver a
+conectar la cuenta.
+
+La pantalla indica que falta configuracion:
+Revisar las cuatro variables del paso 4 y reconstruir/reiniciar el backend.
+
+El backup queda local pero falla Drive:
+Revisar conexion a Internet, estado de OAuth, espacio disponible de la cuenta y
+el detalle de error mostrado en Superadmin > Backups.
+
+No se puede restaurar un .fubackup:
+Confirmar que BACKUP_ENCRYPTION_KEY es exactamente la misma usada al crear la
+copia y que ENABLE_DB_RESTORE esta habilitado temporalmente.
+
+
+ARCHIVO TECNICO COMPLEMENTARIO
+------------------------------
+
+backend_pos/docs/backup_google_drive.md

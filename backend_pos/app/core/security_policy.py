@@ -7,6 +7,7 @@ contraseña.
 """
 import json
 from datetime import datetime, timezone
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 
 from fastapi import HTTPException
 
@@ -23,6 +24,7 @@ _DEFAULT_POLITICA = {
 }
 _DEFAULTS = {
     "whitelist_ips": [],
+    "whitelist_habilitada": False,
     "twofa_requerido": False,
     "politica_password": _DEFAULT_POLITICA,
     # `sesion_max_duracion` no lleva default aquí: si el superadmin no lo fijó
@@ -54,6 +56,11 @@ def get_security_config(db) -> dict:
     cfg = {**_DEFAULTS, **data}
     cfg["politica_password"] = {**_DEFAULT_POLITICA, **(cfg.get("politica_password") or {})}
     cfg["whitelist_ips"] = [str(ip).strip() for ip in (cfg.get("whitelist_ips") or []) if str(ip).strip()]
+    # Compatibilidad con configuraciones anteriores: una lista no vacía ya
+    # significaba que la whitelist estaba activa.
+    cfg["whitelist_habilitada"] = bool(
+        data.get("whitelist_habilitada", bool(cfg["whitelist_ips"]))
+    )
     cfg["twofa_requerido"] = bool(cfg.get("twofa_requerido", False))
     raw_dur = data.get("sesion_max_duracion", None)  # sólo si el panel lo fijó
     if raw_dur in (None, "", 0, "0"):
@@ -66,11 +73,83 @@ def get_security_config(db) -> dict:
     return cfg
 
 
+def normalizar_whitelist(valores: list[str] | None) -> list[str]:
+    """Valida IPs/redes CIDR, normaliza su representación y quita duplicados."""
+    normalizadas: list[str] = []
+    vistos: set[str] = set()
+
+    for posicion, valor in enumerate(valores or [], start=1):
+        texto = str(valor).strip()
+        if not texto:
+            continue
+        try:
+            if "/" in texto:
+                normalizada = str(ip_network(texto, strict=False))
+            else:
+                normalizada = str(ip_address(texto))
+        except ValueError as exc:
+            raise ValueError(f"IP o red CIDR inválida en la línea {posicion}: {texto}") from exc
+
+        if normalizada not in vistos:
+            vistos.add(normalizada)
+            normalizadas.append(normalizada)
+
+    return normalizadas
+
+
+def _ip_cliente(client_host: str | None) -> IPv4Address | IPv6Address | None:
+    if not client_host:
+        return None
+    try:
+        cliente = ip_address(client_host.strip())
+    except ValueError:
+        return None
+    # Evita que 192.168.1.10 y ::ffff:192.168.1.10 se comporten distinto.
+    if isinstance(cliente, IPv6Address) and cliente.ipv4_mapped:
+        return cliente.ipv4_mapped
+    return cliente
+
+
 def ip_permitida(cfg: dict, client_host: str | None) -> bool:
     whitelist = cfg.get("whitelist_ips") or []
-    if not whitelist:
+    habilitada = bool(cfg.get("whitelist_habilitada", bool(whitelist)))
+    if not habilitada:
         return True
-    return (client_host or "") in whitelist
+    if not whitelist:
+        # Configuración inconsistente: fallar cerrado para usuarios normales.
+        return False
+
+    cliente = _ip_cliente(client_host)
+    if cliente is None:
+        return False
+
+    for regla in whitelist:
+        try:
+            texto = str(regla).strip()
+            if "/" in texto:
+                red = ip_network(texto, strict=False)
+                if cliente.version == red.version and cliente in red:
+                    return True
+            else:
+                permitida = ip_address(texto)
+                if isinstance(permitida, IPv6Address) and permitida.ipv4_mapped:
+                    permitida = permitida.ipv4_mapped
+                if cliente == permitida:
+                    return True
+        except ValueError:
+            # Una regla legacy/corrupta nunca debe abrir el acceso.
+            continue
+    return False
+
+
+def validar_ip_usuario(db, user, client_host: str | None) -> None:
+    """Aplica la whitelist global, preservando el acceso de emergencia SA."""
+    from app.core.scope import is_superadmin
+
+    if is_superadmin(user):
+        return
+    if not ip_permitida(get_security_config(db), client_host):
+        raise HTTPException(status_code=403, detail="Acceso no permitido desde esta dirección IP.")
 
 
 def validar_password(cfg: dict, password: str) -> None:

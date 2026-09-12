@@ -13,7 +13,9 @@ from app.modules.inventory.models import (
     Almacen, Stock, MovimientoStock, Lote, LoteItem,
     Producto, ProductoPresentacion, Sucursal, SucursalAlmacen, Categoria,
 )
+from app.modules.inventory import crud as inventory_crud
 from app.modules.auth.models import CuentaAdmin
+from app.modules.catalog.models import CatalogoProducto
 from app.core.timezone import utc_now
 from app.core.scope import assert_admin, assert_cuenta_admin_access, is_superadmin, is_admin
 from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado, capas_fifo_con_disponible
@@ -272,10 +274,22 @@ def mapear_item(
             raise HTTPException(status_code=400, detail="No se puede especificar producto_destino_id y crear_producto simultáneamente")
         if not producto_origen:
             raise HTTPException(status_code=404, detail="Producto origen no encontrado")
+        if producto_origen.catalogo_producto_id:
+            existente_catalogo = db.query(Producto).filter(
+                Producto.cuenta_admin_id == transferencia.cuenta_destino_id,
+                Producto.catalogo_producto_id == producto_origen.catalogo_producto_id,
+            ).first()
+            if existente_catalogo:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"El catálogo común ya está vinculado a '{existente_catalogo.nombre}'. Selecciona ese producto como destino",
+                )
         nuevo = Producto(
             cuenta_admin_id=transferencia.cuenta_destino_id,
+            catalogo_producto_id=producto_origen.catalogo_producto_id,
             codigo=f"IMP-{producto_origen.codigo[:20]}" + f"-{str(transferencia.id)[:8]}",
             nombre=producto_origen.nombre,
+            marca=producto_origen.marca,
             unidad=producto_origen.unidad or "unidad",
             precio_compra=Decimal("0"),
             precio_venta=Decimal("0"),
@@ -283,6 +297,20 @@ def mapear_item(
         )
         db.add(nuevo)
         db.flush()
+
+        if not nuevo.catalogo_producto_id:
+            catalogo = CatalogoProducto(
+                nombre=nuevo.nombre,
+                marca=(producto_origen.marca or "").strip() or None,
+                codigo_barras_global=(producto_origen.codigo_barras or "").strip() or None,
+                imagen_url=(producto_origen.imagen_url or "").strip() or None,
+                estado="pendiente",
+                creado_por_cuenta_id=transferencia.cuenta_destino_id,
+                esta_activo=True,
+            )
+            db.add(catalogo)
+            db.flush()
+            nuevo.catalogo_producto_id = catalogo.id
 
         base = ProductoPresentacion(
             producto_id=nuevo.id,
@@ -412,6 +440,10 @@ def aceptar_transferencia(
         if cantidad_base > 0:
             raise HTTPException(status_code=409, detail=f"No se consumió toda la cantidad del item {item.id}")
 
+        inventory_crud.sincronizar_stock_ubicacion(
+            db, item.producto_origen_id, transferencia.almacen_origen_id, -Decimal(str(item.cantidad_base))
+        )
+
         stock_destino = db.query(Stock).filter(
             Stock.producto_id == item.producto_destino_id,
             Stock.almacen_id == almacen_destino_id,
@@ -427,6 +459,9 @@ def aceptar_transferencia(
             )
             db.add(stock_destino)
             db.flush()
+        inventory_crud.sincronizar_stock_ubicacion(
+            db, item.producto_destino_id, almacen_destino_id, Decimal(str(item.cantidad_base))
+        )
 
         destino_item = LoteItem(
             lote_id=lote_destino.id,

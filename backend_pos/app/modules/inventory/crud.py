@@ -89,8 +89,24 @@ def get_productos(db: Session, skip: int = 0, limit: int = 100, activos_only: bo
     return query.offset(skip).limit(limit).all()
 
 def crear_producto(db: Session, producto: schemas.ProductoCreate) -> models.Producto:
+    from app.modules.catalog.models import CatalogoProducto
+
     db_producto = models.Producto(**producto.model_dump())
     db.add(db_producto)
+    db.flush()
+    if not db_producto.catalogo_producto_id:
+        catalogo = CatalogoProducto(
+            nombre=db_producto.nombre,
+            marca=(db_producto.marca or "").strip() or None,
+            codigo_barras_global=(db_producto.codigo_barras or "").strip() or None,
+            imagen_url=(db_producto.imagen_url or "").strip() or None,
+            estado="pendiente",
+            creado_por_cuenta_id=db_producto.cuenta_admin_id,
+            esta_activo=True,
+        )
+        db.add(catalogo)
+        db.flush()
+        db_producto.catalogo_producto_id = catalogo.id
     db.commit()
     db.refresh(db_producto)
     return db_producto
@@ -249,7 +265,113 @@ def crear_compra_con_stock(db: Session, compra: schemas.CompraCreate, usuario_id
                 cantidad=detalle.cantidad
             )
             db.add(nuevo_stock)
-    
+
     db.commit()
     db.refresh(db_compra)
     return db_compra
+
+
+def get_ubicaciones(db: Session, almacen_id: UUID, incluir_inactivas: bool = False) -> list[models.Ubicacion]:
+    query = db.query(models.Ubicacion).filter(models.Ubicacion.almacen_id == almacen_id)
+    if not incluir_inactivas:
+        query = query.filter(models.Ubicacion.esta_activo == True)
+    return query.order_by(models.Ubicacion.prioridad.asc(), models.Ubicacion.nombre.asc()).all()
+
+
+def get_stock_ubicaciones_producto(db: Session, producto_id: UUID, almacen_id: UUID) -> list[schemas.StockUbicacionOut]:
+    filas = (
+        db.query(models.StockUbicacion, models.Ubicacion)
+        .join(models.Ubicacion, models.StockUbicacion.ubicacion_id == models.Ubicacion.id)
+        .filter(
+            models.StockUbicacion.producto_id == producto_id,
+            models.Ubicacion.almacen_id == almacen_id,
+            models.Ubicacion.esta_activo == True,
+        )
+        .order_by(models.Ubicacion.prioridad.asc(), models.Ubicacion.nombre.asc())
+        .all()
+    )
+    return [
+        schemas.StockUbicacionOut(
+            ubicacion_id=su.ubicacion_id,
+            nombre=ub.nombre,
+            prioridad=ub.prioridad,
+            cantidad=su.cantidad,
+        )
+        for su, ub in filas
+    ]
+
+
+def sincronizar_stock_ubicacion(db: Session, producto_id: UUID, almacen_id: UUID, delta: Decimal, ubicacion_id: UUID | None = None) -> None:
+    """Mantiene el desglose fisico stock_ubicacion en sincronia con un cambio de stock.cantidad ya aplicado.
+
+    Es una capa de apoyo "best-effort": si el almacen no tiene ubicaciones definidas, no hace nada
+    (comportamiento identico al actual). Nunca debe fallar ni bloquear la mutacion real de stock.cantidad,
+    que ya ocurrio antes de llamar a esta funcion.
+    """
+    if not delta:
+        return
+    ubicaciones = get_ubicaciones(db, almacen_id)
+    if not ubicaciones:
+        return
+
+    def _fila(ubicacion_id_: UUID) -> models.StockUbicacion:
+        fila = (
+            db.query(models.StockUbicacion)
+            .filter(
+                models.StockUbicacion.producto_id == producto_id,
+                models.StockUbicacion.ubicacion_id == ubicacion_id_,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not fila:
+            fila = models.StockUbicacion(producto_id=producto_id, ubicacion_id=ubicacion_id_, cantidad=Decimal("0"))
+            db.add(fila)
+            db.flush()
+        return fila
+
+    if ubicacion_id is not None:
+        if not any(u.id == ubicacion_id for u in ubicaciones):
+            return
+        fila = _fila(ubicacion_id)
+        fila.cantidad = max(Decimal("0"), fila.cantidad + delta)
+        return
+
+    if delta > 0:
+        fila = _fila(ubicaciones[0].id)
+        fila.cantidad = fila.cantidad + delta
+        return
+
+    restante = -delta
+    for ub in ubicaciones:
+        if restante <= 0:
+            break
+        fila = _fila(ub.id)
+        tomar = min(fila.cantidad, restante)
+        fila.cantidad = fila.cantidad - tomar
+        restante -= tomar
+
+
+def aplicar_desglose_ubicaciones_conteo(db: Session, producto_id: UUID, almacen_id: UUID, desglose: dict) -> None:
+    """SET autoritativo del desglose por ubicacion, usado por Conteo Fisico para corregir
+    cualquier desvio acumulado por la aproximacion de prioridad de sincronizar_stock_ubicacion."""
+    if not desglose:
+        return
+    ids_validos = {u.id for u in get_ubicaciones(db, almacen_id, incluir_inactivas=True)}
+    for ubicacion_id, cantidad in desglose.items():
+        if ubicacion_id not in ids_validos:
+            continue
+        fila = (
+            db.query(models.StockUbicacion)
+            .filter(
+                models.StockUbicacion.producto_id == producto_id,
+                models.StockUbicacion.ubicacion_id == ubicacion_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        cantidad = max(Decimal("0"), Decimal(str(cantidad)))
+        if fila:
+            fila.cantidad = cantidad
+        else:
+            db.add(models.StockUbicacion(producto_id=producto_id, ubicacion_id=ubicacion_id, cantidad=cantidad))

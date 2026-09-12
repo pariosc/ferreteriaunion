@@ -21,6 +21,7 @@ export class SuperadminLayout implements OnDestroy {
   navItems = [
     { label: 'Inicio', icon: 'home', link: '/panel-superadmin/inicio' },
     { label: 'Administradores', icon: 'admin_panel_settings', link: '/panel-superadmin/administradores' },
+    { label: 'Catálogo', icon: 'inventory_2', link: '/panel-superadmin/catalogo' },
     { label: 'Asignaciones', icon: 'account_tree', link: '/panel-superadmin/asignaciones' },
     { label: 'Transferencias', icon: 'swap_horiz', link: '/panel-superadmin/transferencias' },
     { label: 'Seguridad', icon: 'security', link: '/panel-superadmin/seguridad' },

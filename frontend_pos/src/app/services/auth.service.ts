@@ -27,6 +27,7 @@ export class AuthService {
     { permission: 'caja', route: '/admin/caja' },
     { permission: 'ventas_historial', route: '/admin/historial-ventas' },
     { permission: 'solicitudes', route: '/admin/solicitudes' },
+    { permission: 'notas', route: '/admin/notas' },
     { permission: 'operaciones', route: '/admin/operaciones' },
     { permission: 'inventario', route: '/admin/inventario' },
     { permission: 'personas', route: '/admin/administracion' },
@@ -43,6 +44,7 @@ export class AuthService {
     { permission: 'caja', route: '/vendedor/caja' },
     { permission: 'ventas_historial', route: '/vendedor/historial-ventas' },
     { permission: 'solicitudes', route: '/vendedor/solicitudes' },
+    { permission: 'notas', route: '/vendedor/notas' },
     { permission: 'inventario', route: '/vendedor/stock' },
     { permission: 'operaciones', route: '/vendedor/ordenes-inventario' },
   ];
@@ -79,7 +81,7 @@ export class AuthService {
       retry({
         count: 2,
         delay: (error: HttpErrorResponse) => {
-          if (error.status === 401 || error.status === 403) throw error;
+          if (error.status === 401 || error.status === 403 || error.status === 423) throw error;
           return timer(1000);
         },
       })
@@ -141,6 +143,7 @@ export class AuthService {
     }).pipe(
       tap((res: any) => {
         if (res.requiere_2fa) return;
+        sessionStorage.removeItem('system_shutdown_info');
         const previousSucursalId = sessionStorage.getItem('sucursal_id') || '';
         sessionStorage.setItem('access_token', res.access_token);
         if (res.refresh_token) {

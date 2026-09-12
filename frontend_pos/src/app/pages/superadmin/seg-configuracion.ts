@@ -28,10 +28,21 @@ interface PoliticaPassword {
       <h2>Configuración de Seguridad</h2>
       <div *ngIf="loading" class="empty">Cargando configuración...</div>
       <div *ngIf="!loading && error" class="empty">{{ error }}</div>
+      <p class="muted" *ngIf="!loading && !error">
+        IP detectada: <strong>{{ config.ip_detectada || 'No disponible' }}</strong>.
+        La whitelist protege a todos los usuarios excepto al superadmin, que conserva el acceso de emergencia con contraseña y 2FA cuando corresponda.
+      </p>
       <div class="form-row" style="gap: 16px 24px;" *ngIf="!loading && !error">
         <mat-form-field appearance="outline">
-          <mat-label>IPs Whitelist (una por línea)</mat-label>
-          <textarea matInput rows="3" [ngModel]="whitelistTexto" (ngModelChange)="actualizarWhitelist($event)"></textarea>
+          <mat-label>Estado whitelist</mat-label>
+          <mat-select [(ngModel)]="config.whitelist_habilitada">
+            <mat-option [value]="true">Activa</mat-option>
+            <mat-option [value]="false">Desactivada</mat-option>
+          </mat-select>
+        </mat-form-field>
+        <mat-form-field appearance="outline">
+          <mat-label>IPs o redes CIDR (una por línea)</mat-label>
+          <textarea matInput rows="3" [ngModel]="whitelistTexto" (ngModelChange)="actualizarWhitelist($event)" placeholder="192.168.1.25&#10;192.168.1.0/24"></textarea>
         </mat-form-field>
         <mat-form-field appearance="outline">
           <mat-label>Max duración sesión (min)</mat-label>
@@ -106,6 +117,7 @@ interface PoliticaPassword {
 })
 export class SegConfiguracion implements OnInit {
   config: any = {
+    whitelist_habilitada: false,
     whitelist_ips: [],
     '2fa_requerido': false,
     politica_password: { min_longitud: 8, requerir_mayusculas: true, requerir_numeros: true, requerir_especiales: false },
@@ -203,6 +215,10 @@ export class SegConfiguracion implements OnInit {
   }
 
   guardar() {
+    if (this.config.whitelist_habilitada && !(this.config.whitelist_ips || []).length) {
+      this.snack.open('Agrega al menos una IP o red CIDR antes de activar la whitelist', 'Cerrar', { duration: 4000 });
+      return;
+    }
     this.saving = true;
     this.superadmin.updateConfiguracionSeguridad(this.config).pipe(finalize(() => this.saving = false)).subscribe({
       next: () => {

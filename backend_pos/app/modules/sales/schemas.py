@@ -46,6 +46,7 @@ class DetalleVentaBase(BaseModel):
     es_componente_auto: Optional[bool] = False
     producto_principal_id: Optional[UUID] = None
     componente_desemparejado: Optional[bool] = False
+    ubicacion_id: Optional[UUID] = None
 
 class DetalleVentaCreate(DetalleVentaBase):
     pass
@@ -332,6 +333,7 @@ class PosSessionItemCreate(BaseModel):
     producto_principal_id: Optional[UUID] = None
     componente_desemparejado: Optional[bool] = False
     line_id: Optional[str] = None
+    ubicacion_id: Optional[UUID] = None
 
 
 class PosSessionItemUpdate(BaseModel):
@@ -350,6 +352,7 @@ class PosSessionItemUpdate(BaseModel):
     producto_principal_id: Optional[UUID] = None
     componente_desemparejado: Optional[bool] = None
     version: Optional[int] = None
+    ubicacion_id: Optional[UUID] = None
 
 
 class PosSessionUpdate(BaseModel):
@@ -387,6 +390,7 @@ class PosSessionItemResponse(BaseModel):
     producto_principal_id: Optional[UUID] = None
     componente_desemparejado: bool = False
     line_id: Optional[str] = None
+    ubicacion_id: Optional[UUID] = None
 
     class Config:
         from_attributes = True

@@ -1,13 +1,19 @@
 import os
 import asyncio
+import html
+import json
+import secrets
+import shutil
 import subprocess
 import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
-from urllib.parse import urlparse, unquote
+from urllib.parse import urlencode, urlparse, unquote
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, File, Request, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from cachetools import TTLCache
 from app.core.deps import get_current_user
 from app.core.config import settings
@@ -19,13 +25,29 @@ from app.core.database import get_db, SessionLocal
 from app.core.websocket_manager import manager
 from pydantic import BaseModel
 from app.modules.config.models import ConfiguracionSistema
-from app.core.scope import assert_superadmin, is_admin, is_superadmin
+from app.core.scope import assert_superadmin, is_admin, is_superadmin, require_user_cuenta_admin
+from app.modules.config.system_shutdown import (
+    get_shutdown_status,
+    save_shutdown_status,
+)
+from app.modules.config.backup_service import (
+    GoogleDriveClient,
+    GoogleDriveError,
+    create_encrypted_bundle,
+    decrypt_secret,
+    encrypt_secret,
+    extract_encrypted_bundle,
+    retention_partition,
+)
 
 router = APIRouter(prefix="/config", tags=["Configuración del Sistema"])
 
 BACKUP_COOLDOWN = TTLCache(maxsize=100, ttl=60)
 RESTORE_COOLDOWN = TTLCache(maxsize=100, ttl=5 * 60)
+GOOGLE_OAUTH_STATES = TTLCache(maxsize=100, ttl=10 * 60)
+GOOGLE_OAUTH_STATES_LOCK = threading.Lock()
 BACKUP_TZ = ZoneInfo("America/La_Paz")
+LOCAL_BACKUP_KEEP = 3
 BACKUP_CONFIG_KEYS = {
     "enabled": "BACKUP_AUTOMATICO_ENABLED",
     "directory": "BACKUP_AUTOMATICO_DIRECTORY",
@@ -36,6 +58,13 @@ BACKUP_CONFIG_KEYS = {
     "last_run_at": "BACKUP_AUTOMATICO_LAST_RUN_AT",
     "last_status": "BACKUP_AUTOMATICO_LAST_STATUS",
     "last_error": "BACKUP_AUTOMATICO_LAST_ERROR",
+    "drive_enabled": "BACKUP_GOOGLE_DRIVE_ENABLED",
+    "drive_refresh_token": "BACKUP_GOOGLE_DRIVE_REFRESH_TOKEN",
+    "drive_account": "BACKUP_GOOGLE_DRIVE_ACCOUNT",
+    "drive_folder_id": "BACKUP_GOOGLE_DRIVE_FOLDER_ID",
+    "drive_last_upload_at": "BACKUP_GOOGLE_DRIVE_LAST_UPLOAD_AT",
+    "drive_last_status": "BACKUP_GOOGLE_DRIVE_LAST_STATUS",
+    "drive_last_error": "BACKUP_GOOGLE_DRIVE_LAST_ERROR",
 }
 
 
@@ -66,11 +95,21 @@ class BackupSettingsRequest(BaseModel):
     directory: str = "/app/backups"
     time: str = "22:00"
     days: list[int] = [0, 1, 2, 3, 4, 5, 6]
+    google_drive_enabled: bool | None = None
 
 
 class PoliticaPreciosRequest(BaseModel):
     descuento_maximo_porcentaje: float = 0
     margen_minimo_global_porcentaje: float = 0
+    margen_objetivo_global_porcentaje: float = 0
+    redondeo_precio_sugerido: Literal["centavos", "entero", "cincuenta", "noventa"] = "centavos"
+
+
+class SystemShutdownRequest(BaseModel):
+    action: Literal["shutdown_now", "schedule", "reopen"]
+    schedule_days: list[int] | None = None
+    turn_on_time: str | None = None
+    turn_off_time: str | None = None
 
 
 def _set_config(db: Session, key: str, value: str | None):
@@ -114,10 +153,74 @@ def get_db_url() -> str:
     return settings.DATABASE_URL or ""
 
 
+def _google_oauth_configured() -> bool:
+    return bool(settings.GOOGLE_DRIVE_CLIENT_ID and settings.GOOGLE_DRIVE_CLIENT_SECRET)
+
+
 PRECIOS_CONFIG_KEYS = {
     "descuento_maximo_porcentaje": "DESCUENTO_MAXIMO_PORCENTAJE",
     "margen_minimo_global_porcentaje": "MARGEN_MINIMO_GLOBAL_PORCENTAJE",
+    "margen_objetivo_global_porcentaje": "MARGEN_OBJETIVO_GLOBAL_PORCENTAJE",
+    "redondeo_precio_sugerido": "REDONDEO_PRECIO_SUGERIDO",
 }
+
+
+@router.get("/system-shutdown")
+def obtener_cierre_sistema(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    return get_shutdown_status(db, cuenta_admin_id)
+
+
+@router.put("/system-shutdown")
+def actualizar_cierre_sistema(
+    data: SystemShutdownRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_admin(current_user, "Solo un administrador puede cerrar o reabrir el sistema")
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+
+    mode = "open"
+    schedule_days: list[int] = []
+    turn_on_time = None
+    turn_off_time = None
+    if data.action == "shutdown_now":
+        mode = "closed"
+    elif data.action == "schedule":
+        schedule_days = sorted(set(data.schedule_days or []))
+        if not schedule_days or any(day < 0 or day > 6 for day in schedule_days):
+            raise HTTPException(status_code=400, detail="Seleccione al menos un día válido")
+        try:
+            on_value = datetime.strptime(data.turn_on_time or "", "%H:%M").time()
+            off_value = datetime.strptime(data.turn_off_time or "", "%H:%M").time()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Las horas deben usar el formato HH:MM")
+        if on_value == off_value:
+            raise HTTPException(status_code=400, detail="La hora de encendido y apagado deben ser diferentes")
+        turn_on_time = on_value.strftime("%H:%M")
+        turn_off_time = off_value.strftime("%H:%M")
+        mode = "recurring"
+
+    result = save_shutdown_status(
+        db,
+        cuenta_admin_id,
+        mode=mode,
+        updated_by=str(current_user.id),
+        schedule_days=schedule_days,
+        turn_on_time=turn_on_time,
+        turn_off_time=turn_off_time,
+    )
+    background_tasks.add_task(
+        manager.broadcast_cuenta,
+        str(cuenta_admin_id),
+        "system_shutdown_updated",
+        result,
+    )
+    return result
 
 
 def _get_precios_config_map(db: Session) -> dict[str, str]:
@@ -137,6 +240,8 @@ def obtener_politica_precios(
     return {
         "descuento_maximo_porcentaje": float(cfg.get("DESCUENTO_MAXIMO_PORCENTAJE", "0") or "0"),
         "margen_minimo_global_porcentaje": float(cfg.get("MARGEN_MINIMO_GLOBAL_PORCENTAJE", "0") or "0"),
+        "margen_objetivo_global_porcentaje": float(cfg.get("MARGEN_OBJETIVO_GLOBAL_PORCENTAJE", "0") or "0"),
+        "redondeo_precio_sugerido": cfg.get("REDONDEO_PRECIO_SUGERIDO", "centavos") or "centavos",
     }
 
 
@@ -152,8 +257,12 @@ def guardar_politica_precios(
         raise HTTPException(status_code=400, detail="Descuento máximo debe estar entre 0 y 100")
     if data.margen_minimo_global_porcentaje < 0:
         raise HTTPException(status_code=400, detail="Margen mínimo no puede ser negativo")
+    if data.margen_objetivo_global_porcentaje < 0 or data.margen_objetivo_global_porcentaje > 1000:
+        raise HTTPException(status_code=400, detail="Margen objetivo debe estar entre 0 y 1000")
     _set_config(db, "DESCUENTO_MAXIMO_PORCENTAJE", str(data.descuento_maximo_porcentaje))
     _set_config(db, "MARGEN_MINIMO_GLOBAL_PORCENTAJE", str(data.margen_minimo_global_porcentaje))
+    _set_config(db, "MARGEN_OBJETIVO_GLOBAL_PORCENTAJE", str(data.margen_objetivo_global_porcentaje))
+    _set_config(db, "REDONDEO_PRECIO_SUGERIDO", data.redondeo_precio_sugerido)
     db.commit()
     background_tasks.add_task(manager.broadcast, "politica_precios_actualizada", {"usuario_id": str(current_user.id)})
     background_tasks.add_task(manager.broadcast, "precios_actualizados", {"tipo": "politica", "usuario_id": str(current_user.id)})
@@ -183,9 +292,13 @@ def _validate_backup_settings(data: BackupSettingsRequest) -> BackupSettingsRequ
         raise HTTPException(status_code=400, detail="Hora inválida. Use formato HH:MM")
     if hour < 0 or hour > 23 or minute < 0 or minute > 59:
         raise HTTPException(status_code=400, detail="Hora inválida. Use formato HH:MM")
-    days = sorted(set(int(d) for d in data.days))
-    if not days or any(d < 0 or d > 6 for d in days):
-        raise HTTPException(status_code=400, detail="Seleccione al menos un día válido")
+    # La política acordada es una sola ejecución diaria.
+    days = list(range(7))
+    if data.google_drive_enabled is True:
+        if not _google_oauth_configured():
+            raise HTTPException(status_code=400, detail="Complete las credenciales OAuth de Google Drive en el servidor")
+        if not settings.BACKUP_ENCRYPTION_KEY:
+            raise HTTPException(status_code=400, detail="Configure BACKUP_ENCRYPTION_KEY antes de activar Google Drive")
     data.directory = _validate_backup_directory(data.directory.strip())
     data.time = f"{hour:02d}:{minute:02d}"
     data.days = days
@@ -195,33 +308,37 @@ def _validate_backup_settings(data: BackupSettingsRequest) -> BackupSettingsRequ
 def _backup_settings_response(db: Session) -> dict:
     cfg = _get_config_values(db, list(BACKUP_CONFIG_KEYS.values()))
     now = datetime.now(BACKUP_TZ)
-    days_raw = cfg.get(BACKUP_CONFIG_KEYS["days"], "0,1,2,3,4,5,6") or "0,1,2,3,4,5,6"
-    try:
-        days = [int(x) for x in days_raw.split(",") if x != ""]
-    except ValueError:
-        days = [0, 1, 2, 3, 4, 5, 6]
     return {
         "enabled": (cfg.get(BACKUP_CONFIG_KEYS["enabled"], "false").lower() == "true"),
         "directory": cfg.get(BACKUP_CONFIG_KEYS["directory"], "/app/backups") or "/app/backups",
         "time": cfg.get(BACKUP_CONFIG_KEYS["time"], "22:00") or "22:00",
-        "days": days,
+        "days": list(range(7)),
         "last_run_date": cfg.get(BACKUP_CONFIG_KEYS["last_run_date"], "") or None,
         "last_auto_run_date": cfg.get(BACKUP_CONFIG_KEYS["last_auto_run_date"], "") or None,
         "last_run_at": cfg.get(BACKUP_CONFIG_KEYS["last_run_at"], "") or None,
         "last_status": cfg.get(BACKUP_CONFIG_KEYS["last_status"], "") or None,
         "last_error": cfg.get(BACKUP_CONFIG_KEYS["last_error"], "") or None,
+        "google_drive_enabled": cfg.get(BACKUP_CONFIG_KEYS["drive_enabled"], "false").lower() == "true",
+        "google_drive_available": _google_oauth_configured(),
+        "google_drive_connected": bool(cfg.get(BACKUP_CONFIG_KEYS["drive_refresh_token"], "")),
+        "google_drive_account": cfg.get(BACKUP_CONFIG_KEYS["drive_account"], "") or None,
+        "google_drive_last_upload_at": cfg.get(BACKUP_CONFIG_KEYS["drive_last_upload_at"], "") or None,
+        "google_drive_last_status": cfg.get(BACKUP_CONFIG_KEYS["drive_last_status"], "") or None,
+        "google_drive_last_error": cfg.get(BACKUP_CONFIG_KEYS["drive_last_error"], "") or None,
+        "encryption_configured": bool(settings.BACKUP_ENCRYPTION_KEY),
+        "retention": {"local": 3, "daily": 7, "weekly": 4, "monthly": 3},
         "server_now": now.isoformat(),
         "server_time": now.strftime("%H:%M"),
         "server_weekday": now.weekday(),
     }
 
 
-def _generate_backup_file(directory: str) -> tuple[str, int]:
+def _generate_backup_file(directory: str, validate_directory: bool = True) -> tuple[str, int]:
     db_url = get_db_url()
     if not db_url:
         raise HTTPException(500, detail="DATABASE_URL no está configurada en el entorno")
 
-    target_dir = Path(_validate_backup_directory(directory))
+    target_dir = Path(_validate_backup_directory(directory) if validate_directory else directory).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
     if not target_dir.is_dir():
         raise HTTPException(500, detail="La ruta configurada no es un directorio")
@@ -288,6 +405,118 @@ def parse_postgres_dsn(db_url: str) -> tuple[list[str], dict[str, str]]:
     return args, env
 
 
+def _prune_local_backups(directory: str, keep: int = LOCAL_BACKUP_KEEP) -> list[str]:
+    target_dir = Path(_validate_backup_directory(directory))
+    candidates = sorted(
+        target_dir.glob("ferreteria_union_backup_*.dump"),
+        key=lambda item: (item.stat().st_mtime, item.name),
+        reverse=True,
+    )
+    removed: list[str] = []
+    for old_backup in candidates[keep:]:
+        old_backup.unlink(missing_ok=True)
+        removed.append(str(old_backup))
+    return removed
+
+
+def _drive_client_and_folder(db: Session) -> tuple[GoogleDriveClient, str]:
+    cfg = _get_config_values(db, list(BACKUP_CONFIG_KEYS.values()))
+    encrypted_token = cfg.get(BACKUP_CONFIG_KEYS["drive_refresh_token"], "")
+    if not encrypted_token:
+        raise GoogleDriveError("Google Drive todavía no está conectado")
+    try:
+        refresh_token = decrypt_secret(encrypted_token, settings.SECRET_KEY)
+    except ValueError as exc:
+        raise GoogleDriveError(str(exc)) from exc
+    client = GoogleDriveClient(
+        settings.GOOGLE_DRIVE_CLIENT_ID,
+        settings.GOOGLE_DRIVE_CLIENT_SECRET,
+        refresh_token,
+    )
+    folder_id = client.ensure_folder(cfg.get(BACKUP_CONFIG_KEYS["drive_folder_id"], "") or None)
+    if folder_id != cfg.get(BACKUP_CONFIG_KEYS["drive_folder_id"], ""):
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_folder_id"], folder_id)
+        db.commit()
+    return client, folder_id
+
+
+def _upload_backup_to_google_drive(db: Session, database_dump: Path) -> dict:
+    if not _google_oauth_configured():
+        raise GoogleDriveError("Las credenciales OAuth de Google Drive no están configuradas")
+    if not settings.BACKUP_ENCRYPTION_KEY:
+        raise GoogleDriveError("BACKUP_ENCRYPTION_KEY no está configurada")
+    client, folder_id = _drive_client_and_folder(db)
+    bundle = create_encrypted_bundle(
+        database_dump,
+        Path(settings.BACKUP_PRODUCT_IMAGES_DIR),
+        settings.BACKUP_ENCRYPTION_KEY,
+    )
+    try:
+        uploaded = client.upload(bundle, folder_id)
+        remote_files = client.list_backups(folder_id)
+        kept, expired = retention_partition(remote_files)
+        for item in expired:
+            client.delete_file(str(item["id"]))
+        now = datetime.now(BACKUP_TZ)
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_last_upload_at"], now.isoformat())
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_last_status"], "ok")
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_last_error"], "")
+        db.commit()
+        return {
+            "status": "ok",
+            "file_id": uploaded.get("id"),
+            "filename": uploaded.get("name", bundle.name),
+            "size": int(uploaded.get("size") or bundle.stat().st_size),
+            "retained": len(kept),
+            "deleted": len(expired),
+        }
+    finally:
+        bundle.unlink(missing_ok=True)
+
+
+def _run_configured_backup(db: Session, cfg: dict, automatic: bool = False) -> dict:
+    filepath, size = _generate_backup_file(cfg["directory"])
+    removed = _prune_local_backups(cfg["directory"])
+    drive_result: dict = {"enabled": bool(cfg.get("google_drive_enabled")), "status": "disabled"}
+    overall_status = "ok"
+    error_message = ""
+    if cfg.get("google_drive_enabled"):
+        try:
+            drive_result = {"enabled": True, **_upload_backup_to_google_drive(db, Path(filepath))}
+        except Exception as exc:
+            error_message = str(exc)[:500]
+            overall_status = "partial"
+            drive_result = {"enabled": True, "status": "error", "error": error_message}
+            _set_config(db, BACKUP_CONFIG_KEYS["drive_last_status"], "error")
+            _set_config(db, BACKUP_CONFIG_KEYS["drive_last_error"], error_message)
+
+    now = datetime.now(BACKUP_TZ)
+    today = now.strftime("%Y-%m-%d")
+    _set_config(db, BACKUP_CONFIG_KEYS["last_run_date"], today)
+    if automatic:
+        _set_config(db, BACKUP_CONFIG_KEYS["last_auto_run_date"], today)
+    _set_config(db, BACKUP_CONFIG_KEYS["last_run_at"], now.isoformat())
+    _set_config(db, BACKUP_CONFIG_KEYS["last_status"], overall_status)
+    _set_config(db, BACKUP_CONFIG_KEYS["last_error"], error_message)
+    db.commit()
+    return {
+        "status": overall_status,
+        "path": filepath,
+        "size": size,
+        "local_retained": LOCAL_BACKUP_KEEP,
+        "local_deleted": len(removed),
+        "google_drive": drive_result,
+    }
+
+
+def _run_configured_backup_in_new_session(cfg: dict, automatic: bool = False) -> dict:
+    db = SessionLocal()
+    try:
+        return _run_configured_backup(db, cfg, automatic)
+    finally:
+        db.close()
+
+
 @router.post("/backup")
 def descargar_backup(
     request: Request,
@@ -304,7 +533,7 @@ def descargar_backup(
         raise HTTPException(status_code=429, detail="Espere 60 segundos entre respaldos")
     # Cerrar sesión de BD antes de operar con pg_dump
     db.close()
-    filepath, _ = _generate_backup_file(tempfile.gettempdir())
+    filepath, _ = _generate_backup_file(tempfile.gettempdir(), validate_directory=False)
 
     BACKUP_COOLDOWN[admin_id] = True
     background_tasks.add_task(_remove_file, filepath)
@@ -334,6 +563,9 @@ def guardar_backup_settings(
 ):
     _require_superadmin(current_user, "Solo el superadmin puede modificar configuración de respaldos")
     data = _validate_backup_settings(data)
+    current_cfg = _get_config_values(db, list(BACKUP_CONFIG_KEYS.values()))
+    if data.google_drive_enabled is True and not current_cfg.get(BACKUP_CONFIG_KEYS["drive_refresh_token"], ""):
+        raise HTTPException(status_code=400, detail="Conecte primero la cuenta de Google Drive")
     try:
         Path(data.directory).expanduser().mkdir(parents=True, exist_ok=True)
     except Exception as exc:
@@ -342,8 +574,121 @@ def guardar_backup_settings(
     _set_config(db, BACKUP_CONFIG_KEYS["directory"], data.directory)
     _set_config(db, BACKUP_CONFIG_KEYS["time"], data.time)
     _set_config(db, BACKUP_CONFIG_KEYS["days"], ",".join(str(d) for d in data.days))
+    if data.google_drive_enabled is not None:
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_enabled"], "true" if data.google_drive_enabled else "false")
     db.commit()
     background_tasks.add_task(manager.broadcast, "config_actualizada", {"tipo": "backup", "usuario_id": str(current_user.id)})
+    return _backup_settings_response(db)
+
+
+@router.get("/backup/google-drive/connect")
+def conectar_google_drive(
+    request: Request,
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_superadmin(current_user, "Solo el superadmin puede conectar Google Drive")
+    if not _google_oauth_configured():
+        raise HTTPException(status_code=503, detail="Configure GOOGLE_DRIVE_CLIENT_ID y GOOGLE_DRIVE_CLIENT_SECRET")
+    redirect_uri = settings.GOOGLE_DRIVE_REDIRECT_URI or str(request.url_for("google_drive_callback"))
+    origin = request.headers.get("origin", "")
+    if origin not in settings.allowed_origins_list:
+        origin = settings.allowed_origins_list[0] if settings.allowed_origins_list else ""
+    state = secrets.token_urlsafe(32)
+    with GOOGLE_OAUTH_STATES_LOCK:
+        GOOGLE_OAUTH_STATES[state] = {
+            "user_id": str(current_user.id),
+            "origin": origin,
+            "redirect_uri": redirect_uri,
+        }
+    query = urlencode({
+        "client_id": settings.GOOGLE_DRIVE_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email https://www.googleapis.com/auth/drive.file",
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": state,
+    })
+    return {"authorization_url": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"}
+
+
+def _oauth_result_page(title: str, message: str, origin: str = "", success: bool = False) -> HTMLResponse:
+    safe_title = html.escape(title)
+    safe_message = html.escape(message)
+    event = json.dumps({"type": "ferreteria-google-drive", "success": success})
+    target_origin = json.dumps(origin or "*")
+    page = f"""<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\">
+    <title>{safe_title}</title></head><body style=\"font-family:sans-serif;padding:2rem\">
+    <h2>{safe_title}</h2><p>{safe_message}</p><p>Puede cerrar esta ventana.</p>
+    <script>if(window.opener){{window.opener.postMessage({event},{target_origin});if({str(success).lower()}){{setTimeout(()=>window.close(),800);}}}}</script>
+    </body></html>"""
+    return HTMLResponse(page, status_code=200 if success else 400)
+
+
+@router.get("/backup/google-drive/callback", name="google_drive_callback")
+def google_drive_callback(
+    state: str = "",
+    code: str = "",
+    error: str = "",
+    db: Session = Depends(get_db),
+):
+    with GOOGLE_OAUTH_STATES_LOCK:
+        state_data = GOOGLE_OAUTH_STATES.pop(state, None) if state else None
+    if not state_data:
+        return _oauth_result_page("Conexión vencida", "Vuelva a iniciar la conexión desde el panel de backups.")
+    origin = str(state_data.get("origin", ""))
+    if error:
+        return _oauth_result_page("Conexión cancelada", f"Google devolvió: {error}", origin)
+    if not code:
+        return _oauth_result_page("Conexión incompleta", "Google no devolvió el código de autorización.", origin)
+    try:
+        initiator = db.query(Usuario).filter(Usuario.id == state_data["user_id"]).first()
+        if not initiator or not is_superadmin(initiator):
+            raise GoogleDriveError("El superadmin que inició la conexión ya no está autorizado")
+        tokens = GoogleDriveClient.exchange_authorization_code(
+            settings.GOOGLE_DRIVE_CLIENT_ID,
+            settings.GOOGLE_DRIVE_CLIENT_SECRET,
+            str(state_data["redirect_uri"]),
+            code,
+        )
+        refresh_token = str(tokens.get("refresh_token", ""))
+        access_token = str(tokens.get("access_token", ""))
+        if not refresh_token or not access_token:
+            raise GoogleDriveError("Google no devolvió autorización permanente; intente conectar nuevamente")
+        account = GoogleDriveClient.account_email(access_token)
+        client = GoogleDriveClient(
+            settings.GOOGLE_DRIVE_CLIENT_ID,
+            settings.GOOGLE_DRIVE_CLIENT_SECRET,
+            refresh_token,
+        )
+        folder_id = client.ensure_folder(None)
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_refresh_token"], encrypt_secret(refresh_token, settings.SECRET_KEY))
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_account"], account)
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_folder_id"], folder_id)
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_last_status"], "connected")
+        _set_config(db, BACKUP_CONFIG_KEYS["drive_last_error"], "")
+        db.commit()
+        return _oauth_result_page("Google Drive conectado", f"Cuenta conectada: {account or 'autorizada'}", origin, True)
+    except Exception as exc:
+        db.rollback()
+        return _oauth_result_page("No se pudo conectar Google Drive", str(exc)[:500], origin)
+
+
+@router.post("/backup/google-drive/disconnect")
+def desconectar_google_drive(
+    body: AdminPasswordRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_superadmin(current_user, "Solo el superadmin puede desconectar Google Drive")
+    if not verify_password(body.password, str(current_user.password_hash)):
+        raise HTTPException(status_code=403, detail="Contraseña de administrador incorrecta")
+    for key in ("drive_refresh_token", "drive_account", "drive_folder_id", "drive_last_upload_at", "drive_last_error"):
+        _set_config(db, BACKUP_CONFIG_KEYS[key], "")
+    _set_config(db, BACKUP_CONFIG_KEYS["drive_enabled"], "false")
+    _set_config(db, BACKUP_CONFIG_KEYS["drive_last_status"], "disconnected")
+    db.commit()
     return _backup_settings_response(db)
 
 
@@ -357,19 +702,18 @@ def generar_backup_configurado(
     if not verify_password(body.password, str(current_user.password_hash)):
         raise HTTPException(status_code=403, detail="Contraseña de administrador incorrecta")
     settings_data = _backup_settings_response(db)
-    db.close()
-    filepath, size = _generate_backup_file(settings_data["directory"])
-    db2 = SessionLocal()
     try:
+        return _run_configured_backup(db, settings_data)
+    except HTTPException:
+        raise
+    except Exception as exc:
         now = datetime.now(BACKUP_TZ)
-        _set_config(db2, BACKUP_CONFIG_KEYS["last_run_date"], now.strftime("%Y-%m-%d"))
-        _set_config(db2, BACKUP_CONFIG_KEYS["last_run_at"], now.isoformat())
-        _set_config(db2, BACKUP_CONFIG_KEYS["last_status"], "ok")
-        _set_config(db2, BACKUP_CONFIG_KEYS["last_error"], "")
-        db2.commit()
-    finally:
-        db2.close()
-    return {"status": "ok", "path": filepath, "size": size}
+        _set_config(db, BACKUP_CONFIG_KEYS["last_run_date"], now.strftime("%Y-%m-%d"))
+        _set_config(db, BACKUP_CONFIG_KEYS["last_run_at"], now.isoformat())
+        _set_config(db, BACKUP_CONFIG_KEYS["last_status"], "error")
+        _set_config(db, BACKUP_CONFIG_KEYS["last_error"], str(exc)[:500])
+        db.commit()
+        raise HTTPException(status_code=500, detail=f"No se pudo generar el backup: {str(exc)[:500]}")
 
 
 @router.post("/restore")
@@ -395,11 +739,13 @@ async def restaurar_backup(
         raise HTTPException(400, detail="Nombre de archivo no proporcionado")
 
     filename = file.filename or "backup.dump"
-    if not (filename.endswith('.dump') or filename.endswith('.backup')):
-        raise HTTPException(400, detail="Solo se permiten archivos .dump o .backup")
+    extension = Path(filename).suffix.lower()
+    if extension not in {".dump", ".backup", ".fubackup"}:
+        raise HTTPException(400, detail="Solo se permiten archivos .dump, .backup o .fubackup")
 
-    if file.size and file.size > 100 * 1024 * 1024:
-        raise HTTPException(413, detail="El archivo es demasiado grande (máx. 100 MB)")
+    max_bytes = settings.BACKUP_RESTORE_MAX_BYTES
+    if file.size and file.size > max_bytes:
+        raise HTTPException(413, detail=f"El archivo es demasiado grande (máx. {max_bytes // (1024 ** 2)} MB)")
 
     db_url = get_db_url()
     if not db_url:
@@ -407,23 +753,47 @@ async def restaurar_backup(
 
     conn_args, env = parse_postgres_dsn(db_url)
 
-    temp_dir = tempfile.gettempdir()
     timestamp = utc_now().strftime("%Y%m%d_%H%M%S")
-    temp_file = os.path.join(temp_dir, f"restore_{timestamp}.dump")
+    work_dir = Path(tempfile.mkdtemp(prefix=f"ferreteria_restore_{timestamp}_"))
+    uploaded_file = work_dir / f"uploaded{extension}"
 
     try:
         bytes_written = 0
         while chunk := await file.read(1024 * 1024):
             bytes_written += len(chunk)
-            if bytes_written > 100 * 1024 * 1024:
-                raise HTTPException(413, detail="El archivo es demasiado grande (máx. 100 MB)")
-            await asyncio.to_thread(_append_bytes, temp_file, chunk)
+            if bytes_written > max_bytes:
+                raise HTTPException(413, detail=f"El archivo es demasiado grande (máx. {max_bytes // (1024 ** 2)} MB)")
+            await asyncio.to_thread(_append_bytes, str(uploaded_file), chunk)
+    except HTTPException:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
     except Exception as e:
+        shutil.rmtree(work_dir, ignore_errors=True)
         raise HTTPException(500, detail=f"Error al guardar archivo temporal: {str(e)}")
 
+    restore_file = uploaded_file
+    restored_images = False
     try:
+        if extension == ".fubackup":
+            if not settings.BACKUP_ENCRYPTION_KEY:
+                raise HTTPException(500, detail="BACKUP_ENCRYPTION_KEY no está configurada para descifrar este backup")
+            extracted_dir = work_dir / "extracted"
+            extracted_dir.mkdir()
+            try:
+                await asyncio.to_thread(
+                    extract_encrypted_bundle,
+                    uploaded_file,
+                    extracted_dir,
+                    settings.BACKUP_ENCRYPTION_KEY,
+                )
+            except Exception as exc:
+                raise HTTPException(400, detail=f"El paquete cifrado no es válido: {str(exc)[:500]}")
+            restore_file = extracted_dir / "database.dump"
+
         probe_cmd = [get_psql_path(), "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();"] + conn_args
-        await asyncio.to_thread(subprocess.run, probe_cmd, capture_output=True, text=True, timeout=60, env=env)
+        probe = await asyncio.to_thread(subprocess.run, probe_cmd, capture_output=True, text=True, timeout=60, env=env)
+        if probe.returncode != 0:
+            raise HTTPException(500, detail=f"No se pudieron preparar las conexiones: {(probe.stderr or '')[:500]}")
 
         # Reuse conn_args but remove -d flag for pg_restore
         restore_conn_args = []
@@ -440,10 +810,11 @@ async def restaurar_backup(
             get_pg_restore_path(),
             "--clean",
             "--if-exists",
+            "--exit-on-error",
             "--no-owner",
             "--no-acl",
             "-d", dbname,
-            temp_file,
+            str(restore_file),
         ] + restore_conn_args
 
         result = await asyncio.to_thread(
@@ -454,17 +825,22 @@ async def restaurar_backup(
             timeout=300,
             env=env,
         )
+        if result.returncode != 0:
+            stderr_preview = (result.stderr or "")[:500]
+            raise HTTPException(500, detail=f"Error al restaurar el respaldo: {stderr_preview}")
+
+        images_source = work_dir / "extracted" / "product-images"
+        if extension == ".fubackup" and images_source.is_dir():
+            images_target = Path(settings.BACKUP_PRODUCT_IMAGES_DIR)
+            images_target.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copytree, images_source, images_target, dirs_exist_ok=True)
+            restored_images = True
     except FileNotFoundError:
         raise HTTPException(500, detail="pg_restore/psql no está instalado o no se encontró en PATH")
     except subprocess.TimeoutExpired:
         raise HTTPException(504, detail="La restauración tardó demasiado")
     finally:
-        if os.path.exists(temp_file):
-            os.remove(temp_file)
-
-    if result.returncode != 0:
-        stderr_preview = (result.stderr or "")[:500]
-        raise HTTPException(500, detail=f"Error al restaurar el respaldo: {stderr_preview}")
+        shutil.rmtree(work_dir, ignore_errors=True)
 
     RESTORE_COOLDOWN[admin_id] = True
 
@@ -472,6 +848,7 @@ async def restaurar_backup(
         "status": "ok",
         "message": "Base de datos restaurada correctamente",
         "filename": file.filename,
+        "product_images_restored": restored_images,
         "restored_at": utc_now().isoformat(),
     }
 
@@ -498,14 +875,8 @@ async def backup_scheduler_loop():
             if cfg.get("last_auto_run_date") == today:
                 continue
             try:
-                filepath, size = await asyncio.to_thread(_generate_backup_file, cfg["directory"])
-                _set_config(db, BACKUP_CONFIG_KEYS["last_run_date"], today)
-                _set_config(db, BACKUP_CONFIG_KEYS["last_auto_run_date"], today)
-                _set_config(db, BACKUP_CONFIG_KEYS["last_run_at"], now.isoformat())
-                _set_config(db, BACKUP_CONFIG_KEYS["last_status"], "ok")
-                _set_config(db, BACKUP_CONFIG_KEYS["last_error"], "")
-                db.commit()
-                await manager.broadcast("config_actualizada", {"tipo": "backup_auto", "path": filepath, "size": size})
+                result = await asyncio.to_thread(_run_configured_backup_in_new_session, cfg, True)
+                await manager.broadcast("config_actualizada", {"tipo": "backup_auto", **result})
             except Exception as exc:
                 _set_config(db, BACKUP_CONFIG_KEYS["last_run_date"], today)
                 _set_config(db, BACKUP_CONFIG_KEYS["last_auto_run_date"], today)

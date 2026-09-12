@@ -80,6 +80,7 @@ def upgrade() -> None:
     op.create_index("ix_lote_items_producto_id", "lote_items", ["producto_id"], unique=False, if_not_exists=True)
 
     bind.execute(sa.text("ALTER TABLE detalle_venta_lotes DROP CONSTRAINT IF EXISTS detalle_venta_lotes_lote_id_fkey"))
+    bind.execute(sa.text("ALTER TABLE detalle_venta_lotes DROP CONSTRAINT IF EXISTS detalle_venta_lotes_lote_item_id_fkey"))
     op.drop_index("ix_detalle_venta_lotes_lote_id", table_name="detalle_venta_lotes", if_exists=True)
     if _column_exists("detalle_venta_lotes", "lote_id") and not _column_exists("detalle_venta_lotes", "lote_item_id"):
         op.alter_column("detalle_venta_lotes", "lote_id", new_column_name="lote_item_id", existing_type=sa.UUID())
@@ -91,6 +92,7 @@ def upgrade() -> None:
     """))
 
     bind.execute(sa.text("ALTER TABLE detalle_compras DROP CONSTRAINT IF EXISTS detalle_compras_lote_id_fkey"))
+    bind.execute(sa.text("ALTER TABLE detalle_compras DROP CONSTRAINT IF EXISTS detalle_compras_lote_item_id_fkey"))
     if _column_exists("detalle_compras", "lote_id") and not _column_exists("detalle_compras", "lote_item_id"):
         op.alter_column("detalle_compras", "lote_id", new_column_name="lote_item_id", existing_type=sa.UUID())
     bind.execute(sa.text("""
@@ -100,6 +102,7 @@ def upgrade() -> None:
     """))
 
     bind.execute(sa.text("ALTER TABLE movimientos_stock DROP CONSTRAINT IF EXISTS movimientos_stock_lote_id_fkey"))
+    bind.execute(sa.text("ALTER TABLE movimientos_stock DROP CONSTRAINT IF EXISTS movimientos_stock_lote_item_id_fkey"))
     if _column_exists("movimientos_stock", "lote_id") and not _column_exists("movimientos_stock", "lote_item_id"):
         op.alter_column("movimientos_stock", "lote_id", new_column_name="lote_item_id", existing_type=sa.UUID())
     bind.execute(sa.text("""
@@ -128,7 +131,14 @@ def upgrade() -> None:
         )
     """))
     bind.execute(sa.text("DELETE FROM permisos WHERE codigo IN ('preparados', 'calculadora', 'delivery', 'delivery_proformas')"))
-    bind.execute(sa.text("DELETE FROM roles WHERE nombre = 'delivery'"))
+    # Algunas instalaciones antiguas conservan usuarios históricos con este
+    # rol. Mantenerlo sin permisos heredados es preferible a borrar usuarios o
+    # romper la FK usuarios.rol_id durante la reconciliación.
+    bind.execute(sa.text("""
+        DELETE FROM roles r
+        WHERE r.nombre = 'delivery'
+          AND NOT EXISTS (SELECT 1 FROM usuarios u WHERE u.rol_id = r.id)
+    """))
     bind.execute(sa.text("DELETE FROM configuracion_sistema WHERE clave LIKE 'WHATSAPP_%'"))
 
     op.drop_table("aplicaciones_anticipos_preparados", if_exists=True)

@@ -5,14 +5,16 @@ import { CacheInvalidationService } from './cache-invalidation.service';
 
 export interface Producto {
   id: string;
+  catalogo_producto_id?: string | null;
+  catalogo_producto?: CatalogoProductoResumen | null;
   codigo: string;
   nombre: string;
+  marca?: string | null;
   color?: string;
   categoria?: string;
   categoria_id?: string;
   proveedor_id?: string;
   proveedor?: string;
-  marca?: string;
   precio_compra: number;
   precio_venta: number;
   precio_venta_minimo?: number;
@@ -31,6 +33,18 @@ export interface Producto {
   stock?: number;
   componentes_venta?: ProductoComponenteVenta[];
   presentaciones?: ProductoPresentacion[];
+}
+
+export interface CatalogoProductoResumen {
+  id: string;
+  codigo?: string | null;
+  nombre: string;
+  marca?: string | null;
+  descripcion?: string | null;
+  codigo_barras_global?: string | null;
+  imagen_url?: string | null;
+  estado: 'pendiente' | 'verificado' | 'inactivo';
+  total_vinculos?: number;
 }
 
 export interface ProductoPresentacion {
@@ -65,6 +79,100 @@ export interface SucursalPresentacionPrecio {
   precio_venta: number;
   precio_minimo?: number | null;
   esta_activo: boolean;
+}
+
+export interface CentroPrecioItem {
+  producto_id: string;
+  producto_codigo: string;
+  producto_nombre: string;
+  categoria_id?: string | null;
+  categoria_nombre?: string | null;
+  proveedor_id?: string | null;
+  proveedor_nombre?: string | null;
+  presentacion_id: string;
+  presentacion_nombre: string;
+  presentacion_factor: number;
+  es_base: boolean;
+  costo: number;
+  costo_promedio_global: number;
+  costo_promedio_sucursal?: number | null;
+  costo_fifo?: number | null;
+  costo_ultimo?: number | null;
+  costo_maximo_vigente?: number | null;
+  costo_referencia_origen: 'mayor_promedio_ultimo' | 'ultimo_historico' | 'promedio_global';
+  precio_venta: number;
+  precio_minimo?: number | null;
+  margen_actual?: number | null;
+  margen_minimo: number;
+  margen_objetivo: number;
+  redondeo_sugerido: 'centavos' | 'entero' | 'cincuenta' | 'noventa';
+  precio_sugerido_venta: number;
+  precio_sugerido_minimo: number;
+  esta_activo: boolean;
+  producto_habilitado: boolean;
+  tiene_precio: boolean;
+  actualizado_en?: string | null;
+  sin_precio: boolean;
+  bajo_costo: boolean;
+  margen_bajo: boolean;
+}
+
+export interface CentroPreciosResponse {
+  sucursal: { id: string; nombre: string };
+  politica_sugerencia: {
+    margen_minimo_global: number;
+    margen_objetivo_global: number;
+    redondeo: 'centavos' | 'entero' | 'cincuenta' | 'noventa';
+  };
+  resumen: {
+    total: number;
+    sin_precio: number;
+    bajo_costo: number;
+    margen_bajo: number;
+    no_disponibles: number;
+  };
+  total: number;
+  pagina: number;
+  por_pagina: number;
+  items: CentroPrecioItem[];
+}
+
+export interface CentroPrecioLoteItem {
+  lote_id: string;
+  lote_item_id: string;
+  numero_lote?: string | null;
+  almacen_id: string;
+  almacen_nombre: string;
+  proveedor_id?: string | null;
+  proveedor_nombre?: string | null;
+  compra_id?: string | null;
+  numero_factura?: string | null;
+  creado_en: string;
+  costo_unitario: number;
+  cantidad_original: number;
+  cantidad_restante: number;
+  presentacion_nombre?: string | null;
+  cantidad_presentacion_original?: number | null;
+  costo_presentacion_original?: number | null;
+  fecha_vencimiento?: string | null;
+  vigente: boolean;
+}
+
+export interface CentroPrecioLotesResponse {
+  producto: { id: string; codigo: string; nombre: string; unidad: string };
+  sucursal: { id: string; nombre: string };
+  resumen: {
+    costo_promedio_global: number;
+    costo_promedio_sucursal: number | null;
+    proximo_costo_fifo: number | null;
+    ultimo_costo: number | null;
+    costo_maximo_vigente: number | null;
+    costo_referencia: number;
+    stock_en_lotes: number;
+    lotes_vigentes: number;
+    lotes_totales: number;
+  };
+  items: CentroPrecioLoteItem[];
 }
 
 export interface ProductoComercialConfig {
@@ -167,7 +275,22 @@ export interface Almacen {
   id: string;
   nombre: string;
   sucursal_id: string;
-  sucursal?: string;
+  sucursal?: { id: string; nombre: string } | null;
+}
+
+export interface Ubicacion {
+  id: string;
+  almacen_id: string;
+  nombre: string;
+  prioridad: number;
+  esta_activo?: boolean;
+}
+
+export interface StockUbicacionOut {
+  ubicacion_id: string;
+  nombre: string;
+  prioridad: number;
+  cantidad: number;
 }
 
 export interface StockItem {
@@ -175,6 +298,7 @@ export interface StockItem {
   producto_id: string;
   almacen_id: string;
   cantidad: number;
+  producto_esta_activo?: boolean;
 }
 
 export interface MovimientoStock {
@@ -407,6 +531,7 @@ export class InventarioService {
   private almacenes$?: Observable<Almacen[]>;
   private proveedoresCache = new Map<boolean, Observable<Proveedor[]>>();
   private stockCache = new Map<string, Observable<any[]>>();
+  private ubicacionesCache = new Map<string, Observable<Ubicacion[]>>();
 
   constructor(private http: HttpClient, private cacheInvalidation: CacheInvalidationService) {
     this.cacheInvalidation.events$.subscribe(scope => {
@@ -414,7 +539,7 @@ export class InventarioService {
       if (scope === 'categorias') this.categorias$ = undefined;
       if (scope === 'proveedores') this.proveedoresCache.clear();
       if (scope === 'almacenes') this.almacenes$ = undefined;
-      if (scope === 'stock') this.stockCache.clear();
+      if (scope === 'stock') { this.stockCache.clear(); this.ubicacionesCache.clear(); }
     });
   }
 
@@ -453,14 +578,39 @@ export class InventarioService {
     return this.http.put<Producto>(`${this.apiUrl}/productos/${id}`, producto).pipe(tap(() => this.invalidateProductos()));
   }
 
-  deleteProducto(id: string): Observable<void> {
-    return this.http.delete<void>(`${this.apiUrl}/productos/${id}`).pipe(tap(() => this.invalidateProductos()));
-  }
-
   uploadImagen(productoId: string, file: File): Observable<{ imagen_url: string }> {
     const formData = new FormData();
     formData.append('file', file);
     return this.http.post<{ imagen_url: string }>(`${this.apiUrl}/productos/${productoId}/imagen`, formData).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  asignarImagenExistente(productoId: string, imagenUrl: string | null): Observable<{ imagen_url: string | null }> {
+    return this.http.put<{ imagen_url: string | null }>(
+      `${this.apiUrl}/productos/${productoId}/imagen-existente`,
+      { imagen_url: imagenUrl },
+    ).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  getCatalogoProductos(q?: string): Observable<CatalogoProductoResumen[]> {
+    let params = new HttpParams().set('limit', '500');
+    if (q?.trim()) params = params.set('q', q.trim());
+    return this.http.get<CatalogoProductoResumen[]>('/catalog/productos', { params });
+  }
+
+  vincularCatalogoProducto(catalogoProductoId: string, productoId: string): Observable<{ producto_id: string; catalogo_producto_id: string; nombre: string }> {
+    return this.http.post<{ producto_id: string; catalogo_producto_id: string; nombre: string }>(
+      `/catalog/productos/${catalogoProductoId}/vincular`,
+      { producto_id: productoId },
+    ).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  descargarConfiguracionCatalogoCuenta(): Observable<Blob> {
+    return this.http.get('/catalog/mi-cuenta/exportar-configuracion', { responseType: 'blob' });
+  }
+
+  importarConfiguracionCatalogoCuenta(file: File): Observable<{ actualizados: number; total_errores: number; errores: string[] }> {
+    const formData = new FormData(); formData.append('file', file);
+    return this.http.post<any>('/catalog/mi-cuenta/importar-configuracion', formData).pipe(tap(() => this.invalidateProductos()));
   }
 
   getHistorialPrecios(productoId: string): Observable<HistorialPrecio[]> {
@@ -568,6 +718,55 @@ export class InventarioService {
     this.stockCache.clear();
   }
 
+  setUbicacionProducto(productoId: string, almacenId: string, ubicacion: string | null): Observable<any> {
+    return this.http.put<any>(`${this.apiUrl}/productos/${productoId}/ubicacion`, {
+      almacen_id: almacenId,
+      ubicacion: ubicacion,
+    });
+  }
+
+  // Ubicaciones con cantidad (picking fisico por almacen)
+  getUbicaciones(almacenId: string, incluirInactivas = false): Observable<Ubicacion[]> {
+    const key = `${almacenId}:${incluirInactivas}`;
+    if (!this.ubicacionesCache.has(key)) {
+      this.ubicacionesCache.set(key, this.http.get<Ubicacion[]>(
+        `${this.apiUrl}/almacenes/${almacenId}/ubicaciones?incluir_inactivas=${incluirInactivas}`
+      ).pipe(shareReplay(1)));
+    }
+    return this.ubicacionesCache.get(key)!;
+  }
+
+  crearUbicacion(almacenId: string, ubicacion: Partial<Ubicacion>): Observable<Ubicacion> {
+    return this.http.post<Ubicacion>(`${this.apiUrl}/almacenes/${almacenId}/ubicaciones`, ubicacion)
+      .pipe(tap(() => this.invalidarUbicaciones()));
+  }
+
+  actualizarUbicacion(id: string, ubicacion: Partial<Ubicacion>): Observable<Ubicacion> {
+    return this.http.put<Ubicacion>(`${this.apiUrl}/ubicaciones/${id}`, ubicacion)
+      .pipe(tap(() => this.invalidarUbicaciones()));
+  }
+
+  eliminarUbicacion(id: string): Observable<void> {
+    return this.http.delete<void>(`${this.apiUrl}/ubicaciones/${id}`)
+      .pipe(tap(() => this.invalidarUbicaciones()));
+  }
+
+  toggleActivoUbicacion(id: string): Observable<Ubicacion> {
+    return this.http.patch<Ubicacion>(`${this.apiUrl}/ubicaciones/${id}/toggle-activo`, {})
+      .pipe(tap(() => this.invalidarUbicaciones()));
+  }
+
+  getStockUbicacionesProducto(productoId: string, almacenId: string): Observable<StockUbicacionOut[]> {
+    return this.http.get<StockUbicacionOut[]>(
+      `${this.apiUrl}/productos/${productoId}/stock-ubicaciones?almacen_id=${almacenId}`
+    );
+  }
+
+  invalidarUbicaciones(): void {
+    this.ubicacionesCache.clear();
+    this.cacheInvalidation.invalidate('stock');
+  }
+
   ignorarAlerta(stockId: string): Observable<any> {
     return this.http.post<any>(`${this.apiUrl}/stock/${stockId}/ignorar-alerta`, {});
   }
@@ -640,12 +839,13 @@ export class InventarioService {
     nota?: string;
     actualizar_precios_producto?: boolean;
     crear_lote?: boolean;
+    ubicacion_id?: string;
   }): Observable<MovimientoStock> {
     return this.http.post<MovimientoStock>(`${this.apiUrl}/movimientos/entradas`, data).pipe(tap(() => this.invalidateStockAndProducts()));
   }
 
   // Registrar salida
-  registrarSalida(data: { producto_id: string; almacen_id: string; cantidad: number; nota?: string }): Observable<MovimientoStock> {
+  registrarSalida(data: { producto_id: string; almacen_id: string; cantidad: number; nota?: string; ubicacion_id?: string }): Observable<MovimientoStock> {
     return this.http.post<MovimientoStock>(`${this.apiUrl}/movimientos/salidas`, data).pipe(tap(() => this.invalidateStock()));
   }
 
@@ -702,6 +902,52 @@ export class InventarioService {
 
   configurarPrecioPresentacion(data: SucursalPresentacionPrecio): Observable<SucursalPresentacionPrecio> {
     return this.http.post<SucursalPresentacionPrecio>(`${this.apiUrl}/sucursal-presentacion-precios`, data).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  getCentroPrecios(filtros: {
+    sucursalId: string;
+    q?: string;
+    categoriaId?: string;
+    proveedorId?: string;
+    estado?: string;
+    ordenarPor?: string;
+    orden?: 'asc' | 'desc';
+    pagina?: number;
+    porPagina?: number;
+  }): Observable<CentroPreciosResponse> {
+    let params = new HttpParams()
+      .set('sucursal_id', filtros.sucursalId)
+      .set('estado', filtros.estado || 'todos')
+      .set('ordenar_por', filtros.ordenarPor || 'producto')
+      .set('orden', filtros.orden || 'asc')
+      .set('pagina', String(filtros.pagina || 1))
+      .set('por_pagina', String(filtros.porPagina || 50));
+    if (filtros.q?.trim()) params = params.set('q', filtros.q.trim());
+    if (filtros.categoriaId) params = params.set('categoria_id', filtros.categoriaId);
+    if (filtros.proveedorId) params = params.set('proveedor_id', filtros.proveedorId);
+    return this.http.get<CentroPreciosResponse>(`${this.apiUrl}/precios/centro`, { params });
+  }
+
+  getCentroPrecioLotes(sucursalId: string, productoId: string): Observable<CentroPrecioLotesResponse> {
+    const params = new HttpParams()
+      .set('sucursal_id', sucursalId)
+      .set('producto_id', productoId);
+    return this.http.get<CentroPrecioLotesResponse>(`${this.apiUrl}/precios/centro/lotes`, { params });
+  }
+
+  actualizarCentroPrecios(items: Array<{
+    sucursal_id: string;
+    presentacion_id: string;
+    precio_venta: number;
+    precio_minimo: number | null;
+    esta_activo: boolean;
+  }>): Observable<{ actualizados: number }> {
+    return this.http.post<{ actualizados: number }>(`${this.apiUrl}/precios/centro/actualizar`, { items }).pipe(
+      tap(() => {
+        this.invalidateProductos();
+        this.cacheInvalidation.invalidate('precios');
+      }),
+    );
   }
 
   registrarSalidasBulk(data: SalidaBulkData): Observable<OperacionBulkResponse> {
@@ -892,6 +1138,7 @@ export interface AjusteInventario {
   estado: string;
   creado_en: string;
   confirmado_en: string | null;
+  total_items: number;
   items: AjusteInventarioItem[];
 }
 
@@ -940,6 +1187,7 @@ export interface ConteoFisico {
   total_contados: number;
   total_sobrantes: number;
   total_faltantes: number;
+  total_inconsistencias_lotes: number;
   detalles: ConteoDetalleItem[];
 }
 
@@ -949,18 +1197,27 @@ export interface ConteoDetalleItem {
   producto_nombre: string;
   producto_codigo: string;
   producto_unidad: string;
+  ubicacion?: string | null;
   presentacion_id: string | null;
   presentacion_nombre_snapshot: string | null;
   factor_unidad_base_snapshot: number | null;
   cantidad_presentacion: number | null;
   stock_sistema: number;
+  stock_actual: number;
+  stock_lotes: number;
+  diferencia_stock_lotes: number;
+  total_lotes: number;
   cantidad_contada: number | null;
   diferencia: number | null;
   costo_unitario: number | null;
+  costo_sugerido: number | null;
+  costo_sugerido_origen: string | null;
+  desglose_ubicaciones?: Record<string, number> | null;
 }
 
 export interface ConteoLineaUpdate {
   producto_id: string;
   cantidad_contada: number | null;
   costo_unitario?: number | null;
+  desglose_ubicaciones?: Record<string, number> | null;
 }

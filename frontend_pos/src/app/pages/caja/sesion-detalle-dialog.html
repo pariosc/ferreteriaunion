@@ -53,7 +53,7 @@
               <tbody>
                 <tr *ngFor="let prod of rz.productos_vendidos">
                   <td>{{ prod.producto_nombre }}</td>
-                  <td class="center mono">{{ prod.cantidad_total | number:'1.2-2' }}</td>
+                  <td class="center mono">{{ formatCantidad(prod.cantidad_total) }}</td>
                   <td class="right bold">Bs {{ formatMoney(prod.subtotal_total) }}</td>
                 </tr>
               </tbody>
@@ -123,7 +123,7 @@
                         <tbody>
                           <tr *ngFor="let det of element.detalles; let i = index">
                             <td>{{ i + 1 }}</td>
-                            <td class="center mono">{{ det.cantidad | number:'1.2-2' }}</td>
+                            <td class="center mono">{{ formatCantidad(det.cantidad) }}</td>
                             <td>{{ det.producto_nombre }}</td>
                             <td class="right mono">Bs {{ getPrecioUnitario(det) }}</td>
                             <td class="right bold">Bs {{ formatMoney(det.subtotal) }}</td>

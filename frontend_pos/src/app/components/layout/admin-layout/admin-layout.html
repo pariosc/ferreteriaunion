@@ -42,6 +42,16 @@
         <span>{{ activeUsersCount }}</span>
       </div>
 
+      <button mat-icon-button class="shutdown-nav-btn" *ngIf="authService.isAdmin()"
+              [class.is-closed]="shutdownService.status()?.effective_closed"
+              [class.is-scheduled]="shutdownService.status()?.mode === 'recurring' && !shutdownService.status()?.effective_closed"
+              (click)="abrirCierreSistema()"
+              [matTooltip]="shutdownService.describe()" matTooltipPosition="below"
+              aria-label="Configurar cierre del sistema">
+        <mat-icon>{{ shutdownService.status()?.effective_closed ? 'power_off' : 'power_settings_new' }}</mat-icon>
+        <span class="shutdown-state-dot" *ngIf="shutdownService.status()?.mode !== 'open'"></span>
+      </button>
+
       <button mat-icon-button [matMenuTriggerFor]="solicitudesMenu" class="request-nav-btn"
               matTooltip="Solicitudes" matTooltipPosition="below" *ngIf="authService.canAccess(['solicitudes'])">
         <mat-icon [class.request-nav-has]="solicitudesAbiertas > 0">inbox</mat-icon>
@@ -87,6 +97,7 @@
         <mat-divider></mat-divider>
         <button mat-menu-item (click)="abrirConfiguracion(0)"><mat-icon>print</mat-icon> Impresión</button>
         <button mat-menu-item (click)="abrirConfiguracion(1)"><mat-icon>storage</mat-icon> Base de datos</button>
+        <button mat-menu-item *ngIf="authService.isAdmin()" (click)="abrirConfiguracion(3)"><mat-icon>power_settings_new</mat-icon> Cierre del sistema</button>
         <mat-divider></mat-divider>
         <button mat-menu-item class="logout" (click)="logout()"><mat-icon>logout</mat-icon> Cerrar sesión</button>
       </mat-menu>

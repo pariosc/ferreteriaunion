@@ -1,0 +1,76 @@
+<header class="library-header">
+  <div class="library-title">
+    <span class="library-icon"><mat-icon>photo_library</mat-icon></span>
+    <div>
+      <h2>Biblioteca de imágenes</h2>
+      <p>Elige una imagen ya guardada para no volver a subirla.</p>
+    </div>
+  </div>
+  <button type="button" class="icon-button" mat-dialog-close aria-label="Cerrar biblioteca">
+    <mat-icon>close</mat-icon>
+  </button>
+</header>
+
+<mat-dialog-content>
+  <div class="search-box">
+    <mat-icon>search</mat-icon>
+    <input
+      type="search"
+      [(ngModel)]="query"
+      (ngModelChange)="onSearchChange()"
+      placeholder="Buscar por producto, código o marca"
+      aria-label="Buscar imágenes"
+      autofocus>
+    <button *ngIf="query" type="button" class="icon-button icon-button--small" (click)="clearSearch()" aria-label="Limpiar búsqueda">
+      <mat-icon>close</mat-icon>
+    </button>
+  </div>
+
+  <div class="library-status" *ngIf="loading">
+    <mat-spinner diameter="34"></mat-spinner>
+    <span>Cargando imágenes…</span>
+  </div>
+
+  <div class="library-status library-status--error" *ngIf="!loading && error">
+    <mat-icon>cloud_off</mat-icon>
+    <span>{{ error }}</span>
+    <button type="button" (click)="clearSearch()">Reintentar</button>
+  </div>
+
+  <div class="library-status" *ngIf="!loading && !error && !items.length">
+    <mat-icon>image_search</mat-icon>
+    <strong>{{ query ? 'No hay coincidencias' : 'La biblioteca todavía está vacía' }}</strong>
+    <span>{{ query ? 'Prueba con otro nombre, código o marca.' : 'La primera imagen que subas aparecerá aquí.' }}</span>
+  </div>
+
+  <div class="image-grid" *ngIf="!loading && !error && items.length">
+    <button
+      type="button"
+      class="image-card"
+      *ngFor="let item of items; trackBy: trackByUrl"
+      [class.image-card--selected]="item.imagen_url === data.currentUrl"
+      [class.image-card--broken]="brokenImages.has(item.imagen_url)"
+      [disabled]="brokenImages.has(item.imagen_url)"
+      (click)="select(item)"
+      [attr.aria-label]="'Usar imagen de ' + item.nombre">
+      <span class="image-frame">
+        <img *ngIf="!brokenImages.has(item.imagen_url)" [src]="item.imagen_url" [alt]="item.nombre" loading="lazy" (error)="markBroken(item.imagen_url)">
+        <mat-icon *ngIf="brokenImages.has(item.imagen_url)">broken_image</mat-icon>
+        <span class="selected-mark" *ngIf="item.imagen_url === data.currentUrl"><mat-icon>check</mat-icon></span>
+      </span>
+      <span class="image-info">
+        <strong [title]="item.nombre">{{ item.nombre }}</strong>
+        <small>{{ item.marca || (item.origen === 'catalogo' ? 'Catálogo común' : 'Mi cuenta') }}</small>
+        <span class="usage"><mat-icon>link</mat-icon>{{ item.usos }} uso{{ item.usos === 1 ? '' : 's' }}</span>
+      </span>
+    </button>
+  </div>
+
+  <p class="result-note" *ngIf="!loading && items.length && total > items.length">
+    Mostrando {{ items.length }} de {{ total }} imágenes. Usa el buscador para encontrar las demás.
+  </p>
+</mat-dialog-content>
+
+<mat-dialog-actions align="end">
+  <button type="button" class="secondary-button" mat-dialog-close>Cancelar</button>
+</mat-dialog-actions>

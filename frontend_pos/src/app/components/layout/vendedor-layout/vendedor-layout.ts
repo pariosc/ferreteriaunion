@@ -16,6 +16,7 @@ import { CajaService, SesionCaja } from '../../../services/caja.service';
 import { ConfiguracionModalComponent } from '../../shared/configuracion-modal/configuracion-modal';
 import { SyncStatusService } from '../../../services/sync-status.service';
 import { Solicitud, SolicitudesService } from '../../../services/solicitudes.service';
+import { SystemShutdownService, SystemShutdownStatus } from '../../../services/system-shutdown.service';
 
 @Component({
   selector: 'app-vendedor-layout',
@@ -43,6 +44,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
     { label: 'Buzón', icon: 'inbox', link: '/vendedor/solicitudes', perms: ['solicitudes'] },
     { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
     { label: 'Órdenes Inventario', icon: 'assignment', link: '/vendedor/ordenes-inventario', perms: ['operaciones'] },
+    { label: 'Notas', icon: 'sticky_note_2', link: '/vendedor/notas', perms: ['notas'] },
   ];
 
   mobileNavItems = [
@@ -56,6 +58,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
   private ws = inject(WebSocketService);
   syncStatus = inject(SyncStatusService);
   notiService = inject(NotificationService);
+  private shutdownService = inject(SystemShutdownService);
   online$ = this.ws.connectionStatus$;
   user: User | null = null;
   sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
@@ -86,17 +89,20 @@ export class VendedorLayout implements OnInit, OnDestroy {
   }
 
   ngOnInit() {
+    this.wsSubs.push(this.shutdownService.closed$.subscribe(status => this.cerrarPorApagado(status)));
+    this.shutdownService.load().subscribe({ error: () => {} });
     setTimeout(() => this.actualizarReloj());
     this.intervaloReloj = setInterval(() => this.actualizarReloj(), 30000);
     setTimeout(() => this.cargarCajaActiva());
     this.cargarSolicitudesNav();
     this.solicitudesInterval = setInterval(() => this.cargarSolicitudesNav(), 15000);
-    this.wsSubs = [
+    this.wsSubs.push(
       this.ws.on('solicitud_creada').subscribe(() => this.cargarSolicitudesNav()),
       this.ws.on('solicitud_actualizada').subscribe(() => this.cargarSolicitudesNav()),
       this.ws.on('caja_abierta').subscribe(() => this.cargarCajaActiva()),
       this.ws.on('caja_cerrada').subscribe(() => this.cargarCajaActiva()),
-    ];
+      this.ws.on('system_shutdown_updated').subscribe(message => this.shutdownService.applyStatus(message.data)),
+    );
     this.routerSub = this.router.events.subscribe(event => {
       if (event instanceof NavigationEnd) {
         setTimeout(() => this.cargarCajaActiva());
@@ -250,6 +256,17 @@ export class VendedorLayout implements OnInit, OnDestroy {
 
   abrirConfiguracion(tabIndex = 0) {
     this.configModal?.abrir(tabIndex);
+  }
+
+  private cerrarPorApagado(status: SystemShutdownStatus) {
+    sessionStorage.setItem('system_shutdown_info', JSON.stringify({
+      code: 'SYSTEM_SHUTDOWN',
+      message: 'El sistema está cerrado temporalmente para vendedores.',
+      next_transition_at: status.next_transition_at,
+      next_transition_action: status.next_transition_action,
+    }));
+    this.authService.logout();
+    this.router.navigate(['/sistema-cerrado']);
   }
 
   logout() {

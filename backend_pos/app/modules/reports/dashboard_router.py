@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_, text
+from sqlalchemy import or_, text, func
 from sqlalchemy.orm import Session
 from datetime import date, datetime, timedelta
 import json
@@ -11,7 +11,7 @@ from app.core.timezone import TZ, local_day_to_utc_range, utc_now
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
 from app.modules.inventory.models import Stock, Producto, Almacen, Categoria
-from app.modules.sales.models import SesionCaja, Venta, MovimientoCaja
+from app.modules.sales.models import SesionCaja, Venta, MovimientoCaja, PagoVenta
 from app.modules.sales import crud as sales_crud
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -86,6 +86,20 @@ def _parse_custom_range(desde: str | None, hasta: str | None) -> tuple[datetime 
         return None, None
 
 
+_MES_ABREV = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+
+
+def _last_six_month_labels(ref: datetime | None = None) -> list[str]:
+    ref = ref or datetime.now(TZ)
+    labels = []
+    for i in range(5, -1, -1):
+        m = ref.month - i
+        while m < 1:
+            m += 12
+        labels.append(_MES_ABREV[m - 1])
+    return labels
+
+
 def _format_dashboard_period_label(period_value, group_unit: str) -> str:
     if isinstance(period_value, str):
         dt = datetime.fromisoformat(period_value.replace("Z", "+00:00"))
@@ -94,6 +108,15 @@ def _format_dashboard_period_label(period_value, group_unit: str) -> str:
     if group_unit in {"day", "week"}:
         return dt.strftime("%d/%m")
     return dt.strftime("%m/%Y")
+
+
+def _ranking_percentage(value, maximum) -> float:
+    """Return a safe progress percentage for rankings without positive values."""
+    numeric_value = float(value or 0)
+    numeric_maximum = float(maximum or 0)
+    if numeric_maximum <= 0:
+        return 0.0
+    return round((max(numeric_value, 0.0) / numeric_maximum) * 100, 1)
 
 
 DASHBOARD_QUERY = """
@@ -406,6 +429,7 @@ def get_dashboard(
             "day": _format_dashboard_period_label(t["period"], group_unit),
             "sales": float(t["sales"]),
             "ganancia": float(t["profit"]),
+            "tickets": int(t["tickets"]),
         })
 
     ganancia_total = round(current_profit, 2)
@@ -426,34 +450,34 @@ def get_dashboard(
         })
 
     prod_vol = data["top_prod"]
-    max_vol = float(prod_vol[0]["unidades"]) if prod_vol else 1
+    max_vol = max((float(r["unidades"] or 0) for r in prod_vol), default=0.0)
     top_products_volumen = [
         {"name": r["nombre"], "unidades": float(r["unidades"]), "ganancia": float(r["ganancia"]),
-         "percentage": round((float(r["unidades"]) / max_vol * 100), 1)}
+         "percentage": _ranking_percentage(r["unidades"], max_vol)}
         for r in prod_vol[:5]
     ]
 
     prod_gan = sorted(prod_vol, key=lambda x: float(x["ganancia"]), reverse=True)
-    max_gan = float(prod_gan[0]["ganancia"]) if prod_gan else 1
+    max_gan = max((float(r["ganancia"] or 0) for r in prod_gan), default=0.0)
     top_products_ganancia = [
         {"name": r["nombre"], "unidades": float(r["unidades"]), "ganancia": float(r["ganancia"]),
-         "percentage": round((float(r["ganancia"]) / max_gan * 100), 1)}
+         "percentage": _ranking_percentage(r["ganancia"], max_gan)}
         for r in prod_gan[:5]
     ]
 
     prov_vol = data["top_prov"]
-    max_prov_vol = float(prov_vol[0]["volumen"]) if prov_vol else 1
+    max_prov_vol = max((float(r["volumen"] or 0) for r in prov_vol), default=0.0)
     top_proveedores_volumen = [
         {"name": r["nombre"], "volumen": float(r["volumen"]), "ganancia": float(r["ganancia"]),
-         "percentage": round((float(r["volumen"]) / max_prov_vol * 100), 1)}
+         "percentage": _ranking_percentage(r["volumen"], max_prov_vol)}
         for r in prov_vol[:5]
     ]
 
     prov_gan = sorted(prov_vol, key=lambda x: float(x["ganancia"]), reverse=True)
-    max_prov_gan = float(prov_gan[0]["ganancia"]) if prov_gan else 1
+    max_prov_gan = max((float(r["ganancia"] or 0) for r in prov_gan), default=0.0)
     top_proveedores_ganancia = [
         {"name": r["nombre"], "volumen": float(r["volumen"]), "ganancia": float(r["ganancia"]),
-         "percentage": round((float(r["ganancia"]) / max_prov_gan * 100), 1)}
+         "percentage": _ranking_percentage(r["ganancia"], max_prov_gan)}
         for r in prov_gan[:5]
     ]
 
@@ -462,6 +486,26 @@ def get_dashboard(
         {"name": r["nombre"], "percentage": round((float(r["volumen"]) / total_prov_vol * 100), 1) if total_prov_vol else 0}
         for r in prov_vol[:5]
     ]
+
+    marca_rows = db.execute(text("""
+        SELECT COALESCE(NULLIF(TRIM(p.marca), ''), '(Sin marca)') AS marca,
+               COALESCE(SUM(dv.subtotal), 0) AS ventas,
+               COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS ganancia
+        FROM detalle_ventas dv
+        JOIN ventas v ON v.id = dv.venta_id
+        JOIN productos p ON p.id = dv.producto_id
+        WHERE v.anulada = FALSE AND v.creado_en >= :start AND v.creado_en < :end
+          AND v.almacen_id = ANY(:almacen_ids)
+        GROUP BY COALESCE(NULLIF(TRIM(p.marca), ''), '(Sin marca)')
+        ORDER BY ganancia DESC LIMIT 5
+    """), {"start": start, "end": end, "almacen_ids": almacen_ids}).mappings().all()
+    max_marca_ganancia = max((float(r["ganancia"] or 0) for r in marca_rows), default=0.0)
+    rentabilidad_marcas = [{
+        "name": r["marca"], "ventas": round(float(r["ventas"] or 0), 2),
+        "ganancia": round(float(r["ganancia"] or 0), 2),
+        "margen": round((float(r["ganancia"] or 0) / float(r["ventas"]) * 100), 1) if float(r["ventas"] or 0) else 0,
+        "percentage": _ranking_percentage(r["ganancia"], max_marca_ganancia),
+    } for r in marca_rows]
 
     six_month_lookup = {}
     for r in data["six_month"]:
@@ -474,6 +518,7 @@ def get_dashboard(
             six_month_lookup[(dt.year, dt.month)] = float(r["total"])
 
     six_month_data = []
+    six_month_labels = []
     for i in range(5, -1, -1):
         m = now.month - i
         y = now.year
@@ -481,6 +526,7 @@ def get_dashboard(
             m += 12
             y -= 1
         six_month_data.append(six_month_lookup.get((y, m), 0.0))
+        six_month_labels.append(_MES_ABREV[m - 1])
 
     meta_ganancia = sucursal_meta or round(current_sales * 0.4, 2)
     cumplimiento = round((ganancia_total / meta_ganancia * 100), 1) if meta_ganancia else 0
@@ -505,6 +551,58 @@ def get_dashboard(
         Stock.cantidad <= 0,
         Producto.esta_activo == True,
     ).count()
+
+    inventory_value_row = db.execute(text("""
+        SELECT
+            COALESCE(SUM(GREATEST(st.cantidad, 0) * p.precio_compra), 0) AS costo,
+            COALESCE(SUM(GREATEST(st.cantidad, 0) * p.precio_venta), 0) AS venta
+        FROM stock st
+        JOIN productos p ON p.id = st.producto_id
+        WHERE st.almacen_id = ANY(:almacen_ids)
+          AND p.esta_activo = TRUE
+          AND p.controlar_stock = TRUE
+    """), {"almacen_ids": almacen_ids}).mappings().one()
+
+    reorder_row = db.execute(text("""
+        SELECT
+            COUNT(*) AS items,
+            COALESCE(SUM((GREATEST(p.stock_minimo - st.cantidad, 0) * p.precio_compra)), 0) AS estimated_cost
+        FROM stock st
+        JOIN productos p ON p.id = st.producto_id
+        WHERE st.almacen_id = ANY(:almacen_ids)
+          AND p.esta_activo = TRUE
+          AND p.controlar_stock = TRUE
+          AND p.stock_minimo > 0
+          AND st.cantidad <= p.stock_minimo
+          AND (st.alerta_ignorada = FALSE OR st.alerta_ignorada IS NULL)
+    """), {"almacen_ids": almacen_ids}).mappings().one()
+
+    payment_rows = db.query(
+        PagoVenta.metodo_pago,
+        func.coalesce(func.sum(PagoVenta.monto), 0).label('total'),
+    ).join(Venta, Venta.id == PagoVenta.venta_id).filter(
+        Venta.anulada == False, Venta.creado_en >= start, Venta.creado_en < end,
+        Venta.almacen_id.in_(almacen_ids),
+    ).group_by(PagoVenta.metodo_pago).order_by(func.sum(PagoVenta.monto).desc()).all()
+    payment_summary = [{"method": r[0] or "sin_metodo", "total": round(float(r[1] or 0), 2)} for r in payment_rows]
+
+    low_margin_row = db.execute(text("""
+        SELECT COUNT(*) AS total
+        FROM (
+            SELECT p.id,
+                   COALESCE(SUM(dv.subtotal), 0) AS ventas,
+                   COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS ganancia,
+                   COALESCE(p.margen_minimo_porcentaje, 0) AS minimo
+            FROM detalle_ventas dv
+            JOIN ventas v ON v.id = dv.venta_id
+            JOIN productos p ON p.id = dv.producto_id
+            WHERE v.anulada = FALSE AND v.creado_en >= :start AND v.creado_en < :end
+              AND v.almacen_id = ANY(:almacen_ids) AND p.esta_activo = TRUE
+            GROUP BY p.id, p.margen_minimo_porcentaje
+        ) vendidos
+        WHERE ventas > 0 AND (ganancia / ventas * 100) < minimo
+    """), {"start": start, "end": end, "almacen_ids": almacen_ids}).mappings().one()
+    low_margin_count = int(low_margin_row["total"] or 0)
 
     if selected_sucursal_id:
         caja_abierta = db.query(SesionCaja).filter(
@@ -572,6 +670,13 @@ def get_dashboard(
             'detail': f'{anuladas_recientes} venta(s) anuladas en el período actual.',
             'tone': 'info',
         })
+    if low_margin_count > 0:
+        operational_alerts.append({
+            'icon': 'trending_down',
+            'title': 'Productos con margen bajo',
+            'detail': f'{low_margin_count} producto(s) se vendieron por debajo del margen mínimo configurado.',
+            'tone': 'warn',
+        })
 
     critical_products = []
     crit_rows = db.query(Producto, Stock).join(Stock, Stock.producto_id == Producto.id).outerjoin(Categoria, Producto.categoria_id == Categoria.id).filter(
@@ -615,6 +720,7 @@ def get_dashboard(
                 'producto': producto.nombre,
                 'codigo': producto.codigo,
                 'stock': float(stock.cantidad),
+                'valor': round(float(stock.cantidad or 0) * float(producto.precio_compra or 0), 2),
             })
     no_rotation_products = sorted(no_rotation_products, key=lambda x: x['stock'], reverse=True)[:5]
 
@@ -661,44 +767,78 @@ def get_dashboard(
         branch_scope = branch_scope.filter(Sucursal.cuenta_admin_id == require_user_cuenta_admin(current_user))
     elif current_user.sucursal_id:
         branch_scope = branch_scope.filter(Sucursal.id == current_user.sucursal_id)
+    # Si hay una sucursal seleccionada en el filtro, el rendimiento por sucursal
+    # se restringe a ella (coherencia con el resto del dashboard filtrado).
+    if selected_sucursal_id:
+        branch_scope = branch_scope.filter(Sucursal.id == selected_sucursal_id)
     sucursales_perf = branch_scope.all()
     branch_performance = []
-    for suc in sucursales_perf:
-        branch_almacenes = db.query(Almacen).filter(
-            Almacen.sucursal_id == suc.id,
-            Almacen.esta_activo == True,
-        ).all()
-        branch_almacen_ids = [a.id for a in branch_almacenes]
-        if not branch_almacen_ids:
-            branch_performance.append({
-                'sucursalId': str(suc.id),
-                'sucursalNombre': suc.nombre,
-                'ventas': 0.0,
-                'ganancia': 0.0,
-            })
-            continue
-        branch_sales = db.query(Venta).filter(
-            Venta.anulada == False,
-            Venta.creado_en >= start,
-            Venta.creado_en < end,
-            Venta.almacen_id.in_(branch_almacen_ids),
-        ).all()
-        branch_ventas_total = float(sum(v.total for v in branch_sales))
-        branch_profit = db.execute(text("""
-            SELECT COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0)
-            FROM detalle_ventas dv
-            JOIN ventas v ON dv.venta_id = v.id
-            WHERE v.anulada = FALSE
-              AND v.creado_en >= :start
-              AND v.creado_en < :end
-              AND v.almacen_id = ANY(:almacen_ids)
-        """), {"start": start, "end": end, "almacen_ids": branch_almacen_ids}).scalar() or 0
-        branch_performance.append({
-            'sucursalId': str(suc.id),
-            'sucursalNombre': suc.nombre,
-            'ventas': branch_ventas_total,
-            'ganancia': float(branch_profit),
-        })
+    branch_sucursal_ids = [s.id for s in sucursales_perf]
+    if branch_sucursal_ids:
+        # Rendimiento por sucursal en una sola pasada y NETO de devoluciones no anuladas
+        # (mismo criterio que current_sales / current_profit del DASHBOARD_QUERY).
+        branch_rows = db.execute(text("""
+            WITH alm AS (
+                SELECT a.id AS almacen_id, a.sucursal_id
+                FROM almacenes a
+                WHERE a.esta_activo = TRUE
+                  AND a.sucursal_id = ANY(:sucursal_ids)
+            ),
+            ventas_periodo AS (
+                SELECT v.id, v.total, alm.sucursal_id
+                FROM ventas v
+                JOIN alm ON alm.almacen_id = v.almacen_id
+                WHERE v.anulada = FALSE
+                  AND v.creado_en >= :start
+                  AND v.creado_en < :end
+            ),
+            ventas_agg AS (
+                SELECT sucursal_id, COALESCE(SUM(total), 0) AS ventas_brutas
+                FROM ventas_periodo
+                GROUP BY sucursal_id
+            ),
+            profit_agg AS (
+                SELECT vp.sucursal_id,
+                       COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS profit_bruto
+                FROM detalle_ventas dv
+                JOIN ventas_periodo vp ON vp.id = dv.venta_id
+                GROUP BY vp.sucursal_id
+            ),
+            devol_agg AS (
+                SELECT vp.sucursal_id,
+                       COALESCE(SUM(d.total), 0) AS refund,
+                       COALESCE(SUM((
+                           SELECT SUM(dl.cantidad * dl.costo_unitario)
+                           FROM devolucion_lotes dl
+                           WHERE dl.devolucion_id = d.id
+                       )), 0) AS costo_devuelto
+                FROM devoluciones d
+                JOIN ventas_periodo vp ON vp.id = d.venta_id
+                WHERE d.anulada = FALSE
+                GROUP BY vp.sucursal_id
+            )
+            SELECT
+                s.id::text AS sucursal_id,
+                s.nombre AS sucursal_nombre,
+                COALESCE(va.ventas_brutas, 0) - COALESCE(da.refund, 0) AS ventas,
+                COALESCE(pa.profit_bruto, 0) - (COALESCE(da.refund, 0) - COALESCE(da.costo_devuelto, 0)) AS ganancia
+            FROM sucursales s
+            LEFT JOIN ventas_agg va ON va.sucursal_id = s.id
+            LEFT JOIN profit_agg pa ON pa.sucursal_id = s.id
+            LEFT JOIN devol_agg da ON da.sucursal_id = s.id
+            WHERE s.id = ANY(:sucursal_ids)
+            ORDER BY ventas DESC, sucursal_nombre ASC
+            LIMIT :branch_limit
+        """), {"start": start, "end": end, "sucursal_ids": branch_sucursal_ids, "branch_limit": 15}).fetchall()
+        branch_performance = [
+            {
+                'sucursalId': r[0],
+                'sucursalNombre': r[1],
+                'ventas': float(r[2] or 0),
+                'ganancia': float(r[3] or 0),
+            }
+            for r in branch_rows
+        ]
 
     kpi_cards = [
         {"label": "Ventas totales", "value": current_sales, "change": variation_percent, "isPositive": current_sales >= prev_sales, "icon": "trending_up", "currency": True},
@@ -714,6 +854,7 @@ def get_dashboard(
                 "day": _format_dashboard_period_label(t["period"], group_unit),
                 "sales": float(t["sales"]),
                 "ganancia": float(t["profit"]),
+                "tickets": int(t["tickets"]),
             }
             for t in data.get("prev_trend", [])
         ],
@@ -724,19 +865,29 @@ def get_dashboard(
         "topProductsGanancia": top_products_ganancia,
         "topProveedoresVolumen": top_proveedores_volumen,
         "topProveedoresGanancia": top_proveedores_ganancia,
+        "rentabilidadMarcas": rentabilidad_marcas,
         "prevSales": prev_sales,
         "prevTickets": prev_tickets,
         "currentSales": current_sales,
         "currentTickets": current_tickets,
         "variationPercent": variation_percent,
         "gananciaActual": ganancia_total,
-        "gananciaActualRaw": current_profit,
         "metaGanancia": float(meta_ganancia),
         "cumplimiento": cumplimiento,
         "sixMonthData": six_month_data,
+        "sixMonthLabels": six_month_labels,
         "operationalAlerts": operational_alerts,
         "criticalProducts": critical_products,
         "noRotationProducts": no_rotation_products,
+        "inventoryValuation": {
+            "cost": round(float(inventory_value_row["costo"] or 0), 2),
+            "sale": round(float(inventory_value_row["venta"] or 0), 2),
+        },
+        "reorderSummary": {
+            "items": int(reorder_row["items"] or 0),
+            "estimatedCost": round(float(reorder_row["estimated_cost"] or 0), 2),
+        },
+        "paymentSummary": payment_summary,
         "cashStatus": {
             "abierta": bool(caja_abierta),
             "efectivoEsperado": efectivo_esperado,
@@ -766,20 +917,23 @@ def _empty_response():
         "topProductsGanancia": [],
         "topProveedoresVolumen": [],
         "topProveedoresGanancia": [],
+        "rentabilidadMarcas": [],
         "prevSales": 0,
         "prevTickets": 0,
         "currentSales": 0,
         "currentTickets": 0,
         "variationPercent": 0,
         "gananciaActual": 0,
-        "gananciaActualRaw": 0,
-        "gananciaEstante": 0,
         "metaGanancia": 0,
         "cumplimiento": 0,
         "sixMonthData": [0, 0, 0, 0, 0, 0],
+        "sixMonthLabels": _last_six_month_labels(),
         "operationalAlerts": [],
         "criticalProducts": [],
         "noRotationProducts": [],
+        "inventoryValuation": {"cost": 0, "sale": 0},
+        "reorderSummary": {"items": 0, "estimatedCost": 0},
+        "paymentSummary": [],
         "cashStatus": {"abierta": False, "efectivoEsperado": 0, "ingresosEfectivo": 0, "totalVentas": 0},
         "recentEvents": [],
         "branchPerformance": [],

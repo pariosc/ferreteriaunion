@@ -34,7 +34,9 @@ export interface Dispositivo {
 }
 
 export interface ConfiguracionSeguridad {
+  whitelist_habilitada: boolean;
   whitelist_ips: string[];
+  ip_detectada?: string;
   '2fa_requerido': boolean;
   politica_password: {
     min_longitud: number;
@@ -43,6 +45,20 @@ export interface ConfiguracionSeguridad {
     requerir_especiales: boolean;
   };
   sesion_max_duracion: number;
+}
+
+export interface CatalogoProductoGlobal {
+  id: string;
+  codigo?: string | null;
+  nombre: string;
+  marca?: string | null;
+  descripcion?: string | null;
+  codigo_barras_global?: string | null;
+  imagen_url?: string | null;
+  estado: 'pendiente' | 'verificado' | 'inactivo';
+  esta_activo: boolean;
+  total_vinculos: number;
+  fusionado_en_id?: string | null;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -76,6 +92,34 @@ export class SuperadminService {
 
   updateCuentaAdmin(id: string, data: Partial<{ nombre: string; codigo: string; esta_activo: boolean }>): Observable<CuentaAdminResumen> {
     return this.http.put<CuentaAdminResumen>(`${this.apiUrl}/cuentas-admin/${id}`, data).pipe(tap(() => this.clearOverviewCache()));
+  }
+
+  getCatalogoProductos(incluirInactivos = true): Observable<CatalogoProductoGlobal[]> {
+    const params = new HttpParams().set('limit', '500').set('incluir_inactivos', String(incluirInactivos));
+    return this.http.get<CatalogoProductoGlobal[]>('/catalog/productos', { params });
+  }
+
+  createCatalogoProducto(data: Partial<CatalogoProductoGlobal>): Observable<CatalogoProductoGlobal> {
+    return this.http.post<CatalogoProductoGlobal>('/catalog/productos', data);
+  }
+
+  updateCatalogoProducto(id: string, data: Partial<CatalogoProductoGlobal>): Observable<CatalogoProductoGlobal> {
+    return this.http.put<CatalogoProductoGlobal>(`/catalog/productos/${id}`, data);
+  }
+  uploadCatalogoImagen(id: string, file: File): Observable<{ imagen_url: string }> {
+    const form = new FormData(); form.append('file', file);
+    return this.http.post<{ imagen_url: string }>(`/catalog/productos/${id}/imagen`, form);
+  }
+  descargarPlantillaCatalogo(): Observable<Blob> {
+    return this.http.get('/catalog/productos/plantilla', { responseType: 'blob' });
+  }
+  importarCatalogo(file: File): Observable<{ creados: number; actualizados: number; total_errores: number; errores: string[] }> {
+    const form = new FormData(); form.append('file', file);
+    return this.http.post<any>('/catalog/productos/importar', form);
+  }
+
+  fusionarCatalogoProductos(origenId: string, destinoId: string): Observable<{ fusionados: number }> {
+    return this.http.post<{ fusionados: number }>('/catalog/productos/fusionar', { origen_id: origenId, destino_id: destinoId });
   }
 
   getAsignaciones(): Observable<any[]> {

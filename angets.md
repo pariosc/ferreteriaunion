@@ -69,6 +69,9 @@ query = query.filter(Model.creado_en >= start, Model.creado_en < end)
 - No-admin sin `sucursal_id` debe recibir `403`, no datos globales.
 - Almacen usado en venta, stock, compra o transferencia debe validarse con helpers centrales.
 - Acciones criticas deben validar modulo + accion; no solo permisos globales.
+- La whitelist global se administra en Superadmin, acepta IP/CIDR y se aplica a login, refresh, requests autenticados y WebSocket.
+- `superadmin` queda exento de la whitelist como acceso de emergencia, pero siempre requiere contraseña válida y su 2FA si lo activó.
+- La IP de seguridad debe salir de `request.client` después del proxy confiable; Nginx sobrescribe `X-Forwarded-For` y el backend Docker sólo publica su puerto en loopback.
 
 Helpers clave en `app.core.scope`:
 
@@ -93,6 +96,40 @@ Helpers clave en `app.core.scope`:
 - Disponibilidad efectiva = `stock.cantidad - stock_reservado(producto, almacen)`.
 - Operaciones que consumen stock deben respetar reservas activas.
 - Reportes/stock detallado deben exponer fisico, reservado y disponible cuando aplique.
+- `stock.ubicacion` (`varchar(50)`, nullable) es la ubicacion fisica del producto por `producto_id + almacen_id` (estante/pasillo, texto libre). No es un evento: se fija con `PUT /inventory/productos/{id}/ubicacion` (upsert de la fila `stock`, permiso `inventario/editar`). Se expone en `/stock/detallado`, `/stock/exportar`, `/pos/catalogo` (usa el almacen principal de la sucursal) y en la hoja de conteo (`_conteo_to_response` la trae y ordena las lineas por ubicacion para armar ruta de picking).
+- El tab Ajustes usa el permiso compuesto `inventario|operaciones + stock_ajustar` tanto en frontend como backend; no debe limitarse por nombre de rol si un rol personalizado tiene el permiso.
+- Un ajuste manual puede incluir productos físicos sin fila previa de stock (existencia cero) y productos inactivos para regularizacion. Positivos exigen costo explicito; negativos validan disponibilidad efectiva y consumen FIFO.
+- El historial liviano de ajustes devuelve `total_items` sin incrustar el detalle. `GET /inventory/ajustes/{id}` siempre vuelve a validar acceso al almacen antes de exponer productos, costos o lotes.
+- Los ajustes son atomicos: se rechazan productos duplicados, valores no finitos, mas de 500 lineas o cantidades/costos fuera del rango de las columnas numericas.
+
+## Importacion Masiva De Productos
+
+- La plantilla oficial se descarga en `GET /inventory/productos/plantilla`; solo la hoja `Productos` se importa.
+- `codigo` y `nombre` son obligatorios por fila. El codigo es unico dentro de la cuenta: existente actualiza, nuevo crea.
+- En productos existentes, una celda opcional vacia conserva el valor actual. Para limpiar `categoria`, `proveedor`, `equivalencia_litros` o `precio_venta_minimo` se escribe `BORRAR`.
+- Categoria y proveedor deben existir en la misma cuenta; el proveedor debe estar activo. Datos desconocidos o invalidos rechazan esa fila sin convertir valores silenciosamente a cero.
+- La plantilla no carga stock fisico. Stock inicial o correcciones entran por compras, entradas, ajustes o conteos para preservar FIFO y trazabilidad.
+- `esta_activo=false` usa la politica central de estado: no elimina stock ni historial y se sincroniza por WebSocket dentro de la cuenta.
+- Limites: archivo `.xlsx`, 10 MB y 10.000 filas. Las filas validas se guardan aunque otras filas tengan errores, y el resultado informa ambos grupos.
+
+## Backups
+
+- El backup es general para todo el sistema y solo lo administra `superadmin`; no se genera uno por cuenta admin.
+- Programacion acordada: una ejecucion diaria a las 22:00 de Bolivia, con las 3 copias `.dump` locales mas recientes.
+- Google Drive usa OAuth de una cuenta Gmail dedicada y el scope limitado `drive.file`.
+- La copia externa `.fubackup` esta cifrada con AES-256-GCM e incluye PostgreSQL, imagenes de productos y manifiesto SHA-256.
+- Retencion Drive: union de 7 diarias, 4 semanales y 3 mensuales, sin subir duplicados por periodo (maximo teorico 14 archivos).
+- El refresh token se guarda cifrado con `SECRET_KEY`; `BACKUP_ENCRYPTION_KEY` debe conservarse fuera del servidor o las copias no podran recuperarse.
+- Configuracion y recuperacion: `backend_pos/docs/backup_google_drive.md`.
+
+## Imágenes De Productos
+
+- Las cargas de Inventario y Catálogo Maestro se normalizan a WebP sin metadatos, con máximo 1600 px por lado y 5 MB.
+- El archivo se identifica por el SHA-256 del WebP normalizado (`/static/productos/img-{hash}.webp`): cargar otra vez la misma imagen reutiliza la URL y no duplica almacenamiento.
+- Productos y catálogos pueden compartir esa URL. Al reemplazarla, el archivo anterior sólo se elimina cuando no queda ninguna referencia en `productos` ni `catalogo_productos`.
+- Los cambios de referencia y la limpieza se serializan con bloqueos transaccionales de PostgreSQL para evitar borrar una imagen mientras otra carga concurrente la reutiliza.
+- La biblioteca visual se consulta con `GET /catalog/imagenes` y permite buscar, previsualizar y reutilizar referencias desde Inventario y Catálogo Maestro. No expone imágenes privadas de productos legacy pertenecientes a otras cuentas.
+- `PUT /inventory/productos/{id}/imagen-existente` reutiliza una referencia sin copiar el archivo y conserva las mismas reglas de edición/propagación del catálogo común que una carga nueva.
 
 ## Presentaciones Y Precios
 
@@ -142,6 +179,7 @@ Helpers clave en `app.core.scope`:
 - Cache central: `frontend_pos/src/app/services/cache-invalidation.service.ts`.
 - No incluir scopes legacy `preparados`, `delivery`, `whatsapp` o `calculator`.
 - Para fechas negocio en frontend, no usar `toISOString().split('T')[0]`; formatear local con `getFullYear/getMonth/getDate`.
+- Los lectores por cámara comparten `frontend_pos/src/app/utils/barcode-camera.ts`: solicitan cámara trasera 1080p, activan enfoque/exposición/balance continuos cuando el hardware los soporta y permiten tocar la vista para reenfocar. Mantener alineados el diálogo compartido, el POS embebido y `/escanner`.
 
 ## WebSocket Y Sincronizacion
 
@@ -151,10 +189,30 @@ Helpers clave en `app.core.scope`:
 - No hacer polling si ya existe evento WebSocket confiable.
 - Eventos activos principales: ventas/caja, stock, solicitudes, clientes, usuarios/roles, maestros inventario, configuracion/precios e interadmin.
 
+## Cierre Operativo Para Vendedores
+
+- El cierre es por `cuenta_admin_id`; un admin no puede cerrar otros tenants.
+- Solo el rol exacto `admin` configura apagar ahora, horario semanal o reabrir. `admin` y `superadmin` nunca quedan bloqueados.
+- El estado se guarda en `configuracion_sistema` con clave `SYSTEM_SHUTDOWN:{cuenta_admin_id}`; no requiere una tabla paralela.
+- `app.modules.config.system_shutdown.assert_system_available` se ejecuta en autenticacion, refresh, requests autenticados y handshake WebSocket.
+- Un vendedor bloqueado recibe HTTP `423` con codigo `SYSTEM_SHUTDOWN`; el frontend limpia su sesion y muestra `/sistema-cerrado`.
+- El horario recurrente selecciona dias de operacion, hora de encendido y hora de apagado en `America/La_Paz`; fuera de esas ventanas el backend bloquea a vendedores. Soporta horarios que cruzan medianoche.
+- El evento tenant-safe `system_shutdown_updated` sincroniza navbar, configuracion y sesiones de vendedores.
+
+## Notas Y Tareas Operativas
+
+- El modulo vive en `backend_pos/app/modules/notes` y usa las tablas `notas` y `notas_historial`.
+- Cada nota pertenece a `cuenta_admin_id`; las personales solo son visibles para su autor y las compartidas para usuarios de la misma cuenta.
+- Tipos soportados: `informativa`, `tarea`, `entrega` y `seguimiento`. Estados: `pendiente`, `en_progreso`, `completada` y `cancelada`; el archivado es independiente.
+- El tipo técnico se conserva por compatibilidad, pero ya no se muestra en el formulario. Las notas pueden relacionarse con clientes, proveedores, productos o una referencia libre, y registrar condición de pago, monto, pago realizado y saldo calculado.
+- El permiso de pagina es `notas`. Administradores pueden compartir y asignar responsables; vendedores trabajan con notas propias y notas compartidas visibles.
+- Las fechas de limite/completado se persisten en UTC y se convierten a `America/La_Paz` en las respuestas.
+- Rutas frontend: `/admin/notas` y `/vendedor/notas`; API: `/notes`, `/notes/{id}`, `/notes/{id}/estado` y `/notes/{id}/history`.
+
 ## Produccion Y Docker
 
 - Compose activo: `backend_pos/docker-compose.yml`.
-- Backend en host: `http://127.0.0.1:9000`.
+- Backend en host: `http://127.0.0.1:9010` (el puerto `9000` está reservado para Saavedra Colors).
 - Frontend en host: `https://127.0.0.1:4300`.
 - DB y pgAdmin no exponen puertos host por defecto.
 - Backend dentro de Docker usa `db:5432`.

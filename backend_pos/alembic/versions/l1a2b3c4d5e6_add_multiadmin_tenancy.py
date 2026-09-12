@@ -128,7 +128,7 @@ def upgrade() -> None:
         SELECT a.sucursal_id,
                a.id,
                a.cuenta_admin_id,
-               (s.almacen_principal_id = a.id),
+               COALESCE(s.almacen_principal_id = a.id, false),
                a.esta_activo
         FROM almacenes a
         JOIN sucursales s ON s.id = a.sucursal_id

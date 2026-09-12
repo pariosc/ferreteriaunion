@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, Any, Literal
 from uuid import UUID
 from datetime import datetime
@@ -122,10 +122,37 @@ class Proveedor(ProveedorBase):
     class Config:
         from_attributes = True
 
+class UbicacionBase(BaseModel):
+    nombre: str
+    prioridad: int = 0
+
+class UbicacionCreate(UbicacionBase):
+    pass
+
+class UbicacionUpdate(BaseModel):
+    nombre: Optional[str] = None
+    prioridad: Optional[int] = None
+    esta_activo: Optional[bool] = None
+
+class Ubicacion(UbicacionBase):
+    id: UUID
+    almacen_id: UUID
+    esta_activo: bool
+    class Config:
+        from_attributes = True
+
+class StockUbicacionOut(BaseModel):
+    ubicacion_id: UUID
+    nombre: str
+    prioridad: int
+    cantidad: Decimal
+
 class ProductoBase(BaseModel):
     cuenta_admin_id: Optional[UUID] = None
+    catalogo_producto_id: Optional[UUID] = None
     codigo: str
     nombre: str
+    marca: Optional[str] = None
     color: Optional[str] = "#E8000E"
     categoria_id: Optional[UUID] = None
     proveedor_id: Optional[UUID] = None
@@ -252,6 +279,7 @@ class ProductoUpdate(BaseModel):
     codigo: Optional[str] = None
     codigo_barras: Optional[str] = None
     nombre: Optional[str] = None
+    marca: Optional[str] = None
     categoria_id: Optional[UUID] = None
     proveedor_id: Optional[UUID] = None
     precio_compra: Optional[Decimal] = None
@@ -268,6 +296,23 @@ class ProductoUpdate(BaseModel):
     esta_activo: Optional[bool] = None
     imagen_url: Optional[str] = None
     componentes_venta: Optional[list[ProductoComponenteVentaCreate]] = None
+
+
+class ProductoImagenExistenteRequest(BaseModel):
+    imagen_url: Optional[str] = Field(default=None, max_length=500)
+
+
+class CatalogoProductoResumen(BaseModel):
+    id: UUID
+    nombre: str
+    marca: Optional[str] = None
+    descripcion: Optional[str] = None
+    codigo_barras_global: Optional[str] = None
+    imagen_url: Optional[str] = None
+    estado: str
+
+    class Config:
+        from_attributes = True
 
 class SugerenciaPedidoItem(BaseModel):
     producto_id: UUID
@@ -327,6 +372,7 @@ class Producto(ProductoBase):
     categoria: Optional[Categoria] = None
     componentes_venta: list[ProductoComponenteVenta] = []
     presentaciones: list[ProductoPresentacion] = []
+    catalogo_producto: Optional[CatalogoProductoResumen] = None
     creado_en: datetime
     class Config:
         from_attributes = True
@@ -424,12 +470,17 @@ class StockBase(BaseModel):
     producto_id: UUID
     almacen_id: UUID
     cantidad: Decimal
+    ubicacion: Optional[str] = None
 
 class StockCreate(StockBase):
     pass
 
 class StockUpdate(BaseModel):
     cantidad: Decimal
+
+class StockUbicacionUpdate(BaseModel):
+    almacen_id: UUID
+    ubicacion: Optional[str] = None
 
 class Stock(StockBase):
     id: UUID
@@ -458,6 +509,7 @@ class CompraDetalleBase(BaseModel):
     cantidad_presentacion: Optional[Decimal] = None
     factor_unidad_base_snapshot: Optional[Decimal] = None
     precio_unitario: Decimal
+    ubicacion_id: Optional[UUID] = None
 
 class CompraDetalleCreate(CompraDetalleBase):
     pass
@@ -538,6 +590,7 @@ class MovimientoStockCreate(BaseModel):
     nota: Optional[str] = None
     actualizar_precios_producto: bool = False
     crear_lote: bool = False
+    ubicacion_id: Optional[UUID] = None
 
 class MovimientoStock(MovimientoStockBase):
     id: UUID
@@ -618,6 +671,7 @@ class EntradaBulkItem(BaseModel):
     nota: Optional[str] = None
     actualizar_precios: bool = False
     crear_lote: bool = False
+    ubicacion_id: Optional[UUID] = None
 
 class EntradaBulkCreate(BaseModel):
     almacen_id: UUID
@@ -630,6 +684,7 @@ class SalidaBulkItem(BaseModel):
     producto_id: UUID
     cantidad: Decimal
     razon: str
+    ubicacion_id: Optional[UUID] = None
 
 class SalidaBulkCreate(BaseModel):
     almacen_id: UUID
@@ -722,6 +777,18 @@ class ActualizarPreciosRequest(BaseModel):
     aplicar_porcentaje: Optional[Decimal] = None  # Porcentaje de aumento (ej: 5 para +5%, -3 para -3%)
 
 
+class CentroPrecioUpdateItem(BaseModel):
+    sucursal_id: UUID
+    presentacion_id: UUID
+    precio_venta: Decimal
+    precio_minimo: Optional[Decimal] = None
+    esta_activo: bool = True
+
+
+class CentroPreciosUpdateRequest(BaseModel):
+    items: list[CentroPrecioUpdateItem]
+
+
 class ConteoFisicoCreate(BaseModel):
     almacen_id: UUID
     incluir_sin_stock: bool = False
@@ -732,6 +799,7 @@ class ConteoFisicoDetalleUpdate(BaseModel):
     presentacion_id: Optional[UUID] = None
     cantidad_presentacion: Optional[Decimal] = None
     costo_unitario: Optional[Decimal] = None
+    desglose_ubicaciones: Optional[dict[UUID, Decimal]] = None
 
 class ConteoFisicoGuardarLineas(BaseModel):
     lineas: list[ConteoFisicoDetalleUpdate]
@@ -747,14 +815,22 @@ class ConteoFisicoDetalleItem(BaseModel):
     producto_nombre: str = ""
     producto_codigo: str = ""
     producto_unidad: str = ""
+    ubicacion: Optional[str] = None
     presentacion_id: Optional[UUID] = None
     presentacion_nombre_snapshot: Optional[str] = None
     factor_unidad_base_snapshot: Optional[Decimal] = None
     cantidad_presentacion: Optional[Decimal] = None
     stock_sistema: Decimal
+    stock_actual: Decimal = Decimal("0")
+    stock_lotes: Decimal = Decimal("0")
+    diferencia_stock_lotes: Decimal = Decimal("0")
+    total_lotes: int = 0
     cantidad_contada: Optional[Decimal] = None
     diferencia: Optional[Decimal] = None
     costo_unitario: Optional[Decimal] = None
+    costo_sugerido: Optional[Decimal] = None
+    costo_sugerido_origen: Optional[str] = None
+    desglose_ubicaciones: Optional[dict[UUID, Decimal]] = None
     class Config:
         from_attributes = True
 
@@ -780,6 +856,7 @@ class ConteoFisicoResponse(BaseModel):
     total_contados: int = 0
     total_sobrantes: Decimal = Decimal("0")
     total_faltantes: Decimal = Decimal("0")
+    total_inconsistencias_lotes: int = 0
     detalles: list[ConteoFisicoDetalleItem] = []
     class Config:
         from_attributes = True
@@ -849,6 +926,7 @@ class AjusteInventarioResponse(BaseModel):
     estado: str
     creado_en: datetime
     confirmado_en: Optional[datetime] = None
+    total_items: int = 0
     items: list[AjusteInventarioItemResponse] = []
     class Config:
         from_attributes = True

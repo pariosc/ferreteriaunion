@@ -134,7 +134,7 @@
             <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
               [attr.data-product-id]="p.id">
               <span class="sug-codigo">{{ p.codigo }}</span>
-              <span class="sug-nombre">{{ p.nombre }}</span>
+              <span class="sug-nombre">{{ p.nombre }}<small *ngIf="p.esta_activo === false"> · Inactivo (regularización)</small></span>
             </button>
           </div>
         </div>
@@ -295,7 +295,7 @@
             <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
               [attr.data-product-id]="p.id">
               <span class="sug-codigo">{{ p.codigo }}</span>
-              <span class="sug-nombre">{{ p.nombre }}</span>
+              <span class="sug-nombre">{{ p.nombre }}<small *ngIf="p.esta_activo === false"> · Inactivo (regularización)</small></span>
             </button>
           </div>
         </div>
@@ -441,7 +441,7 @@
             <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
               [attr.data-product-id]="p.id">
               <span class="sug-codigo">{{ p.codigo }}</span>
-              <span class="sug-nombre">{{ p.nombre }}</span>
+              <span class="sug-nombre">{{ p.nombre }}<small *ngIf="p.esta_activo === false"> · Inactivo (regularización)</small></span>
             </button>
           </div>
         </div>

@@ -41,7 +41,9 @@ class ProductPresentationTests(unittest.TestCase):
         self.assertIn('@router.post("/sucursal-productos"', router)
         self.assertIn('@router.post("/sucursal-presentacion-precios"', router)
         self.assertIn('catalogo_actualizado', router)
-        self.assertIn('precio_actualizado', router)
+        self.assertIn('precios_actualizados', router)
+        self.assertIn('_guardar_precio_presentacion', router)
+        self.assertIn('HistorialPrecioPresentacion', router)
         self.assertIn('_require_module_action(current_user, ["inventario"], "editar"', router)
 
     def test_legacy_factor_is_inverted_for_legacy_sale_presentation(self):

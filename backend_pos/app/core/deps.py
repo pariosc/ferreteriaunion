@@ -9,13 +9,18 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.modules.auth.models import Usuario, Rol, CuentaAdmin
 from app.core.audit import set_current_user
-from app.core.security_policy import token_esta_invalidado
+from app.core.security_policy import token_esta_invalidado, validar_ip_usuario
 
 
 security = HTTPBearer()
 
 
-def _decode_user_from_token(token: str, db: Session, request: Request | None = None) -> Usuario:
+def _decode_user_from_token(
+    token: str,
+    db: Session,
+    request: Request | None = None,
+    client_host: str | None = None,
+) -> Usuario:
     from sqlalchemy.orm import selectinload
 
     credentials_exception = HTTPException(
@@ -56,6 +61,10 @@ def _decode_user_from_token(token: str, db: Session, request: Request | None = N
     if usuario.cuenta_admin_id and usuario.cuenta_admin and usuario.cuenta_admin.esta_activo is False:
         raise HTTPException(status_code=403, detail="La cuenta administradora está suspendida")
 
+    request_host = request.client.host if request and request.client else client_host
+    if request_host is not None:
+        validar_ip_usuario(db, usuario, request_host)
+
     # Kill switch server-side: el superadmin pudo invalidar las sesiones del usuario.
     if token_esta_invalidado(db, usuario.id, token_iat):
         raise HTTPException(
@@ -71,6 +80,11 @@ def _decode_user_from_token(token: str, db: Session, request: Request | None = N
         if is_device_revoked(db, usuario.id, client_host, request.headers.get("user-agent", "")):
             raise HTTPException(status_code=401, detail="Dispositivo desvinculado. Inicie sesion nuevamente.")
 
+    # Cierre operativo por cuenta: los administradores conservan acceso para
+    # reabrir el sistema, mientras los vendedores quedan bloqueados en backend.
+    from app.modules.config.system_shutdown import assert_system_available
+    assert_system_available(db, usuario)
+
     set_current_user(str(usuario.id))
     return usuario
 
@@ -83,8 +97,8 @@ def get_current_user(
     return _decode_user_from_token(credentials.credentials, db, request)
 
 
-def get_current_user_from_token(token: str, db: Session) -> Usuario:
-    return _decode_user_from_token(token, db)
+def get_current_user_from_token(token: str, db: Session, client_host: str | None = None) -> Usuario:
+    return _decode_user_from_token(token, db, client_host=client_host)
 
 
 def get_current_active_user(current_user: Usuario = Depends(get_current_user)) -> Usuario:

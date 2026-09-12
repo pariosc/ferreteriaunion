@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: str = "http://localhost:4300,http://127.0.0.1:4300"
     ENABLE_DB_RESTORE: bool = False
     BACKUP_ALLOWED_ROOTS: str = "/app/backups"
+    BACKUP_PRODUCT_IMAGES_DIR: str = "/app/app/static/productos"
+    BACKUP_ENCRYPTION_KEY: str = ""
+    BACKUP_RESTORE_MAX_BYTES: int = 2 * 1024 * 1024 * 1024
+    GOOGLE_DRIVE_CLIENT_ID: str = ""
+    GOOGLE_DRIVE_CLIENT_SECRET: str = ""
+    GOOGLE_DRIVE_REDIRECT_URI: str = ""
 
     @property
     def docs_enabled(self) -> bool:

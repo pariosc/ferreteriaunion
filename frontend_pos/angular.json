@@ -31,7 +31,8 @@
               "core-js",
               "raf",
               "rgbcolor",
-              "html2canvas"
+              "html2canvas",
+              "jsbarcode"
             ],
             "assets": [
               {
@@ -61,8 +62,8 @@
                 },
                 {
                   "type": "anyComponentStyle",
-                  "maximumWarning": "60kB",
-                  "maximumError": "65kB"
+                  "maximumWarning": "68kB",
+                  "maximumError": "72kB"
                 }
               ],
               "outputHashing": "all",

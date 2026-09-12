@@ -17,7 +17,7 @@ from app.modules.auth import models, schemas
 from app.modules.inventory.models import Sucursal
 from app.modules.superadmin.security_devices import register_login_device
 from app.core.scope import assert_cuenta_admin_access, assert_superadmin, is_admin, is_superadmin, require_user_cuenta_admin
-from app.core.security_policy import get_security_config, ip_permitida, validar_password
+from app.core.security_policy import get_security_config, ip_permitida, validar_ip_usuario, validar_password
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -132,7 +132,25 @@ def login(
     # Whitelist de IPs (si está configurada). El superadmin queda exento para
     # poder corregir una whitelist mal puesta.
     if not is_superadmin(user) and not ip_permitida(security_cfg, client_host):
+        try:
+            from app.core.audit import LogAuditoria
+
+            db.add(LogAuditoria(
+                usuario_id=user.id,
+                accion="BLOCK",
+                tabla_afectada="auth",
+                registro_id=str(user.id),
+                datos_nuevos={"evento": "whitelist_denied", "usuario": user.nombre_usuario},
+                ip_origen=client_host,
+            ))
+            db.commit()
+        except Exception:
+            # La auditoría no debe convertir un rechazo de seguridad en error 500.
+            db.rollback()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acceso no permitido desde esta dirección IP.")
+
+    from app.modules.config.system_shutdown import assert_system_available
+    assert_system_available(db, user)
 
     if user.totp_habilitado:
         if not totp_codigo:
@@ -198,7 +216,7 @@ def login(
 
 
 @router.post("/refresh")
-def refresh_token(body: dict, db: Session = Depends(get_db)):
+def refresh_token(request: Request, body: dict, db: Session = Depends(get_db)):
     token = body.get("refresh_token")
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token requerido")
@@ -221,6 +239,12 @@ def refresh_token(body: dict, db: Session = Depends(get_db)):
         cuenta = db.query(models.CuentaAdmin).filter(models.CuentaAdmin.id == user.cuenta_admin_id).first()
         if cuenta and cuenta.esta_activo is False:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="La cuenta administradora está suspendida")
+
+    from app.modules.config.system_shutdown import assert_system_available
+    assert_system_available(db, user)
+
+    client_host = request.client.host if request.client else None
+    validar_ip_usuario(db, user, client_host)
 
     from app.core.security_policy import token_esta_invalidado
     if token_esta_invalidado(db, user.id, payload.get("iat")):

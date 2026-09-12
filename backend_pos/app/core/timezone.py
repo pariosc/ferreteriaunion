@@ -23,6 +23,25 @@ def local_day_to_utc_range(value: str | date) -> tuple[datetime, datetime]:
     )
 
 
+def local_period_to_dates(period: str, ref: date | None = None) -> tuple[date, date]:
+    """Traduce un periodo de negocio (today|week|month|year) a un rango de fechas
+    locales [desde, hasta] inclusivo, usando la semana que empieza el lunes.
+
+    Fuente unica de verdad para dashboard y reportes; evita que el frontend
+    recalcule fechas con semantica divergente.
+    """
+    today = ref or datetime.now(TZ).date()
+    if period == "today":
+        start = today
+    elif period == "week":
+        start = today - timedelta(days=today.weekday())
+    elif period == "year":
+        start = today.replace(month=1, day=1)
+    else:  # month (default)
+        start = today.replace(day=1)
+    return start, today
+
+
 def utc_to_local_iso(value: datetime | None) -> str | None:
     if value is None:
         return None

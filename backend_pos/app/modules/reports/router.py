@@ -10,7 +10,7 @@ from app.modules.reports import schemas as report_schemas
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_almacen_access, assert_cuenta_admin_access, assert_sucursal_access, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
-from app.core.timezone import local_day_to_utc_range as _local_day_to_utc_range, utc_to_local_date
+from app.core.timezone import local_day_to_utc_range as _local_day_to_utc_range, local_period_to_dates, utc_to_local_date
 from app.modules.interadmin.reservas import stock_reservado
 from app.modules.auth.models import Usuario
 from app.modules.sales.models import Venta, DetalleVenta, SesionCaja, Cliente, Devolucion, PagoVenta
@@ -654,8 +654,9 @@ def reporte_clientes_inactivos(
 
 @router.get("/vendedores", response_model=report_schemas.ReporteVendedoresResponse)
 def reporte_vendedores(
-    desde: date,
-    hasta: date,
+    desde: Optional[date] = None,
+    hasta: Optional[date] = None,
+    period: Optional[str] = Query(default=None, pattern="^(today|week|month|year)$"),
     sucursal_id: Optional[UUID] = None,
     almacen_id: Optional[UUID] = None,
     top_n: int = 50,
@@ -663,8 +664,14 @@ def reporte_vendedores(
     current_user: Usuario = Depends(get_current_user),
 ):
     _require_any_perm(current_user, ["reportes"], "No autorizado: reportes")
+    from fastapi import HTTPException
+    # `period` (semantica de negocio compartida con el dashboard) tiene prioridad
+    # sobre desde/hasta explicitos para evitar recalculo divergente en el frontend.
+    if period:
+        desde, hasta = local_period_to_dates(period)
+    if desde is None or hasta is None:
+        raise HTTPException(status_code=400, detail="Se requiere 'period' o el par 'desde'/'hasta'")
     if desde > hasta:
-        from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="'desde' no puede ser mayor que 'hasta'")
     almacen_ids = _scoped_almacen_ids(db, current_user, sucursal_id, almacen_id)
     if not almacen_ids:
@@ -673,10 +680,13 @@ def reporte_vendedores(
     start_utc, _ = _local_day_to_utc_range(desde)
     _, end_utc = _local_day_to_utc_range(hasta)
 
+    # ventas_bs / ganancia_bs se reportan NETOS de devoluciones no anuladas
+    # (imputadas al vendedor y fecha de la venta), en unidades base -> coherente
+    # con el dashboard y /reports/margen-por-producto.
     rows = db.execute(text("""
         WITH sale_profit AS (
             SELECT v.id, v.usuario_id, v.total,
-                   COALESCE(SUM((dv.precio_unitario - dv.costo_unitario) * dv.cantidad), 0) AS ganancia
+                   COALESCE(SUM(dv.subtotal - (dv.costo_unitario * COALESCE(dv.cantidad_base, dv.cantidad))), 0) AS ganancia_bruta
             FROM ventas v
             JOIN detalle_ventas dv ON dv.venta_id = v.id
             WHERE v.anulada = FALSE
@@ -684,12 +694,30 @@ def reporte_vendedores(
               AND v.creado_en < :end
               AND v.almacen_id = ANY(:almacen_ids)
             GROUP BY v.id, v.usuario_id, v.total
+        ),
+        dev AS (
+            SELECT d.venta_id,
+                   COALESCE(SUM(d.total), 0) AS refund,
+                   COALESCE(SUM((
+                       SELECT SUM(dl.cantidad * dl.costo_unitario)
+                       FROM devolucion_lotes dl
+                       WHERE dl.devolucion_id = d.id
+                   )), 0) AS costo_devuelto
+            FROM devoluciones d
+            JOIN ventas v ON v.id = d.venta_id
+            WHERE d.anulada = FALSE AND v.anulada = FALSE
+              AND v.creado_en >= :start
+              AND v.creado_en < :end
+              AND v.almacen_id = ANY(:almacen_ids)
+            GROUP BY d.venta_id
         )
         SELECT u.id AS vendedor_id, COALESCE(u.nombre_completo, u.nombre_usuario) AS vendedor_nombre,
-               COUNT(sp.id) AS tickets, COALESCE(SUM(sp.total), 0) AS ventas_bs,
-               COALESCE(SUM(sp.ganancia), 0) AS ganancia_bs
+               COUNT(sp.id) AS tickets,
+               COALESCE(SUM(sp.total - COALESCE(dev.refund, 0)), 0) AS ventas_bs,
+               COALESCE(SUM(sp.ganancia_bruta - (COALESCE(dev.refund, 0) - COALESCE(dev.costo_devuelto, 0))), 0) AS ganancia_bs
         FROM sale_profit sp
         JOIN usuarios u ON u.id = sp.usuario_id
+        LEFT JOIN dev ON dev.venta_id = sp.id
         GROUP BY u.id, u.nombre_completo, u.nombre_usuario
         ORDER BY ventas_bs DESC
         LIMIT :top_n

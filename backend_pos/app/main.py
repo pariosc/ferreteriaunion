@@ -32,6 +32,8 @@ from app.modules.scanner.router import router as scanner_router
 from app.modules.requests.router import router as requests_router
 from app.modules.interadmin.router import router as interadmin_router
 from app.modules.superadmin.router import router as superadmin_router
+from app.modules.catalog.router import router as catalog_router
+from app.modules.notes.router import router as notes_router
 from app.core.audit import setup_audit, reset_current_user, set_current_ip
 from app.core.database import SessionLocal
 from app.core.deps import get_current_user_from_token
@@ -93,13 +95,13 @@ os.makedirs(static_dir, exist_ok=True)
 app.mount("/static/productos", StaticFilesCached(directory=static_dir), name="productos")
 
 # ── WEBSOCKET PARA TIEMPO REAL ────────────────────
-def _resolve_ws_user_info(token: str) -> dict:
+def _resolve_ws_user_info(token: str, client_host: str | None) -> dict:
     """Valida el token y arma user_info. Se ejecuta en threadpool: hace
     consultas sincronas a la DB (selectinload de rol/permisos/sucursal) y no
     debe correr en el event loop, que es unico (un solo worker de uvicorn)."""
     db = SessionLocal()
     try:
-        user = get_current_user_from_token(token, db)
+        user = get_current_user_from_token(token, db, client_host=client_host)
         rol_nombre = (user.rol.nombre or '') if user.rol else ''
         return {
             'user_id': str(user.id),
@@ -122,7 +124,8 @@ async def websocket_endpoint(websocket: WebSocket):
         return
 
     try:
-        user_info = await run_in_threadpool(_resolve_ws_user_info, token)
+        client_host = websocket.client.host if websocket.client else None
+        user_info = await run_in_threadpool(_resolve_ws_user_info, token, client_host)
     except Exception:
         await websocket.close(code=1008)
         return
@@ -148,6 +151,8 @@ app.include_router(scanner_router)
 app.include_router(requests_router)
 app.include_router(interadmin_router)
 app.include_router(superadmin_router)
+app.include_router(catalog_router)
+app.include_router(notes_router)
 
 # ── ENDPOINTS BASE ─────────────────────────────────
 @app.get("/", tags=["Health Check"])

@@ -327,12 +327,41 @@
   .sync-btn,
   .noti-btn,
   .request-nav-btn,
+  .shutdown-nav-btn,
   .user-btn {
     position: relative;
     width: 38px;
     height: 38px;
     background: var(--fu-surface-3) !important;
     border: 1px solid var(--fu-border) !important;
+  }
+
+  .shutdown-nav-btn {
+    position: relative;
+    color: var(--fu-text-secondary) !important;
+  }
+
+  .shutdown-nav-btn.is-scheduled {
+    color: var(--fu-warning) !important;
+    background: var(--fu-warning-soft) !important;
+    border-color: rgba(229, 164, 58, .34) !important;
+  }
+
+  .shutdown-nav-btn.is-closed {
+    color: var(--fu-danger) !important;
+    background: var(--fu-danger-soft) !important;
+    border-color: rgba(239, 83, 80, .38) !important;
+  }
+
+  .shutdown-state-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 7px;
+    height: 7px;
+    border-radius: var(--fu-radius-pill);
+    background: currentColor;
+    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
   }
 
   .noti-badge,

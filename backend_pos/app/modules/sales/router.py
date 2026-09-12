@@ -167,6 +167,7 @@ def _build_pos_item_values(db: Session, session: models.PosSession, data, produc
         "producto_principal_id": producto_principal_id,
         "componente_desemparejado": getattr(data, "componente_desemparejado", False) or False,
         "line_id": getattr(data, "line_id", None),
+        "ubicacion_id": getattr(data, "ubicacion_id", None),
     }
 
 
@@ -186,25 +187,6 @@ def _check_pos_version(session: models.PosSession, version: Optional[int]):
 def _touch_pos_session(session: models.PosSession):
     session.version = (session.version or 0) + 1
     session.actualizado_en = utc_now()
-
-
-def _get_precio_minimo_efectivo(producto: inv_models.Producto, db: Session) -> Decimal:
-    minimo_via_margen = Decimal("0")
-    if producto.margen_minimo_porcentaje and producto.margen_minimo_porcentaje > 0:
-        minimo_via_margen = (Decimal(str(producto.precio_compra)) * (Decimal("1") + Decimal(str(producto.margen_minimo_porcentaje)) / Decimal("100"))).quantize(Decimal("0.01"))
-    else:
-        global_margen = db.query(ConfiguracionSistema).filter(
-            ConfiguracionSistema.clave == "MARGEN_MINIMO_GLOBAL_PORCENTAJE"
-        ).first()
-        if global_margen and global_margen.valor:
-            pct = Decimal(str(global_margen.valor))
-            if pct > 0:
-                minimo_via_margen = (Decimal(str(producto.precio_compra)) * (Decimal("1") + pct / Decimal("100"))).quantize(Decimal("0.01"))
-
-    minimo_manual = producto.precio_venta_minimo or Decimal("0")
-    if minimo_via_margen > minimo_manual:
-        return minimo_via_margen
-    return minimo_manual
 
 
 def _get_descuento_maximo(db: Session) -> Decimal:
@@ -230,14 +212,34 @@ def _validar_descuento_maximo(descuento: Decimal, descuento_tipo: str, total_bru
             raise HTTPException(status_code=400, detail=f"El descuento máximo permitido es {max_pct}% (Bs {total_bruto * max_pct / Decimal('100'):,.2f})")
 
 
-def _validar_precio_minimo_item(producto: inv_models.Producto, precio_unitario: Decimal, db: Session):
-    minimo = _get_precio_minimo_efectivo(producto, db)
-    if minimo <= 0:
-        return
-    if precio_unitario < minimo:
+def _validar_precio_vigente_item(
+    db: Session,
+    session: models.PosSession,
+    item: models.PosSessionItem,
+    *,
+    validar_minimo: bool = True,
+) -> None:
+    detalle = schemas.DetalleVentaCreate(
+        producto_id=item.producto_id,
+        presentacion_id=item.presentacion_id,
+        cantidad=item.cantidad,
+        precio_unitario=item.precio_unitario,
+        subtotal=item.subtotal,
+    )
+    producto, presentacion, precio_vigente, minimo = crud._resolver_item_comercial(
+        db, detalle, session.sucursal_id
+    )
+    precio_carrito = Decimal(str(item.precio_unitario or 0)).quantize(Decimal("0.01"))
+    precio_vigente = Decimal(str(precio_vigente)).quantize(Decimal("0.01"))
+    if precio_carrito != precio_vigente:
+        raise HTTPException(
+            status_code=409,
+            detail=f"El precio de '{producto.nombre} · {presentacion.nombre}' cambió a Bs {float(precio_vigente):,.2f}. Actualice el carrito",
+        )
+    if validar_minimo and minimo is not None and precio_carrito < Decimal(str(minimo)):
         raise HTTPException(
             status_code=400,
-            detail=f"El precio de '{producto.nombre}' no puede ser menor a Bs {float(minimo):,.2f} (precio mínimo permitido)"
+            detail=f"El precio de '{producto.nombre} · {presentacion.nombre}' no puede ser menor a Bs {float(minimo):,.2f}",
         )
 
 
@@ -356,6 +358,7 @@ def actualizar_pos_session_item(
             producto_principal_id=values.get("producto_principal_id", item.producto_principal_id),
             componente_desemparejado=values.get("componente_desemparejado", item.componente_desemparejado),
             line_id=item.line_id,
+            ubicacion_id=values.get("ubicacion_id", item.ubicacion_id),
             precio_unitario=item.precio_unitario,
             subtotal=item.subtotal,
         )
@@ -499,9 +502,14 @@ def cobrar_pos_session(
 
     if not is_admin(current_user):
         _validar_descuento_maximo(descuento, session.descuento_tipo or "bs", total_bruto, db)
-        for item in session.items:
-            producto = _assert_pos_catalog_item(db, session, item.producto_id, item.producto_principal_id)
-            _validar_precio_minimo_item(producto, item.precio_unitario, db)
+    for item in session.items:
+        _assert_pos_catalog_item(db, session, item.producto_id, item.producto_principal_id)
+        _validar_precio_vigente_item(
+            db,
+            session,
+            item,
+            validar_minimo=not is_admin(current_user),
+        )
 
     total = total_bruto
     if descuento > 0:
@@ -543,6 +551,7 @@ def cobrar_pos_session(
                 es_componente_auto=item.es_componente_auto or False,
                 producto_principal_id=item.producto_principal_id,
                 componente_desemparejado=item.componente_desemparejado or False,
+                ubicacion_id=item.ubicacion_id,
             )
             for item in session.items
         ],
@@ -599,6 +608,11 @@ def _pos_catalog_rows(db: Session, sucursal_id: UUID, barcode: str | None = None
         inv_models.ProductoPresentacion,
         inv_models.SucursalPresentacionPrecio,
         inv_models.Stock.cantidad.label("stock_base"),
+        inv_models.Stock.ubicacion.label("ubicacion"),
+    ).options(
+        selectinload(inv_models.Producto.catalogo_producto),
+        selectinload(inv_models.Producto.categoria),
+        selectinload(inv_models.Producto.componentes_venta).selectinload(inv_models.ProductoComponenteVenta.producto_componente),
     ).join(
         inv_models.SucursalProducto,
         inv_models.SucursalProducto.producto_id == inv_models.Producto.id,
@@ -628,19 +642,46 @@ def _pos_catalog_rows(db: Session, sucursal_id: UUID, barcode: str | None = None
 
 def _format_pos_catalog(db: Session, rows, almacen_id: UUID | None):
     productos = {}
-    for producto, presentacion, precio, stock_base in rows:
+    for producto, presentacion, precio, stock_base, ubicacion in rows:
         producto_key = str(producto.id)
         entry = productos.get(producto_key)
         if entry is None:
             fisico = Decimal(str(stock_base or 0))
             reservado = stock_reservado(db, producto.id, almacen_id) if almacen_id else Decimal("0")
             disponible = max(Decimal("0"), fisico - reservado)
+            catalogo = producto.catalogo_producto
+            categoria = producto.categoria
             entry = {
                 "id": producto_key,
+                "catalogo_producto_id": str(producto.catalogo_producto_id) if producto.catalogo_producto_id else None,
                 "codigo": producto.codigo,
-                "nombre": producto.nombre,
-                "imagen_url": producto.imagen_url,
+                "codigo_barras": producto.codigo_barras,
+                "nombre": catalogo.nombre if catalogo else producto.nombre,
+                "marca": catalogo.marca if catalogo else None,
+                "descripcion": catalogo.descripcion if catalogo else None,
+                "imagen_url": catalogo.imagen_url if catalogo else producto.imagen_url,
+                "categoria_id": str(producto.categoria_id) if producto.categoria_id else None,
+                "categoria": categoria.nombre if categoria else "Sin categoría",
+                "categoria_tipo_uso": categoria.tipo_uso if categoria else None,
+                "color_pastel": categoria.color_pastel if categoria else None,
                 "unidad_base": producto.unidad or "unidad",
+                "ubicacion": ubicacion or None,
+                "controlar_stock": bool(producto.controlar_stock),
+                "equivalencia_litros": float(producto.equivalencia_litros) if producto.equivalencia_litros is not None else None,
+                "usa_conversion": bool(producto.usa_conversion),
+                "unidad_venta": producto.unidad_venta or producto.unidad or "unidad",
+                "factor_conversion": float(producto.factor_conversion or 1),
+                "componentes_venta": [
+                    {
+                        "producto_componente_id": str(componente.producto_componente_id),
+                        "producto_componente_nombre": componente.producto_componente_nombre,
+                        "producto_componente_codigo": componente.producto_componente_codigo,
+                        "cantidad_por_unidad": float(componente.cantidad_por_unidad),
+                        "esta_activo": bool(componente.esta_activo),
+                    }
+                    for componente in producto.componentes_venta
+                    if componente.esta_activo
+                ],
                 # Compatibilidad: stock_base pasa a representar stock vendible.
                 "stock_base": float(disponible),
                 "stock_fisico_base": float(fisico),

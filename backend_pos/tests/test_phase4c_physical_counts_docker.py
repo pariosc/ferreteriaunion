@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 import unittest
@@ -28,8 +29,8 @@ class HttpResponse:
 
 
 class RealHttpClient:
-    def __init__(self, base_url="http://127.0.0.1:8000"):
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, base_url=None):
+        self.base_url = (base_url or os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:8000")).rstrip("/")
 
     def request(self, method, path, headers=None, json_body=None):
         data = None
@@ -250,6 +251,14 @@ class Phase4CPhysicalCountsAndAdjustmentsDockerTests(unittest.TestCase):
         self._seed_lote(self.principal_a, self.prod_a, "100", "12", 2)
         self.assertEqual(self._stock(self.principal_a), Decimal("120"))
         conteo = self._crear_conteo(self.principal_a)
+        detalle = next(d for d in conteo["detalles"] if d["producto_id"] == str(self.prod_a.id))
+        self.assertEqual(Decimal(str(detalle["stock_actual"])), Decimal("120"))
+        self.assertEqual(Decimal(str(detalle["stock_lotes"])), Decimal("120"))
+        self.assertEqual(Decimal(str(detalle["diferencia_stock_lotes"])), Decimal("0"))
+        self.assertEqual(detalle["total_lotes"], 2)
+        self.assertEqual(Decimal(str(detalle["costo_sugerido"])), Decimal("11.67"))
+        self.assertEqual(detalle["costo_sugerido_origen"], "promedio ponderado de lotes")
+        self.assertEqual(conteo["total_inconsistencias_lotes"], 0)
         res = self._guardar_lineas(conteo["id"], [{"producto_id": str(self.prod_a.id), "cantidad_contada": "70"}])
         self.assertEqual(res.status_code, 200, res.text)
         res2 = self._completar(conteo["id"], motivo="merma")
@@ -294,6 +303,10 @@ class Phase4CPhysicalCountsAndAdjustmentsDockerTests(unittest.TestCase):
         self.assertIsNotNone(mov)
         self.assertEqual(mov.cantidad, Decimal("10"))
         self.assertEqual(mov.lote_item_id, nuevo.id)
+        lote_nuevo = self.db.query(models.Lote).filter(models.Lote.id == nuevo.lote_id).first()
+        self.assertIsNotNone(lote_nuevo)
+        self.assertEqual(lote_nuevo.numero_lote, mov.numero_operacion)
+        self.assertFalse(lote_nuevo.numero_lote.startswith("AJU-AJU-"))
         self.summary["positive_with_cost"] = "sobrante 10 con costo 15 => stock 110 y capa 10@15 + movimiento ajuste_entrada"
 
     def test_phase4c_snapshot_revalidation(self):
@@ -312,6 +325,11 @@ class Phase4CPhysicalCountsAndAdjustmentsDockerTests(unittest.TestCase):
         self._seed_lote(self.principal_a, self.prod_b, "40", "0.40", 1)
         self._set_stock(self.principal_a, self.prod_b, "100")
         conteo = self._crear_conteo(self.principal_a)
+        detalle = next(d for d in conteo["detalles"] if d["producto_id"] == str(self.prod_b.id))
+        self.assertEqual(Decimal(str(detalle["stock_actual"])), Decimal("100"))
+        self.assertEqual(Decimal(str(detalle["stock_lotes"])), Decimal("40"))
+        self.assertEqual(Decimal(str(detalle["diferencia_stock_lotes"])), Decimal("60"))
+        self.assertEqual(conteo["total_inconsistencias_lotes"], 1)
         res = self._guardar_lineas(conteo["id"], [{"producto_id": str(self.prod_b.id), "cantidad_contada": "50"}])
         self.assertEqual(res.status_code, 200, res.text)
         res2 = self._completar(conteo["id"], motivo="merma")
@@ -355,17 +373,33 @@ class Phase4CPhysicalCountsAndAdjustmentsDockerTests(unittest.TestCase):
         self.summary["idempotency"] = "confirmar dos veces => un solo efecto y un solo ajuste"
 
     def test_phase4c_tenant_and_vendor(self):
+        lote_b = self._seed_lote(self.principal_b, self.prod_tenant_b, "7", "3.50", 1)
+        lotes_visibles = self.client.get("/inventory/lotes", headers=self.h_admin_a)
+        self.assertEqual(lotes_visibles.status_code, 200, lotes_visibles.text)
+        self.assertNotIn(str(lote_b.lote_id), {lote["id"] for lote in lotes_visibles.json()})
+        lotes_producto_b = self.client.get(f"/inventory/productos/{self.prod_tenant_b.id}/lotes", headers=self.h_admin_a)
+        self.assertEqual(lotes_producto_b.status_code, 200, lotes_producto_b.text)
+        self.assertEqual(lotes_producto_b.json(), [])
         res = self.client.post("/inventory/conteos", headers=self.h_admin_a, json={"almacen_id": str(self.principal_b.id)})
         self.assertEqual(res.status_code, 403, res.text)
         res2 = self.client.post("/inventory/conteos", headers=self.h_admin_a, json={"almacen_id": str(self.principal_a.id), "incluir_sin_stock": True})
         self.assertEqual(res2.status_code, 201, res2.text)
         cid = res2.json()["id"]
+        for method, path, body in [
+            ("GET", f"/inventory/conteos/{cid}", None),
+            ("POST", f"/inventory/conteos/{cid}/iniciar", {"almacen_id": str(self.principal_a.id)}),
+            ("PUT", f"/inventory/conteos/{cid}/lineas", {"lineas": []}),
+            ("POST", f"/inventory/conteos/{cid}/anular", {}),
+        ]:
+            denied = self.client.request(method, path, headers=self.h_admin_b, json_body=body)
+            self.assertEqual(denied.status_code, 403, denied.text)
         res3 = self.client.post(f"/inventory/conteos/{cid}/iniciar", headers=self.h_admin_a, json={"almacen_id": str(self.principal_a.id), "incluir_sin_stock": True})
         self.assertEqual(res3.status_code, 200, res3.text)
+        self.assertNotIn(str(self.prod_tenant_b.id), {d["producto_id"] for d in res3.json()["detalles"]})
         res4 = self.client.put(f"/inventory/conteos/{cid}/lineas", headers=self.h_admin_a, json={"lineas": [{"producto_id": str(self.prod_tenant_b.id), "cantidad_contada": "5"}]})
         self.assertEqual(res4.status_code, 200, res4.text)
         res5 = self._completar(cid)
-        self.assertEqual(res5.status_code, 400, res5.text)
+        self.assertEqual(res5.status_code, 200, res5.text)
         res6 = self.client.post("/inventory/conteos", headers=self.h_vendor_a, json={"almacen_id": str(self.principal_a.id)})
         self.assertEqual(res6.status_code, 403, res6.text)
         res7 = self.client.post("/inventory/ajustes", headers=self.h_vendor_a, json={"almacen_id": str(self.principal_a.id), "motivo": "merma", "items": [{"producto_id": str(self.prod_a.id), "cantidad_base": "-5"}]})

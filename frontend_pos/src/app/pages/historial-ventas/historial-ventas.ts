@@ -401,6 +401,13 @@ ngOnInit() {
     return Math.max(0, Number(item?.cantidad || 0) - Number(item?.cantidad_devuelta || 0));
   }
 
+  /** Muestra cantidades con un máximo de dos decimales, sin ceros innecesarios. */
+  formatCantidad(value: any): string {
+    const numero = Number(value);
+    if (!Number.isFinite(numero)) return '-';
+    return numero.toFixed(2).replace(/\.?0+$/, '');
+  }
+
   subtotalDevuelto(item: any): number {
     return Number(item?.cantidad_devuelta || 0) * Number(item?.precio_unitario || 0);
   }

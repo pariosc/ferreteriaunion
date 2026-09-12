@@ -14,6 +14,7 @@ Cubre:
 Self-cleaning por prefijo QAHARD_. Restaura la config global en tearDown.
 """
 import json
+import os
 import time
 import unittest
 from uuid import uuid4
@@ -30,6 +31,7 @@ from app.core.database import SessionLocal
 from app.core.security import create_access_token, get_password_hash
 from app.core.seed import seed_permisos
 from app.modules.auth.models import CuentaAdmin, Rol, Usuario
+from app.modules.config.models import ConfiguracionSistema
 from app.modules.inventory.models import Sucursal
 
 
@@ -43,7 +45,8 @@ class HttpResponse:
 
 
 class RealHttpClient:
-    def __init__(self, base_url="http://127.0.0.1:8000"):
+    def __init__(self, base_url=None):
+        base_url = base_url or os.getenv("TEST_API_BASE_URL", "http://127.0.0.1:8000")
         self.base_url = base_url.rstrip("/")
 
     def request(self, method, path, headers=None, json_body=None, form_body=None):
@@ -73,6 +76,7 @@ class RealHttpClient:
 
 
 DEFAULT_SEC_CONFIG = {
+    "whitelist_habilitada": False,
     "whitelist_ips": [],
     "2fa_requerido": False,
     "politica_password": {
@@ -88,6 +92,12 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
 
     def setUp(self):
         self.db = SessionLocal()
+        security_row = self.db.query(ConfiguracionSistema).filter(
+            ConfiguracionSistema.clave == "SUPERADMIN_SECURITY_CONFIG"
+        ).first()
+        self.security_config_original = (
+            None if security_row is None else (security_row.valor, security_row.descripcion)
+        )
         seed_permisos(self.db)
         self.db.commit()
         self.prefix = f"QAHARD_{uuid4().hex[:8]}"
@@ -151,9 +161,26 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
 
     def _reset_config(self):
-        # Volver la config global a "sin fijar" (no un 60 explícito): valor NULL.
-        self.db.execute(text("UPDATE configuracion_sistema SET valor = NULL WHERE clave = 'SUPERADMIN_SECURITY_CONFIG'"))
-        self.db.execute(text("DELETE FROM configuracion_sistema WHERE clave LIKE 'SESSION_INVALID_BEFORE:%'"))
+        self.db.rollback()
+        row = self.db.query(ConfiguracionSistema).filter(
+            ConfiguracionSistema.clave == "SUPERADMIN_SECURITY_CONFIG"
+        ).first()
+        if self.security_config_original is None:
+            if row:
+                self.db.delete(row)
+        else:
+            valor, descripcion = self.security_config_original
+            if not row:
+                row = ConfiguracionSistema(clave="SUPERADMIN_SECURITY_CONFIG")
+                self.db.add(row)
+            row.valor = valor
+            row.descripcion = descripcion
+
+        usuarios_prueba = [self.superadmin, self.admin, self.dueno, self.plain]
+        claves_corte = [f"SESSION_INVALID_BEFORE:{usuario.id}" for usuario in usuarios_prueba]
+        self.db.query(ConfiguracionSistema).filter(
+            ConfiguracionSistema.clave.in_(claves_corte)
+        ).delete(synchronize_session=False)
         self.db.commit()
 
     def _cleanup(self):
@@ -191,13 +218,29 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
     # ---------- B: config de seguridad efectiva ----------
 
     def test_b_whitelist_ips_bloquea_no_superadmin(self):
-        self._set_config(whitelist_ips=["10.0.0.250"])  # no es la IP del contenedor
+        login_previo = self._login(self.admin.nombre_usuario, self.admin_pw)
+        self.assertEqual(login_previo.status_code, 200, login_previo.text)
+        self._set_config(whitelist_habilitada=True, whitelist_ips=["127.0.0.1/32"])
+        login_permitido = self._login(self.admin.nombre_usuario, self.admin_pw)
+        self.assertEqual(login_permitido.status_code, 200, login_permitido.text)
+        self._set_config(whitelist_habilitada=True, whitelist_ips=["10.0.0.250"])  # no es la IP del contenedor
         r_admin = self._login(self.admin.nombre_usuario, self.admin_pw)
         self.assertEqual(r_admin.status_code, 403, r_admin.text)
+        audit = self.db.execute(text(
+            "SELECT ip_origen FROM log_auditoria "
+            "WHERE registro_id = :rid AND datos_nuevos->>'evento' = 'whitelist_denied' "
+            "ORDER BY fecha DESC LIMIT 1"
+        ), {"rid": str(self.admin.id)}).first()
+        self.assertIsNotNone(audit, "el bloqueo por whitelist debe quedar auditado")
+        self.assertTrue(audit[0], "la auditoría debe conservar la IP bloqueada")
+        # También bloquea tokens ya emitidos y su renovación.
+        self.assertEqual(self.client.get("/auth/me", headers=self.h_admin).status_code, 403)
+        refresh = self.client.post("/auth/refresh", json={"refresh_token": login_previo.json()["refresh_token"]})
+        self.assertEqual(refresh.status_code, 403, refresh.text)
         # el superadmin queda exento para poder corregir la whitelist
         r_super = self.client.post("/auth/login", form={"username": self.superadmin.nombre_usuario, "password": "Whatever1!"})
         self.assertEqual(r_super.status_code, 200, r_super.text)
-        self.summary["B_whitelist"] = "IP fuera de whitelist -> admin 403, superadmin 200"
+        self.summary["B_whitelist"] = "CIDR permitido 200; IP fuera -> login/token/refresh admin 403; superadmin 200"
 
     def test_b_duracion_sesion_aplica_al_token(self):
         self._set_config(sesion_max_duracion=5)

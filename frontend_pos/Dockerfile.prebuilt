@@ -1,0 +1,21 @@
+# Empaqueta un dist de produccion ya compilado, sin descargar dependencias
+# dentro de Docker. Uso:
+# docker build -f frontend_pos/Dockerfile.prebuilt \
+#   --build-context web=frontend_pos/dist/frontend_pos/browser \
+#   -t ferreteria-union-frontend:2026-09-11 frontend_pos
+FROM nginx:alpine
+
+RUN apk add --no-cache openssl \
+    && mkdir -p /etc/nginx/certs \
+    && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+      -keyout /etc/nginx/certs/local.key \
+      -out /etc/nginx/certs/local.crt \
+      -subj "/CN=localhost" \
+      -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+COPY --from=web / /usr/share/nginx/html/
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 80
+EXPOSE 443
+CMD ["nginx", "-g", "daemon off;"]

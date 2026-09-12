@@ -16,17 +16,21 @@ export interface DashboardState {
   topProductsGanancia: ProductRanking[];
   topProveedoresVolumen: ProveedorRanking[];
   topProveedoresGanancia: ProveedorRanking[];
+  rentabilidadMarcas: { name: string; ventas: number; ganancia: number; margen: number; percentage: number }[];
   prevSales: number;
   currentSales: number;
   variationPercent: number;
   gananciaActual: number;
-  gananciaActualRaw?: number;
   metaGanancia: number;
   cumplimiento: number;
   sixMonthData: number[];
+  sixMonthLabels?: string[];
   operationalAlerts: DashboardAlert[];
   criticalProducts: CriticalProduct[];
   noRotationProducts: NoRotationProduct[];
+  inventoryValuation: { cost: number; sale: number };
+  reorderSummary: { items: number; estimatedCost: number };
+  paymentSummary: { method: string; total: number }[];
   cashStatus: CashStatus;
   recentEvents: RecentEvent[];
   branchPerformance: BranchPerformance[];
@@ -50,8 +54,16 @@ export class DashboardService {
     return this.http.put<void>(`${this.inventoryApi}/sucursales/${sucursalId}`, { meta_ganancia: metaGanancia });
   }
 
-  getVendedoresReport(desde: string, hasta: string, sucursalId?: string): Observable<VendedoresReportResponse> {
-    let params = new HttpParams().set('desde', desde).set('hasta', hasta).set('top_n', '20');
+  getVendedoresReport(
+    range: { period?: string; desde?: string; hasta?: string },
+    sucursalId?: string,
+  ): Observable<VendedoresReportResponse> {
+    let params = new HttpParams().set('top_n', '20');
+    if (range.period) {
+      params = params.set('period', range.period);
+    } else if (range.desde && range.hasta) {
+      params = params.set('desde', range.desde).set('hasta', range.hasta);
+    }
     if (sucursalId) params = params.set('sucursal_id', sucursalId);
     return this.http.get<VendedoresReportResponse>('/reports/vendedores', { params });
   }

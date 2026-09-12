@@ -105,7 +105,7 @@
               </div>
               <div class="backup-info">
                 <h4>Respaldos automáticos</h4>
-                <p>Guarda respaldos en una carpeta del equipo/servidor donde corre el backend. En Docker la ruta por defecto persistente es <code>/app/backups</code>.</p>
+                <p>Guarda un respaldo diario y conserva las 3 copias locales más recientes. Google Drive se administra desde el panel de Superadmin.</p>
 
                 <div class="backup-config-grid">
                   <label class="backup-switch">
@@ -126,10 +126,6 @@
                     Hora Bolivia
                     <input type="time" class="admin-password-input" [ngModel]="backupConfig().time" (ngModelChange)="backupConfig.update(c => ({...c, time: $event}))">
                   </label>
-                </div>
-
-                <div class="backup-days">
-                  <button *ngFor="let d of backupDays" type="button" [class.active]="backupConfig().days.includes(d.value)" (click)="toggleBackupDay(d.value)">{{ d.label }}</button>
                 </div>
 
                 <div class="backup-status server-time" *ngIf="backupConfig().server_time">
@@ -167,10 +163,10 @@
               </div>
               <div class="backup-info">
                 <h4>Restaurar desde Respaldo</h4>
-                <p>Carga un archivo .dump previamente descargado para restaurar la base de datos.</p>
+                <p>Carga un archivo .dump/.backup de base de datos o un .fubackup cifrado de Drive (base de datos + imágenes).</p>
                 <input type="password" class="admin-password-input" [(ngModel)]="restorePassword" placeholder="Contraseña de administrador">
                 <div class="restore-input-row">
-                  <input type="file" accept=".dump,.backup" (change)="onRestoreFileSelected($event)" #fileRestoreInput style="display:none">
+                  <input type="file" accept=".dump,.backup,.fubackup" (change)="onRestoreFileSelected($event)" #fileRestoreInput style="display:none">
                   <button class="btn-secondary" (click)="fileRestoreInput.click()" [disabled]="loadingRestore()">
                     <mat-icon>folder_open</mat-icon> Seleccionar archivo
                   </button>
@@ -215,7 +211,7 @@
             <div class="config-row">
               <div class="config-label">
                 <span class="label-text">Margen Mínimo Global</span>
-                <span class="label-hint">Porcentaje de margen mínimo sobre el precio de costo para todos los productos. 0 = sin límite. Se usa si el producto no tiene un margen propio definido.</span>
+                <span class="label-hint">Porcentaje usado para calcular el precio mínimo sugerido sobre el costo. El POS aplica únicamente el mínimo que se guarde por sucursal y presentación.</span>
               </div>
               <div class="config-control">
                 <input type="number" class="form-input" style="width:120px" step="0.1" min="0"
@@ -225,11 +221,42 @@
               </div>
             </div>
 
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Margen Objetivo para Precios Sugeridos</span>
+                <span class="label-hint">Recargo deseado sobre el costo referencial vivo. Si es menor que el margen mínimo del producto, prevalece el mínimo.</span>
+              </div>
+              <div class="config-control">
+                <input type="number" class="form-input" style="width:120px" step="0.1" min="0" max="1000"
+                  [ngModel]="politicaPrecios().margen_objetivo_global_porcentaje"
+                  (ngModelChange)="politicaPrecios.update(c => ({...c, margen_objetivo_global_porcentaje: $event}))">
+                <span class="config-suffix">%</span>
+              </div>
+            </div>
+
+            <div class="config-row">
+              <div class="config-label">
+                <span class="label-text">Redondeo del Precio Sugerido</span>
+                <span class="label-hint">Se redondea siempre hacia arriba para no perder el margen objetivo.</span>
+              </div>
+              <div class="config-control">
+                <select class="form-input" style="width:190px"
+                  [ngModel]="politicaPrecios().redondeo_precio_sugerido"
+                  (ngModelChange)="politicaPrecios.update(c => ({...c, redondeo_precio_sugerido: $event}))">
+                  <option value="centavos">Dos decimales</option>
+                  <option value="entero">Entero superior</option>
+                  <option value="cincuenta">Terminar en .00 o .50</option>
+                  <option value="noventa">Terminar en .90</option>
+                </select>
+              </div>
+            </div>
+
             <div class="policy-info-box">
               <div class="config-label">
                 <span class="label-text">Cómo funciona:</span>
                 <ul class="policy-list">
                   <li><strong>Precio mínimo por producto:</strong> El mayor entre precio_venta_mínimo (manual) y precio_compra × (1 + margen%)</li>
+                  <li><strong>Precio sugerido:</strong> costo referencial vivo × (1 + margen objetivo), respetando el margen mínimo y el redondeo comercial</li>
                   <li><strong>Descuento máximo:</strong> El vendedor no puede superar este % de descuento en ninguna venta</li>
                   <li>Configura el precio mínimo y margen de cada producto individualmente en el formulario de producto</li>
                 </ul>
@@ -242,6 +269,107 @@
               <mat-icon>{{ loadingPrecios() ? 'hourglass_empty' : 'save' }}</mat-icon>
               {{ loadingPrecios() ? 'Guardando...' : 'Guardar Política' }}
             </button>
+          </div>
+        </div>
+      </mat-tab>
+
+      <!-- Pestaña 4: Cierre operativo -->
+      <mat-tab *ngIf="canManageShutdown()">
+        <ng-template mat-tab-label>
+          <mat-icon>power_settings_new</mat-icon>
+          <span>Cierre del sistema</span>
+        </ng-template>
+        <div class="tab-content shutdown-tab">
+          <div class="config-section">
+            <h3 class="section-title">Acceso de vendedores</h3>
+            <p class="section-desc">Cierra temporalmente las operaciones de tu cuenta. Los administradores conservarán el acceso para supervisar y reactivar el sistema.</p>
+
+            <div class="shutdown-status"
+                 [class.is-closed]="shutdownService.status()?.effective_closed"
+                 [class.is-scheduled]="shutdownService.status()?.mode === 'recurring' && !shutdownService.status()?.effective_closed">
+              <div class="shutdown-status-icon">
+                <mat-icon>{{ shutdownService.status()?.effective_closed ? 'power_off' : (shutdownService.status()?.mode === 'recurring' ? 'schedule' : 'check_circle') }}</mat-icon>
+              </div>
+              <div>
+                <strong>{{ shutdownService.describe() }}</strong>
+                <span *ngIf="shutdownService.status()?.mode === 'open'">Los vendedores pueden ingresar y operar normalmente.</span>
+                <span *ngIf="shutdownService.status()?.mode === 'closed'">Solo administradores pueden ingresar hasta que el sistema sea encendido manualmente.</span>
+                <span *ngIf="shutdownService.status()?.mode === 'recurring'">
+                  Horario semanal activo: enciende a las {{ shutdownService.status()?.turn_on_time }} y apaga a las {{ shutdownService.status()?.turn_off_time }}.
+                </span>
+              </div>
+            </div>
+
+            <div class="shutdown-actions-grid">
+              <article class="shutdown-card" [class.danger]="shutdownService.status()?.mode !== 'closed'" [class.reopen]="shutdownService.status()?.mode === 'closed'">
+                <div class="shutdown-card-icon">
+                  <mat-icon>{{ shutdownService.status()?.mode === 'closed' ? 'lock_open' : 'power_settings_new' }}</mat-icon>
+                </div>
+                <div class="shutdown-card-copy">
+                  <ng-container *ngIf="shutdownService.status()?.mode !== 'closed'; else manualClosed">
+                    <h4>Apagar ahora</h4>
+                    <p>Cierra las sesiones activas de vendedores e impide nuevos ingresos, ignorando cualquier horario anterior.</p>
+                    <button class="btn-danger" type="button" (click)="apagarSistemaAhora()" [disabled]="loadingShutdown()">
+                      <mat-icon>power_settings_new</mat-icon>
+                      Apagar para vendedores
+                    </button>
+                  </ng-container>
+                  <ng-template #manualClosed>
+                    <h4>Volver a habilitar el sistema</h4>
+                    <p>Permite nuevamente el ingreso y la operación de todos los vendedores de tu cuenta.</p>
+                    <button class="btn-primary" type="button" (click)="reabrirSistema()" [disabled]="loadingShutdown()">
+                      <mat-icon>power</mat-icon>
+                      Encender sistema
+                    </button>
+                  </ng-template>
+                </div>
+              </article>
+
+              <article class="shutdown-card schedule">
+                <div class="shutdown-card-icon"><mat-icon>date_range</mat-icon></div>
+                <div class="shutdown-card-copy">
+                  <h4>Horario semanal</h4>
+                  <p>En los días seleccionados el sistema estará disponible entre la hora de encendido y la de apagado. Los demás días permanecerá cerrado para vendedores.</p>
+
+                  <span class="shutdown-field-title">Días de operación</span>
+                  <div class="shutdown-days" role="group" aria-label="Días de operación">
+                    <button type="button" *ngFor="let day of shutdownDays"
+                            [class.active]="shutdownScheduleDays.includes(day.value)"
+                            (click)="toggleShutdownDay(day.value)">
+                      {{ day.label }}
+                    </button>
+                  </div>
+
+                  <div class="shutdown-time-grid">
+                    <label class="shutdown-datetime-label">
+                      <span><mat-icon>power</mat-icon> Encender a las</span>
+                      <input type="time" class="admin-password-input shutdown-datetime" [(ngModel)]="shutdownTurnOnTime">
+                    </label>
+                    <label class="shutdown-datetime-label">
+                      <span><mat-icon>power_off</mat-icon> Apagar a las</span>
+                      <input type="time" class="admin-password-input shutdown-datetime" [(ngModel)]="shutdownTurnOffTime">
+                    </label>
+                  </div>
+
+                  <p class="shutdown-overnight-note" *ngIf="shutdownTurnOffTime < shutdownTurnOnTime">
+                    <mat-icon>nights_stay</mat-icon>
+                    El apagado será al día siguiente porque el horario cruza medianoche.
+                  </p>
+
+                  <div class="shutdown-inline-actions">
+                    <button class="btn-primary" type="button" (click)="programarApagado()"
+                            [disabled]="loadingShutdown() || shutdownScheduleDays.length === 0 || !shutdownTurnOnTime || !shutdownTurnOffTime">
+                      <mat-icon>save</mat-icon>
+                      Guardar horario
+                    </button>
+                    <button class="btn-secondary" type="button" *ngIf="shutdownService.status()?.mode === 'recurring'"
+                            (click)="reabrirSistema()" [disabled]="loadingShutdown()">
+                      Desactivar horario
+                    </button>
+                  </div>
+                </div>
+              </article>
+            </div>
           </div>
         </div>
       </mat-tab>

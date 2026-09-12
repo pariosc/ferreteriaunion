@@ -16,6 +16,7 @@ import { ConfirmDialog } from '../confirm-dialog/confirm-dialog';
 import { LiveRefreshService } from '../../../services/live-refresh.service';
 import { Subscription } from 'rxjs';
 import { AutoSelectDirective } from '../../../directives/auto-select.directive';
+import { SystemShutdownService } from '../../../services/system-shutdown.service';
 
 @Component({
   selector: 'app-configuracion-modal',
@@ -36,6 +37,7 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   private reportingService = inject(ReportingService);
   private authService = inject(AuthService);
   private liveRefresh = inject(LiveRefreshService);
+  readonly shutdownService = inject(SystemShutdownService);
   private liveSub?: Subscription;
 
   showModal = signal(false);
@@ -49,9 +51,24 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
   configuredBackupPassword = '';
   restorePassword = '';
   loadingPrecios = signal(false);
+  loadingShutdown = signal(false);
+  shutdownScheduleDays = [0, 1, 2, 3, 4, 5];
+  shutdownTurnOnTime = '08:00';
+  shutdownTurnOffTime = '20:00';
+  shutdownDays = [
+    { value: 0, label: 'Lun' },
+    { value: 1, label: 'Mar' },
+    { value: 2, label: 'Mié' },
+    { value: 3, label: 'Jue' },
+    { value: 4, label: 'Vie' },
+    { value: 5, label: 'Sáb' },
+    { value: 6, label: 'Dom' },
+  ];
   politicaPrecios = signal({
     descuento_maximo_porcentaje: 0,
     margen_minimo_global_porcentaje: 0,
+    margen_objetivo_global_porcentaje: 0,
+    redondeo_precio_sugerido: 'centavos' as 'centavos' | 'entero' | 'cincuenta' | 'noventa',
   });
   backupConfig = signal({
     enabled: false,
@@ -111,6 +128,7 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
     this.posConfig.set(this.reportingService.getConfig());
     if (this.authService.isAdmin()) {
       this.cargarPoliticaPrecios();
+      this.cargarCierreSistema();
     }
     if (this.authService.isSuperadmin()) {
       this.cargarBackupConfig();
@@ -150,6 +168,99 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
         this.toast(getErrorMessage(err, 'Error al guardar política de precios'), 'error');
       }
     });
+  }
+
+  canManageShutdown(): boolean {
+    return this.authService.isAdmin();
+  }
+
+  cargarCierreSistema() {
+    this.shutdownService.load().subscribe({
+      next: status => {
+        if (status.mode === 'recurring') {
+          this.shutdownScheduleDays = [...status.schedule_days];
+          this.shutdownTurnOnTime = status.turn_on_time || '08:00';
+          this.shutdownTurnOffTime = status.turn_off_time || '20:00';
+        }
+      },
+      error: () => {},
+    });
+  }
+
+  apagarSistemaAhora() {
+    this.dialog.open(ConfirmDialog, {
+      width: '460px',
+      data: {
+        title: 'Apagar sistema para vendedores',
+        message: 'Las sesiones de vendedores se cerrarán y no podrán volver a ingresar hasta que un administrador reactive el sistema.',
+        confirmText: 'Apagar ahora',
+        tone: 'danger',
+        icon: 'power_settings_new',
+      },
+    }).afterClosed().subscribe(confirmed => {
+      if (!confirmed) return;
+      this.loadingShutdown.set(true);
+      this.shutdownService.shutdownNow().subscribe({
+        next: () => {
+          this.loadingShutdown.set(false);
+          this.toast('Sistema apagado para vendedores');
+        },
+        error: err => {
+          this.loadingShutdown.set(false);
+          this.toast(getErrorMessage(err, 'No se pudo apagar el sistema'), 'error');
+        },
+      });
+    });
+  }
+
+  programarApagado() {
+    if (this.shutdownScheduleDays.length === 0) {
+      this.toast('Selecciona al menos un día de operación', 'error');
+      return;
+    }
+    if (!this.shutdownTurnOnTime || !this.shutdownTurnOffTime) {
+      this.toast('Indica las horas de encendido y apagado', 'error');
+      return;
+    }
+    if (this.shutdownTurnOnTime === this.shutdownTurnOffTime) {
+      this.toast('Las horas de encendido y apagado deben ser diferentes', 'error');
+      return;
+    }
+    this.loadingShutdown.set(true);
+    this.shutdownService.schedule(
+      this.shutdownScheduleDays,
+      this.shutdownTurnOnTime,
+      this.shutdownTurnOffTime,
+    ).subscribe({
+      next: () => {
+        this.loadingShutdown.set(false);
+        this.toast('Horario semanal guardado correctamente');
+      },
+      error: err => {
+        this.loadingShutdown.set(false);
+        this.toast(getErrorMessage(err, 'No se pudo programar el apagado'), 'error');
+      },
+    });
+  }
+
+  reabrirSistema() {
+    this.loadingShutdown.set(true);
+    this.shutdownService.reopen().subscribe({
+      next: () => {
+        this.loadingShutdown.set(false);
+        this.toast('Sistema habilitado para vendedores');
+      },
+      error: err => {
+        this.loadingShutdown.set(false);
+        this.toast(getErrorMessage(err, 'No se pudo habilitar el sistema'), 'error');
+      },
+    });
+  }
+
+  toggleShutdownDay(day: number) {
+    this.shutdownScheduleDays = this.shutdownScheduleDays.includes(day)
+      ? this.shutdownScheduleDays.filter(item => item !== day)
+      : [...this.shutdownScheduleDays, day].sort((a, b) => a - b);
   }
 
   descargarBackup() {

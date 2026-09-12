@@ -21,6 +21,7 @@ export interface PosSessionItem {
   producto_principal_id?: string | null;
   componente_desemparejado?: boolean;
   line_id?: string;
+  ubicacion_id?: string | null;
 }
 
 export interface PosSession {
@@ -51,6 +52,7 @@ export interface PosSessionItemPayload {
   producto_principal_id?: string | null;
   componente_desemparejado?: boolean;
   line_id?: string;
+  ubicacion_id?: string | null;
 }
 
 @Injectable({ providedIn: 'root' })

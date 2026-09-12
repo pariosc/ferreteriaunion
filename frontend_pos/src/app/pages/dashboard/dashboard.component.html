@@ -22,7 +22,10 @@
         <input type="date" [(ngModel)]="fechaInicioModel" class="dashboard-date-input">
         <span class="dashboard-date-separator">—</span>
         <input type="date" [(ngModel)]="fechaFinModel" class="dashboard-date-input">
-        <button class="dashboard-date-apply" (click)="aplicarRangoManual()">Aplicar</button>
+        <button type="button" class="dashboard-date-apply" (click)="aplicarRangoManual()">
+          <mat-icon>filter_alt</mat-icon>
+          Aplicar
+        </button>
       </div>
       <span class="dashboard-range-chip" *ngIf="usingCustomRange">Rango personalizado</span>
       <mat-form-field appearance="outline" subscriptSizing="dynamic" class="dashboard-branch-filter" *ngIf="esAdmin()">
@@ -75,14 +78,11 @@
           <strong>Bs {{ prevSales | number }}</strong>
         </div>
         <div class="summary-box">
-            <span class="summary-label">Ganancia ajustada</span>
+            <span class="summary-label">Ganancia neta</span>
             <strong>Bs {{ heroValue | number }}</strong>
         </div>
       </div>
 
-      <div class="main-chart-wrapper">
-        <canvas id="mainEvolChart"></canvas>
-      </div>
       <div class="variation-chart-wrapper">
         <canvas id="varMesChart"></canvas>
       </div>
@@ -112,17 +112,13 @@
       <div class="block-card-head">
         <div>
           <div class="block-title"><mat-icon>target</mat-icon> Cumplimiento y Rentabilidad</div>
-          <p class="block-subtitle">Meta y ganancia ajustada por categoría comercial.</p>
+          <p class="block-subtitle">Meta y ganancia neta del período.</p>
         </div>
       </div>
       <div class="cumplimiento-header">
         <div class="cumplimiento-stat">
-          <span class="stat-label">Ganancia ajustada</span>
+          <span class="stat-label">Ganancia neta</span>
           <span class="stat-value">Bs {{ gananciaActual | number }}</span>
-        </div>
-        <div class="cumplimiento-stat">
-          <span class="stat-label">Ganancia sin ajuste</span>
-          <span class="stat-value">Bs {{ gananciaActualRaw | number }}</span>
         </div>
         <div class="cumplimiento-stat">
           <span class="stat-label">Meta</span>
@@ -144,18 +140,9 @@
       <div class="config-note" *ngIf="esAdmin() && !selectedSucursalId">
         Selecciona una sucursal específica para editar la meta.
       </div>
-      <div class="progress-wrapper">
-        <div class="custom-progress-bar">
-          <div class="custom-progress-fill" [style.width.%]="cumplimiento"></div>
-          <div class="progress-marker"></div>
-        </div>
-        <div class="progress-labels">
-          <span>0%</span>
-          <span>{{ cumplimiento }}% de meta</span>
-        </div>
-      </div>
-
       <div class="meta-compare-block">
+        <div class="meta-compare-caption">{{ cumplimiento }}% de la meta</div>
+
         <div class="meta-compare-row">
           <div class="meta-compare-head">
             <span class="meta-compare-label">Meta</span>
@@ -168,7 +155,7 @@
 
         <div class="meta-compare-row">
           <div class="meta-compare-head">
-            <span class="meta-compare-label">Ganancia ajustada</span>
+            <span class="meta-compare-label">Ganancia neta</span>
             <span class="meta-compare-value">Bs {{ gananciaActual | number:'1.2-2' }}</span>
           </div>
           <div class="meta-compare-track">
@@ -176,22 +163,13 @@
           </div>
         </div>
 
-        <div class="meta-compare-row">
-          <div class="meta-compare-head">
-            <span class="meta-compare-label">Ganancia sin ajuste</span>
-            <span class="meta-compare-value">Bs {{ gananciaActualRaw | number:'1.2-2' }}</span>
-          </div>
-          <div class="meta-compare-track">
-            <div class="meta-compare-fill meta-compare-fill--raw" [style.width.%]="metaGanancia > 0 ? (gananciaActualRaw / metaGanancia) * 100 : 0"></div>
-          </div>
-        </div>
       </div>
     </div>
 
   </div>
 
   <div class="ops-focus-grid">
-    <div class="block-card accent-blue">
+    <div class="block-card accent-blue block-card--actionable" (click)="goToReports()">
       <div class="block-title"><mat-icon>groups</mat-icon> Top Clientes</div>
       <div class="bar-list">
         <div class="bar-item" *ngFor="let client of topClientes">
@@ -206,7 +184,7 @@
       </div>
     </div>
 
-    <div class="block-card accent-emerald">
+    <div class="block-card accent-emerald block-card--actionable" (click)="goToReports()">
       <div class="block-card-head">
         <div>
           <div class="block-title"><mat-icon>inventory_2</mat-icon> Top Productos</div>
@@ -246,7 +224,7 @@
     </div>
   </div>
 
-  <div class="block-card accent-blue">
+  <div class="block-card accent-blue block-card--actionable" (click)="goToReports()">
     <div class="block-card-head">
       <div>
         <div class="block-title"><mat-icon>bar_chart</mat-icon> Rendimiento por Sucursal</div>
@@ -258,7 +236,7 @@
     </div>
   </div>
 
-  <div class="block-card accent-emerald">
+  <div class="block-card accent-emerald block-card--actionable" (click)="goToReports()">
     <div class="block-card-head">
       <div>
         <div class="block-title"><mat-icon>people</mat-icon> Rendimiento Vendedores</div>
@@ -299,12 +277,34 @@
   </div>
 
   <div class="ops-focus-grid">
+    <div class="block-card accent-emerald block-card--actionable" (click)="goToInventory()">
+      <div class="block-card-head">
+        <div>
+          <div class="block-title"><mat-icon>inventory_2</mat-icon> Valor del inventario</div>
+          <p class="block-subtitle">Valor estimado del stock activo por almacén.</p>
+        </div>
+      </div>
+      <div class="cash-grid">
+        <div class="cash-stat">
+          <span class="cash-label">A costo</span>
+          <strong>Bs {{ inventoryValuation.cost | number:'1.2-2' }}</strong>
+        </div>
+        <div class="cash-stat">
+          <span class="cash-label">A precio de venta</span>
+          <strong>Bs {{ inventoryValuation.sale | number:'1.2-2' }}</strong>
+        </div>
+      </div>
+    </div>
+
     <div class="block-card accent-amber block-card--actionable" (click)="goToCriticalProducts()">
       <div class="block-card-head">
         <div>
           <div class="block-title"><mat-icon>warning_amber</mat-icon> Productos Críticos</div>
           <p class="block-subtitle">Agotados y por debajo del mínimo de reposición.</p>
         </div>
+        <span class="estado-chip estado-chip--warn" *ngIf="reorderSummary.items > 0">
+          {{ reorderSummary.items }} por pedir · Bs {{ reorderSummary.estimatedCost | number:'1.2-2' }}
+        </span>
       </div>
       <div class="compact-list" *ngIf="criticalProducts.length > 0; else emptyCritical">
         <div class="compact-row" *ngFor="let item of criticalProducts">
@@ -341,6 +341,7 @@
           </div>
           <div class="compact-row-right">
             <span class="compact-row-metric">Stock {{ item.stock }}</span>
+            <span class="compact-row-metric" *ngIf="item.valor">Bs {{ item.valor | number:'1.2-2' }}</span>
           </div>
         </div>
       </div>
@@ -374,6 +375,14 @@
         <div class="summary-box">
           <span class="summary-label">Ventas sesión</span>
           <strong>{{ cashStatus.totalVentas }}</strong>
+        </div>
+      </div>
+      <div class="bar-list payment-summary" *ngIf="paymentSummary.length">
+        <div class="bar-item" *ngFor="let pago of paymentSummary">
+          <div class="bar-label-row">
+            <span class="bar-name">{{ pago.method | titlecase }}</span>
+            <span class="bar-vol">Bs {{ pago.total | number:'1.2-2' }}</span>
+          </div>
         </div>
       </div>
       <div class="card-action-hint">Ir a operaciones de caja <mat-icon>north_east</mat-icon></div>
@@ -410,24 +419,21 @@
       <mat-icon>{{ showAdvancedAnalysis ? 'expand_less' : 'expand_more' }}</mat-icon>
     </button>
 
-    <div class="advanced-analysis" *ngIf="showAdvancedAnalysis">
-      <div class="block-grid-advanced">
-        <div class="block-card accent-slate nested-card">
-          <div class="block-title"><mat-icon>local_shipping</mat-icon> Top Proveedores</div>
-          <div class="bar-list">
-            <div class="bar-item" *ngFor="let prov of topProveedores">
-              <div class="bar-label-row">
-                <span class="bar-name">{{ prov.name }}</span>
-                <span class="bar-vol">{{ prov.percentage }}%</span>
-              </div>
-              <div class="bar-track">
-                <div class="bar-fill" [style.width.%]="prov.percentage"></div>
-              </div>
-            </div>
-          </div>
+      <div class="advanced-analysis" *ngIf="showAdvancedAnalysis">
+        <div class="block-grid-advanced">
+        <div class="block-card accent-amber nested-card block-card--actionable" (click)="goToReports()">
+          <div class="block-title"><mat-icon>bar_chart</mat-icon> Rentabilidad por categoría</div>
+          <p class="block-subtitle">Consulta ventas, costos, ganancia y margen por categoría.</p>
+          <div class="card-action-hint">Abrir reporte de rentabilidad <mat-icon>north_east</mat-icon></div>
         </div>
 
-        <div class="block-card accent-blue nested-card">
+        <div class="block-card accent-blue nested-card block-card--actionable" (click)="goToReports()">
+          <div class="block-title"><mat-icon>payments</mat-icon> Métodos de pago</div>
+          <p class="block-subtitle">Revisa distribución de cobros, totales y ticket promedio.</p>
+          <div class="card-action-hint">Abrir reporte de caja <mat-icon>north_east</mat-icon></div>
+        </div>
+
+        <div class="block-card accent-blue nested-card block-card--actionable" (click)="goToReports()">
           <div class="block-title"><mat-icon>stacked_bar_chart</mat-icon> Proveedores (Más Vendidos)</div>
           <div class="bar-list">
             <div class="bar-item" *ngFor="let prov of topProveedoresVolumen">
@@ -442,7 +448,7 @@
           </div>
         </div>
 
-        <div class="block-card accent-emerald nested-card">
+        <div class="block-card accent-emerald nested-card block-card--actionable" (click)="goToReports()">
           <div class="block-title"><mat-icon>paid</mat-icon> Proveedores (Mayor Ganancia)</div>
           <div class="bar-list">
             <div class="bar-item" *ngFor="let prov of topProveedoresGanancia">
@@ -455,6 +461,20 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="block-card accent-amber nested-card block-card--actionable" (click)="goToReports()">
+          <div class="block-title"><mat-icon>sell</mat-icon> Marcas más rentables</div>
+          <div class="bar-list" *ngIf="rentabilidadMarcas.length; else emptyMarcas">
+            <div class="bar-item" *ngFor="let marca of rentabilidadMarcas">
+              <div class="bar-label-row">
+                <span class="bar-name">{{ marca.name }}</span>
+                <span class="bar-vol">Bs {{ marca.ganancia | number:'1.2-2' }} · {{ marca.margen | number:'1.1-1' }}%</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-fill--profit" [style.width.%]="marca.percentage"></div></div>
+            </div>
+          </div>
+          <ng-template #emptyMarcas><div class="empty-inline">Sin ventas con marca en el período.</div></ng-template>
         </div>
       </div>
     </div>

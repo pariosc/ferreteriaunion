@@ -197,18 +197,54 @@
 }
 
 .dashboard-date-apply {
-  height: 34px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 8px;
-  background: var(--text);
-  color: white;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--fu-primary) 48%, transparent);
+  border-radius: var(--fu-radius-md);
+  background: linear-gradient(180deg, var(--fu-primary), var(--fu-primary-hover));
+  color: var(--fu-text-primary);
+  box-shadow: 0 8px 18px rgba(253, 123, 65, 0.18);
+  font-family: inherit;
   font-size: 0.8rem;
-  font-weight: 700;
+  font-weight: 800;
+  letter-spacing: 0.01em;
   cursor: pointer;
+  transition:
+    transform var(--fu-transition-fast),
+    background var(--fu-transition-fast),
+    box-shadow var(--fu-transition-fast);
+
+  mat-icon {
+    width: 17px;
+    height: 17px;
+    color: currentColor;
+    font-size: 17px;
+    line-height: 17px;
+  }
+
+  &:hover {
+    background: var(--fu-primary-hover);
+    box-shadow: 0 10px 22px rgba(253, 123, 65, 0.24);
+    transform: translateY(-1px);
+  }
+
+  &:active {
+    box-shadow: 0 4px 10px rgba(253, 123, 65, 0.16);
+    transform: translateY(0);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fu-primary-soft);
+    outline-offset: 2px;
+  }
 
   @media (max-width: 768px) {
     grid-column: 1 / -1;
+    width: 100%;
   }
 }
 
@@ -730,10 +766,11 @@
   }
 }
 
-.main-chart-wrapper {
-  flex: 1;
-  position: relative;
-  min-height: 160px;
+.meta-compare-caption {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text2);
+  margin-bottom: 2px;
 }
 
 /* ---------- DIVIDER ---------- */
@@ -988,8 +1025,9 @@
 }
 
 .variation-chart-wrapper {
+  flex: 1;
   position: relative;
-  height: 200px;
+  min-height: 280px;
 }
 
 /* ==================== BLOQUE 3: CUMPLIMIENTO ==================== */
@@ -1118,50 +1156,6 @@
   }
 }
 
-.progress-wrapper {
-  max-width: 600px;
-
-  @media (max-width: 600px) {
-    max-width: 100%;
-  }
-}
-
-.custom-progress-bar {
-  position: relative;
-  height: 20px;
-  background: #E5E7EB;
-  border-radius: 10px;
-  overflow: visible;
-}
-
-.custom-progress-fill {
-  height: 100%;
-  background: #FD7B41;
-  border-radius: 10px;
-  transition: width 400ms ease;
-  max-width: 100%;
-}
-
-.progress-marker {
-  position: absolute;
-  right: 0;
-  top: -4px;
-  width: 2px;
-  height: 28px;
-  border-left: 2px dashed #FD7B41;
-  opacity: 0.6;
-}
-
-.progress-labels {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
 .meta-compare-block {
   margin-top: 18px;
   padding-top: 18px;
@@ -1204,7 +1198,7 @@
 
 .meta-compare-track {
   height: 10px;
-  background: #EEF1F4;
+  background: var(--fu-surface-1);
   border-radius: 999px;
   overflow: hidden;
 }
@@ -1222,10 +1216,6 @@
 
 .meta-compare-fill--actual {
   background: linear-gradient(90deg, #10B981, #059669);
-}
-
-.meta-compare-fill--raw {
-  background: linear-gradient(90deg, #F59E0B, #D97706);
 }
 
 /* ==================== BLOQUE 4: HISTORIA ==================== */

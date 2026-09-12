@@ -1,4 +1,5 @@
 .venv
+.venv*
 venv
 __pycache__
 *.pyc
@@ -7,3 +8,12 @@ dist
 build
 *.log
 .env
+.env.*
+backups
+tests
+deploy
+*.dump
+*.dump.gz
+*.fubackup
+*.tar
+*.zip

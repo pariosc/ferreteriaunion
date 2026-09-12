@@ -7,6 +7,12 @@
         <p class="page-sub">Reportes rápidos para control operativo</p>
       </div>
     </div>
+    <a class="report-header-action" href="/admin/inventario?tab=sugerencia-pedido">
+      <mat-icon>shopping_cart_checkout</mat-icon> Reposición sugerida
+    </a>
+    <a class="report-header-action report-header-action--secondary" href="/admin/inventario?tab=movimientos">
+      <mat-icon>history</mat-icon> Kardex / movimientos
+    </a>
 
   </div>
 
@@ -55,6 +61,7 @@
     </mat-card-content>
   </mat-card>
 
+  <div class="report-section-title"><mat-icon>storefront</mat-icon><span>Comercial</span></div>
   <div class="grid reports-grid">
     <mat-card class="panel">
       <mat-card-content>
@@ -100,7 +107,7 @@
 
     <mat-card class="panel">
       <mat-card-content>
-        <div class="panel-title">Top proveedores por ventas</div>
+        <div class="panel-title">Ventas por proveedor asociado</div>
         <div class="filters">
           <button mat-stroked-button (click)="generarTopProveedoresVentas()" [disabled]="loading()">
             <mat-icon>play_arrow</mat-icon> Generar
@@ -141,6 +148,7 @@
     </mat-card>
   </div>
 
+  <div class="report-section-title"><mat-icon>inventory_2</mat-icon><span>Control operativo e inventario</span></div>
   <div class="grid reports-grid">
     <mat-card class="panel">
       <mat-card-content>
@@ -185,6 +193,7 @@
     </mat-card>
   </div>
 
+  <div class="report-section-title"><mat-icon>groups</mat-icon><span>Clientes y equipo</span></div>
   <div class="grid reports-grid">
     <mat-card class="panel">
       <mat-card-content>
@@ -229,6 +238,8 @@
     </mat-card>
   </div>
 
+  <div class="report-section-title"><mat-icon>paid</mat-icon><span>Rentabilidad y descuentos</span></div>
+  <div class="report-section-title"><mat-icon>point_of_sale</mat-icon><span>Inventario y caja</span></div>
   <div class="grid reports-grid">
     <mat-card class="panel">
       <mat-card-content>
@@ -273,6 +284,7 @@
     </mat-card>
   </div>
 
+  <div class="report-section-title"><mat-icon>fact_check</mat-icon><span>Devoluciones y gestión</span></div>
   <div class="grid reports-grid">
     <mat-card class="panel">
       <mat-card-content>

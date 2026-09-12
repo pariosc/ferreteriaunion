@@ -10,7 +10,7 @@ import pyotp
 import qrcode
 import qrcode.image.svg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -19,7 +19,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_superadmin, is_superadmin
 from app.core.security import get_password_hash, reset_password_temporarily, verify_totp_or_backup_code
-from app.core.security_policy import invalidar_sesiones_usuario
+from app.core.security_policy import invalidar_sesiones_usuario, normalizar_whitelist
 from app.core.timezone import local_day_to_utc_range, utc_to_local_iso
 from app.modules.auth.models import CuentaAdmin, Usuario
 from app.modules.config.models import ConfiguracionSistema
@@ -47,10 +47,22 @@ class PoliticaPassword(BaseModel):
 
 
 class ConfiguracionSeguridad(BaseModel):
-    whitelist_ips: list[str] = []
+    whitelist_habilitada: bool = False
+    whitelist_ips: list[str] = Field(default_factory=list)
     twofa_requerido: bool = False
-    politica_password: PoliticaPassword = PoliticaPassword()
+    politica_password: PoliticaPassword = Field(default_factory=PoliticaPassword)
     sesion_max_duracion: int = 60
+
+    @field_validator("whitelist_ips")
+    @classmethod
+    def validar_whitelist(cls, value: list[str]) -> list[str]:
+        return normalizar_whitelist(value)
+
+    @model_validator(mode="after")
+    def validar_whitelist_activa(self):
+        if self.whitelist_habilitada and not self.whitelist_ips:
+            raise ValueError("Agregue al menos una IP o red CIDR antes de activar la whitelist")
+        return self
 
 
 class TwoFACodeRequest(BaseModel):
@@ -89,7 +101,7 @@ def _backup_config(db: Session) -> dict[str, str]:
 
 
 def _security_config_dict(db: Session) -> dict:
-    defaults = ConfiguracionSeguridad().dict()
+    defaults = ConfiguracionSeguridad().model_dump()
     row = db.query(ConfiguracionSistema).filter(ConfiguracionSistema.clave == SECURITY_CONFIG_KEY).first()
     if not row or not row.valor:
         return defaults
@@ -97,16 +109,32 @@ def _security_config_dict(db: Session) -> dict:
         data = json.loads(row.valor)
     except json.JSONDecodeError:
         return defaults
-    return ConfiguracionSeguridad(**{**defaults, **data}).dict()
+    merged = {**defaults, **data}
+    if "whitelist_habilitada" not in data:
+        merged["whitelist_habilitada"] = bool(data.get("whitelist_ips"))
+    try:
+        return ConfiguracionSeguridad(**merged).model_dump()
+    except ValidationError:
+        # Una configuración legacy dañada debe seguir visible para que el
+        # superadmin pueda corregirla, pero no se considera una lista válida.
+        defaults["whitelist_habilitada"] = bool(merged.get("whitelist_habilitada"))
+        defaults["whitelist_ips"] = [
+            str(ip).strip() for ip in (merged.get("whitelist_ips") or []) if str(ip).strip()
+        ]
+        return defaults
 
 
-def _security_config_response(data: dict) -> dict:
-    return {
+def _security_config_response(data: dict, client_host: str | None = None) -> dict:
+    response = {
+        "whitelist_habilitada": bool(data.get("whitelist_habilitada", bool(data.get("whitelist_ips")))),
         "whitelist_ips": data.get("whitelist_ips", []),
         "2fa_requerido": bool(data.get("twofa_requerido", False)),
-        "politica_password": data.get("politica_password", PoliticaPassword().dict()),
+        "politica_password": data.get("politica_password", PoliticaPassword().model_dump()),
         "sesion_max_duracion": data.get("sesion_max_duracion", 60),
     }
+    if client_host:
+        response["ip_detectada"] = client_host
+    return response
 
 
 def _cuenta_response(cuenta: CuentaAdmin, counts: dict[str, dict[UUID, int]] | None = None) -> dict:
@@ -413,26 +441,40 @@ def desvincular_dispositivo(
 
 @router.get("/seguridad/config")
 def obtener_configuracion_seguridad(
+    request: Request,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
     assert_superadmin(current_user)
-    return _security_config_response(_security_config_dict(db))
+    client_host = request.client.host if request.client else None
+    return _security_config_response(_security_config_dict(db), client_host)
 
 
 @router.put("/seguridad/config")
 def actualizar_configuracion_seguridad(
+    request: Request,
     data: Dict[str, Any],
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
     assert_superadmin(current_user)
-    normalized = ConfiguracionSeguridad(
-        whitelist_ips=data.get("whitelist_ips") or [],
-        twofa_requerido=bool(data.get("2fa_requerido", data.get("twofa_requerido", False))),
-        politica_password=data.get("politica_password") or PoliticaPassword().dict(),
-        sesion_max_duracion=int(data.get("sesion_max_duracion") or 60),
-    ).dict()
+    try:
+        config = ConfiguracionSeguridad(
+            whitelist_habilitada=bool(
+                data.get("whitelist_habilitada", bool(data.get("whitelist_ips")))
+            ),
+            whitelist_ips=data.get("whitelist_ips") or [],
+            twofa_requerido=bool(data.get("2fa_requerido", data.get("twofa_requerido", False))),
+            politica_password=data.get("politica_password") or PoliticaPassword().model_dump(),
+            sesion_max_duracion=int(data.get("sesion_max_duracion") or 60),
+        )
+    except (TypeError, ValueError, ValidationError) as exc:
+        if isinstance(exc, ValidationError):
+            detail = "; ".join(error["msg"] for error in exc.errors(include_url=False))
+        else:
+            detail = str(exc)
+        raise HTTPException(status_code=422, detail=detail) from exc
+    normalized = config.model_dump()
     row = db.query(ConfiguracionSistema).filter(ConfiguracionSistema.clave == SECURITY_CONFIG_KEY).first()
     if not row:
         row = ConfiguracionSistema(
@@ -442,7 +484,8 @@ def actualizar_configuracion_seguridad(
         db.add(row)
     row.valor = json.dumps(normalized, ensure_ascii=True)
     db.commit()
-    return _security_config_response(normalized)
+    client_host = request.client.host if request.client else None
+    return _security_config_response(normalized, client_host)
 
 
 @router.get("/seguridad/2fa/estado")

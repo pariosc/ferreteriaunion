@@ -12,6 +12,8 @@ from app.modules.inventory.models import Sucursal, Almacen, SucursalAlmacen, Cat
 from app.modules.sales.models import Cliente, SesionCaja, Venta, DetalleVenta, DetalleVentaLote, MovimientoCaja, OrdenEnEspera, PosSession, PosSessionItem
 from app.modules.config.models import ConfiguracionSistema
 from app.modules.notifications.models import Notificacion
+from app.modules.catalog.models import CatalogoProducto
+from app.modules.notes.models import Nota, NotaHistorial
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)

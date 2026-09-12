@@ -120,6 +120,7 @@ export class Operaciones implements OnDestroy {
     });
     this.wsSubs = [
       this.ws.on('stock_actualizado').subscribe(() => this.refreshLive()),
+      this.ws.on('productos_estado_actualizado').subscribe(() => this.refreshLive()),
       this.ws.on('solicitud_creada').subscribe(() => this.refreshLive()),
       this.ws.on('solicitud_actualizada').subscribe(() => this.refreshLive()),
     ];
@@ -284,7 +285,7 @@ export class Operaciones implements OnDestroy {
   }
 
   loadData() {
-    this.inventarioService.getProductos().subscribe(d => this.productos.set(d));
+    this.inventarioService.getProductosConInactivos().subscribe(d => this.productos.set(d));
     this.inventarioService.getAlmacenes().subscribe(d => this.almacenes.set(d));
     this.inventarioService.getProveedores().subscribe(d => this.proveedores.set(d));
     this.inventarioService.getStock().subscribe(d => this.stockPorAlmacen.set(d));
@@ -514,6 +515,12 @@ export class Operaciones implements OnDestroy {
     return stock ? Number(stock.cantidad) : 0;
   }
 
+  private productosParaOperacion(tab: number): Producto[] {
+    // La salida administrativa (tab 1) puede agotar remanentes inactivos.
+    // Entradas y transferencias nuevas solo trabajan con productos activos.
+    return tab === 1 ? this.productos() : this.productos().filter(p => p.esta_activo !== false);
+  }
+
   onBuscarInput(tab: number) {
     const texto = this.buscarCodigo().trim().toLowerCase();
     if (texto.length < 2) {
@@ -522,7 +529,7 @@ export class Operaciones implements OnDestroy {
       return;
     }
 
-    const prods = this.productos().filter(p => this.productoMatchesSearch(p, texto)).slice(0, 8);
+    const prods = this.productosParaOperacion(tab).filter(p => this.productoMatchesSearch(p, texto)).slice(0, 8);
 
     this.sugerencias.set(prods);
     this.mostrarSugerencias.set(prods.length > 0);
@@ -740,9 +747,9 @@ export class Operaciones implements OnDestroy {
     // Preferir SIEMPRE una coincidencia exacta de código/barras (caso pistola),
     // luego la primera sugerencia, luego cualquier coincidencia por nombre.
     const producto =
-      this.productos().find(p => this.productoMatchesExactCode(p, codigo)) ||
+      this.productosParaOperacion(tab).find(p => this.productoMatchesExactCode(p, codigo)) ||
       this.sugerencias()[0] ||
-      this.productos().find(p => (p.nombre || '').toLowerCase().includes(codigo));
+      this.productosParaOperacion(tab).find(p => (p.nombre || '').toLowerCase().includes(codigo));
 
     if (!producto) {
       this.toast('Producto no encontrado', 'error');
@@ -1338,7 +1345,7 @@ export class Operaciones implements OnDestroy {
   buscarProductoEditar() {
     const q = this.editarBusqueda.toLowerCase().trim();
     if (!q) return [];
-    return this.productos().filter(p => this.productoMatchesSearch(p, q)).slice(0, 5);
+    return this.productos().filter(p => p.esta_activo !== false && this.productoMatchesSearch(p, q)).slice(0, 5);
   }
 
   agregarProductoEditar(producto: any) {

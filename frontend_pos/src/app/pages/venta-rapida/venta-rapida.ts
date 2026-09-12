@@ -13,6 +13,7 @@ import { MatInputModule } from '@angular/material/input';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent } from '@angular/material/autocomplete';
 import { EnviarOrdenRequest, OrdenDestinatario, VentasService, ClienteBusqueda, OrdenEnEsperaResponse, PosPresentacionCatalogo } from '../../services/ventas.service';
+import { InventarioService, Ubicacion } from '../../services/inventario.service';
 import { ReportingService } from '../../services/reporting.service';
 import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
@@ -20,8 +21,7 @@ import { SucursalContextService } from '../../services/sucursal-context.service'
 import { PosSession, PosSessionService } from '../../services/pos-session.service';
 import { SyncStatusService } from '../../services/sync-status.service';
 import { WebSocketService } from '../../services/websocket.service';
-import { BrowserMultiFormatReader } from '@zxing/browser';
-import { BarcodeFormat, DecodeHintType } from '@zxing/library';
+import { createBarcodeReader, optimizeScannerCamera, refocusScannerCamera, SCANNER_NATIVE_FORMATS, SCANNER_VIDEO_CONSTRAINTS } from '../../utils/barcode-camera';
 import { getErrorMessage } from '../../utils/http-error';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
@@ -55,6 +55,7 @@ interface Producto {
   presentaciones?: PosPresentacionCatalogo[];
   presentacionSeleccionadaId?: string | null;
   unidad_base?: string;
+  ubicacion?: string | null;
 }
 
 interface ProductoComponenteVenta {
@@ -81,6 +82,7 @@ interface CarritoItem {
   esComponenteAuto?: boolean;
   productoPrincipalId?: string | null;
   componenteDesemparejado?: boolean;
+  ubicacionId?: string | null;
 }
 
 interface Categoria {
@@ -204,9 +206,10 @@ export interface OrdenEnEspera {
   <section class="center-area" [class.has-scanner]="isMobileView && mobileScannerEnabled" [class.no-scanner]="isMobileView && !mobileScannerEnabled">
 
     <div class="mobile-scanner-panel" *ngIf="isMobileView && mobileScannerEnabled">
-      <div class="mobile-scanner-view">
+      <div class="mobile-scanner-view" (click)="reenfocarScannerMovil()" title="Toca para reenfocar">
         <video #mobileScannerVideo autoplay playsinline muted></video>
-        <div class="scanner-frame"></div>
+        <div class="scanner-frame" [class.refocusing]="scannerRefocusing"><span></span></div>
+        <div class="scanner-focus-tip"><mat-icon>center_focus_strong</mat-icon>Toca para reenfocar</div>
       </div>
       <div class="mobile-scanner-status" [class.error]="mobileScannerError">
         <mat-icon>{{ mobileScannerError ? 'error_outline' : 'qr_code_scanner' }}</mat-icon>
@@ -284,6 +287,9 @@ export interface OrdenEnEspera {
           <!-- Header: código -->
           <div class="product-header">
             <span class="product-code">{{ p.codigo }}</span>
+            <span class="product-ubicacion" *ngIf="p.ubicacion" matTooltip="Ubicación en almacén">
+              <mat-icon>place</mat-icon>{{ p.ubicacion }}
+            </span>
           </div>
 
           <!-- Imagen banner -->
@@ -468,6 +474,17 @@ export interface OrdenEnEspera {
               </div>
             </div>
             <span class="item-code">{{ item.producto.codigo }}</span>
+            <ng-container *ngIf="ubicacionesAlmacen.length > 1 && item.producto.controlar_stock !== false && !item.esComponenteAuto">
+              <button type="button" class="ubicacion-link" (click)="toggleUbicacionPicker(item)">
+                <mat-icon>place</mat-icon>{{ nombreUbicacionElegida(item) }}
+              </button>
+              <select class="ubicacion-picker-select" *ngIf="ubicacionPickerAbiertoPara(item)"
+                [ngModel]="item.ubicacionId || ''"
+                (ngModelChange)="elegirUbicacionCarrito(item, $event)">
+                <option value="">Automático (mayor prioridad)</option>
+                <option *ngFor="let u of ubicacionesAlmacen" [value]="u.id">{{ u.nombre }}</option>
+              </select>
+            </ng-container>
             <button class="btn-outline-xs" *ngIf="tieneComponentesVenta(item) && !item.componenteDesemparejado" (click)="desemparejarComponentes(item)">
               Desemparejar catalizador
             </button>
@@ -695,11 +712,12 @@ export interface OrdenEnEspera {
 <div class="modal-overlay scanner-overlay" *ngIf="showScannerModal" (click)="cerrarScanner()">
   <div class="scanner-box" (click)="$event.stopPropagation()">
     <button class="modal-close scanner-close" (click)="cerrarScanner()">×</button>
-    <div class="scanner-view">
+    <div class="scanner-view" (click)="reenfocarScannerModal()" title="Toca para reenfocar">
       <video #scannerVideo autoplay playsinline muted></video>
-      <div class="scanner-frame"></div>
+      <div class="scanner-frame" [class.refocusing]="scannerRefocusing"><span></span></div>
+      <div class="scanner-focus-tip"><mat-icon>center_focus_strong</mat-icon>Toca para reenfocar</div>
     </div>
-    <p class="scanner-hint">Apunta al código de barras</p>
+    <p class="scanner-hint">{{ scannerFocusMessage }}</p>
   </div>
 </div>
 
@@ -1062,6 +1080,7 @@ export interface OrdenEnEspera {
 export class VentaRapida implements AfterViewInit, OnDestroy {
   private ventasService = inject(VentasService);
   private posSessionService = inject(PosSessionService);
+  private inventarioService = inject(InventarioService);
   private syncStatus = inject(SyncStatusService);
   private dialog = inject(MatDialog);
   private reportingService = inject(ReportingService);
@@ -1499,6 +1518,8 @@ cambio = 0;  // solo para el recibo impreso que se genera en string template
   lastVentaResultado: any = null;
   mobileScannerMessage = 'Iniciando cámara...';
   mobileScannerError = false;
+  scannerRefocusing = false;
+  scannerFocusMessage = 'Apunta al QR o código de barras';
   mobileScannerEnabled = false;
   mobileClientConfirmed = false;
   clienteBusqueda = '';
@@ -1511,34 +1532,16 @@ cambio = 0;  // solo para el recibo impreso que se genera en string template
   private mobileBarcodeDetectorTimer: ReturnType<typeof setInterval> | null = null;
   private mobileScannerLastCode = '';
   private mobileScannerLastAt = 0;
-  private scannerFormats = [
-    BarcodeFormat.QR_CODE,
-    BarcodeFormat.EAN_13,
-    BarcodeFormat.EAN_8,
-    BarcodeFormat.UPC_A,
-    BarcodeFormat.UPC_E,
-    BarcodeFormat.CODE_128,
-    BarcodeFormat.CODE_39,
-    BarcodeFormat.CODE_93,
-    BarcodeFormat.ITF,
-    BarcodeFormat.CODABAR,
-    BarcodeFormat.DATA_MATRIX,
-    BarcodeFormat.PDF_417,
-  ];
-  private codeReader = new BrowserMultiFormatReader(new Map<DecodeHintType, any>([
-    [DecodeHintType.POSSIBLE_FORMATS, this.scannerFormats],
-    [DecodeHintType.TRY_HARDER, true],
-  ]), {
-    delayBetweenScanAttempts: 120,
-    delayBetweenScanSuccess: 700,
-    tryPlayVideoTimeout: 5000,
-  });
+  private nativeDetectorBusy = false;
+  private codeReader = createBarcodeReader();
 
   private http = inject(HttpClient);
   private _scannerRemoteLast = 0;
   private _scannerRemoteTimer: any = null;
 
   selectedAlmacen = '';
+  ubicacionesAlmacen: Ubicacion[] = [];
+  ubicacionPickerAbiertoId: string | null = null;
   almacenes: any[] = [];
   loading = signal(false);
 
@@ -1592,10 +1595,13 @@ productos = signal<Producto[]>([]);
       this.ws.on('producto_actualizado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('producto_eliminado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('productos_importados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('productos_estado_actualizado').subscribe(message => this.onProductosEstadoActualizado(message)),
       this.ws.on('categoria_creada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('categoria_actualizada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('categoria_eliminada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('precios_actualizados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('precio_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('catalogo_actualizado').subscribe(() => this.refreshCatalogoLive()),
     ];
     window.addEventListener('keydown', this._onScannerKey, true);
     this._iniciarPollingRemoto();
@@ -1627,6 +1633,26 @@ productos = signal<Producto[]>([]);
   private refreshCatalogoLive() {
     if (this.liveRefreshTimer) clearTimeout(this.liveRefreshTimer);
     this.liveRefreshTimer = setTimeout(() => this.loadData(), 500);
+  }
+
+  private onProductosEstadoActualizado(message: { data?: any }) {
+    const data = message?.data || {};
+    const ids = new Set<string>(Array.isArray(data.producto_ids) ? data.producto_ids : []);
+    if (data.esta_activo === false && ids.size > 0) {
+      const cantidadAnterior = this.carrito.length;
+      this.carrito = this.carrito.filter(item =>
+        !ids.has(item.producto.id) && !ids.has(item.productoPrincipalId || '')
+      );
+      const retirados = cantidadAnterior - this.carrito.length;
+      if (retirados > 0) {
+        this.guardarEstadoCarrito();
+        this.mostrarToast(
+          `${retirados} ítem(s) fueron retirados porque el producto se desactivó`,
+          'warning',
+        );
+      }
+    }
+    this.refreshCatalogoLive();
   }
 
   private _iniciarPollingRemoto() {
@@ -1670,15 +1696,13 @@ productos = signal<Producto[]>([]);
             this.selectedAlmacen = data[0].id;
           }
         }
+        this.cargarUbicacionesAlmacen();
         forkJoin({
-          productos: this.ventasService.getProductos(),
           categorias: this.ventasService.getCategorias(),
           catalogo: this.ventasService.getPosCatalogo(this.sucursalContext.id),
           clientes: this.ventasService.getClientes(),
         }).subscribe({
-          next: ({ productos, categorias, catalogo, clientes }) => {
-            const catalogoByProduct = new Map((catalogo || []).map((p: any) => [p.id, p]));
-
+          next: ({ categorias, catalogo, clientes }) => {
             const cats = (categorias || []).map((c: any) => ({
               id: c.id,
               nombre: c.nombre,
@@ -1687,8 +1711,8 @@ productos = signal<Producto[]>([]);
             }));
             this.categorias.set([{ id: 'todos', nombre: 'Todos', color: '#E5E7EB', cantidad: 0 }, ...cats]);
 
-            const prods = (productos || []).filter((p: any) => catalogoByProduct.has(p.id)).map((p: any) => {
-              const comercial: any = catalogoByProduct.get(p.id) || {};
+            const prods = (catalogo || []).map((comercial: any) => {
+              const p = comercial;
               const presentaciones = (comercial.presentaciones || []) as PosPresentacionCatalogo[];
               const seleccionada = presentaciones.find(x => x.id === p.presentacionSeleccionadaId) || presentaciones.find(x => x.es_base) || presentaciones[0] || null;
               return ({
@@ -1697,13 +1721,13 @@ productos = signal<Producto[]>([]);
               nombre: p.nombre,
               color: p.color || '#888888',
               precio: Number(seleccionada?.precio_venta) || 0,
-              costo: Number(p.precio_compra) || 0,
+              costo: 0,
               stock: Number(comercial.stock_disponible_base ?? comercial.stock_base) || 0,
-              categoria: p.categoria?.nombre || 'Sin categoría',
-              color_pastel: p.categoria?.color_pastel || null,
+              categoria: p.categoria || 'Sin categoría',
+              color_pastel: p.color_pastel || null,
               categoria_id: p.categoria_id,
-              categoria_tipo_uso: p.categoria?.tipo_uso || null,
-              unidad: this.normalizarUnidad(p.unidad || 'unidad'),
+              categoria_tipo_uso: p.categoria_tipo_uso || null,
+              unidad: this.normalizarUnidad(p.unidad_base || 'unidad'),
               equivalencia_litros: Number(p.equivalencia_litros) || 1,
               usa_conversion: p.usa_conversion === true,
               unidad_venta: this.normalizarUnidad(p.unidad_venta || p.unidad || 'unidad'),
@@ -1714,7 +1738,8 @@ productos = signal<Producto[]>([]);
               componentes_venta: p.componentes_venta || [],
               presentaciones,
               presentacionSeleccionadaId: seleccionada?.id || null,
-              unidad_base: comercial.unidad_base || p.unidad || 'unidad',
+              unidad_base: comercial.unidad_base || 'unidad',
+              ubicacion: comercial.ubicacion || null,
             });
             });
             this.productos.set(prods);
@@ -2044,6 +2069,7 @@ return {
         esComponenteAuto: item.es_componente_auto || false,
         productoPrincipalId: item.producto_principal_id || null,
         componenteDesemparejado: item.componente_desemparejado || false,
+        ubicacionId: item.ubicacion_id || null,
       } as CarritoItem;
     }));
     this.posSessionSyncing = false;
@@ -2066,7 +2092,36 @@ return {
       producto_principal_id: item.productoPrincipalId || null,
       componente_desemparejado: item.componenteDesemparejado || false,
       line_id: item.lineId,
+      ubicacion_id: item.ubicacionId || undefined,
     };
+  }
+
+  cargarUbicacionesAlmacen() {
+    if (!this.selectedAlmacen) { this.ubicacionesAlmacen = []; return; }
+    this.inventarioService.getUbicaciones(this.selectedAlmacen).subscribe({
+      next: lista => this.ubicacionesAlmacen = lista,
+      error: () => this.ubicacionesAlmacen = [],
+    });
+  }
+
+  toggleUbicacionPicker(item: CarritoItem) {
+    const id = item.lineId || item.producto.id;
+    this.ubicacionPickerAbiertoId = this.ubicacionPickerAbiertoId === id ? null : id;
+  }
+
+  ubicacionPickerAbiertoPara(item: CarritoItem): boolean {
+    return this.ubicacionPickerAbiertoId === (item.lineId || item.producto.id);
+  }
+
+  elegirUbicacionCarrito(item: CarritoItem, ubicacionId: string) {
+    item.ubicacionId = ubicacionId || null;
+    this.ubicacionPickerAbiertoId = null;
+    this.actualizarPosItem(item);
+  }
+
+  nombreUbicacionElegida(item: CarritoItem): string {
+    if (!item.ubicacionId) return 'Automático';
+    return this.ubicacionesAlmacen.find(u => u.id === item.ubicacionId)?.nombre || 'Automático';
   }
 
   private ventaDetallePayload(item: CarritoItem) {
@@ -2083,6 +2138,7 @@ return {
       es_componente_auto: item.esComponenteAuto || false,
       producto_principal_id: item.productoPrincipalId || undefined,
       componente_desemparejado: item.componenteDesemparejado || false,
+      ubicacion_id: item.ubicacionId || undefined,
     };
   }
 
@@ -2478,7 +2534,7 @@ return {
   }
 
   actualizarPrecio(item: CarritoItem, precio: number) {
-    const minimo = this.getPrecioMinimoProducto(item.producto);
+    const minimo = Number(item.presentacion?.precio_minimo || 0);
     if (minimo > 0 && precio < minimo && !this.authService.isAdmin()) {
       this.mostrarToast(`Precio mínimo para "${item.producto.nombre}" es Bs ${minimo.toFixed(2)}`, 'error');
       item.precioUnitario = Math.max(item.precioUnitario, minimo);
@@ -2488,19 +2544,6 @@ return {
     item.precioUnitario = precio;
     item.subtotal = this.calcularSubtotalProducto(item.producto, item.cantidad, precio);
     this.actualizarPosItem(item);
-  }
-
-  getPrecioMinimoProducto(p: Producto): number {
-    let minimo = 0;
-    if (p.margen_minimo_porcentaje && p.margen_minimo_porcentaje > 0) {
-      minimo = (p.precio_compra || 0) * (1 + (p.margen_minimo_porcentaje / 100));
-    } else if (this.margenMinimoGlobalPorcentaje > 0) {
-      minimo = (p.precio_compra || 0) * (1 + (this.margenMinimoGlobalPorcentaje / 100));
-    }
-    if (p.precio_venta_minimo && p.precio_venta_minimo > minimo) {
-      minimo = p.precio_venta_minimo;
-    }
-    return minimo;
   }
 
   cargarPoliticaPrecios() {
@@ -2839,20 +2882,23 @@ return {
     let detector: any;
     try {
       detector = new BarcodeDetectorCtor({
-        formats: ['qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'itf', 'codabar', 'data_matrix', 'pdf417'],
+        formats: SCANNER_NATIVE_FORMATS,
       });
     } catch {
       detector = new BarcodeDetectorCtor();
     }
 
     this.mobileBarcodeDetectorTimer = setInterval(async () => {
-      if (!this.mobileScannerEnabled || !this.mobileScannerRunning || videoEl.readyState < 2) return;
+      if (!this.mobileScannerEnabled || !this.mobileScannerRunning || this.nativeDetectorBusy || videoEl.readyState < 2) return;
+      this.nativeDetectorBusy = true;
       try {
         const results = await detector.detect(videoEl);
         const value = results?.[0]?.rawValue || results?.[0]?.rawValueText;
         if (value) this.handleScannedCode(value, 'BarcodeDetector');
       } catch {
         // BarcodeDetector falla mientras el video aún no tiene frame usable.
+      } finally {
+        this.nativeDetectorBusy = false;
       }
     }, 250);
   }
@@ -2860,6 +2906,7 @@ return {
   private stopNativeBarcodeDetector() {
     if (this.mobileBarcodeDetectorTimer) clearInterval(this.mobileBarcodeDetectorTimer);
     this.mobileBarcodeDetectorTimer = null;
+    this.nativeDetectorBusy = false;
   }
 
   private _handleScannerKey(event: KeyboardEvent) {
@@ -3000,13 +3047,7 @@ return {
       this.mobileScannerError = false;
       this.startNativeBarcodeDetector(videoEl);
 
-      this.mobileScannerControls = await (this.codeReader as any).decodeFromConstraints({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      }, videoEl, (result: any, err: any) => {
+      this.mobileScannerControls = await (this.codeReader as any).decodeFromConstraints(SCANNER_VIDEO_CONSTRAINTS, videoEl, (result: any, err: any) => {
         if (err) {
           const name = err?.name || '';
           if (name && name !== 'NotFoundException' && name !== 'ChecksumException' && name !== 'FormatException') {
@@ -3018,9 +3059,13 @@ return {
 
         this.handleScannedCode(result.getText(), 'ZXing');
       });
+      const focusSupported = await optimizeScannerCamera(videoEl);
+      if (this.mobileScannerEnabled) this.mobileScannerMessage = focusSupported
+        ? 'Enfoque continuo activo. Toca si se ve borroso'
+        : 'Apunta al QR o código de barras';
     } catch (e: any) {
       console.error('[POS] Error iniciarScannerMovil:', e?.name, e?.message, e);
-      this.mobileScannerRunning = false;
+      this.detenerScannerMovil();
       this.mobileScannerError = true;
       if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
         this.mobileScannerMessage = 'Permiso denegado. ¿Aceptaste el permiso de cámara?';
@@ -3044,6 +3089,7 @@ return {
 
   abrirScanner() {
     this.showScannerModal = true;
+    this.scannerFocusMessage = 'Iniciando cámara…';
     setTimeout(() => this.iniciarCamara(), 300);
   }
 
@@ -3062,21 +3108,11 @@ return {
         return;
       }
 
-      const devices = await BrowserMultiFormatReader.listVideoInputDevices();
-      const back = devices.find((d: any) => d.label.toLowerCase().includes('back') || d.label.toLowerCase().includes('trasera') || d.label.toLowerCase().includes('environment'));
-      const deviceId = back?.deviceId || devices[0]?.deviceId;
-
-      if (!deviceId) {
-        this.mostrarToast('No se encontró cámara', 'error');
-        this.showScannerModal = false;
-        return;
-      }
-
       const videoEl = this.scannerVideo?.nativeElement;
       if (!videoEl) return;
       this.scannerRunning = true;
 
-      this.scannerControls = await (this.codeReader as any).decodeFromVideoDevice(deviceId, videoEl, (result: any, err: any) => {
+      this.scannerControls = await (this.codeReader as any).decodeFromConstraints(SCANNER_VIDEO_CONSTRAINTS, videoEl, (result: any, err: any) => {
         if (result) {
           const barcode = result.getText();
           if (barcode) {
@@ -3085,8 +3121,12 @@ return {
           }
         }
       });
+      const focusSupported = await optimizeScannerCamera(videoEl);
+      this.scannerFocusMessage = focusSupported
+        ? 'Enfoque continuo activo · toca la imagen si está borrosa'
+        : 'Apunta al QR o código de barras';
     } catch (e: any) {
-      this.scannerRunning = false;
+      this.detenerCamara();
       if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
         this.mostrarToast('Permiso de cámara denegado', 'error');
       } else {
@@ -3101,6 +3141,28 @@ return {
     try { this.scannerControls?.stop?.(); } catch { /* ignore */ }
     this.scannerControls = null;
     this.detenerVideo(this.scannerVideo?.nativeElement);
+  }
+
+  async reenfocarScannerMovil() {
+    if (this.scannerRefocusing || !this.mobileScannerRunning) return;
+    const video = this.mobileScannerVideo?.nativeElement;
+    if (!video) return;
+    this.scannerRefocusing = true;
+    this.mobileScannerMessage = 'Reenfocando cámara…';
+    const focused = await refocusScannerCamera(video);
+    this.mobileScannerMessage = focused ? 'Enfoque ajustado' : 'Mantén el código estable dentro del marco';
+    setTimeout(() => this.scannerRefocusing = false, 420);
+  }
+
+  async reenfocarScannerModal() {
+    if (this.scannerRefocusing || !this.scannerRunning) return;
+    const video = this.scannerVideo?.nativeElement;
+    if (!video) return;
+    this.scannerRefocusing = true;
+    this.scannerFocusMessage = 'Reenfocando cámara…';
+    const focused = await refocusScannerCamera(video);
+    this.scannerFocusMessage = focused ? 'Enfoque ajustado · mantén el código dentro del marco' : 'Mantén el código estable dentro del marco';
+    setTimeout(() => this.scannerRefocusing = false, 420);
   }
 
   private detenerVideo(videoEl?: HTMLVideoElement) {
@@ -3999,7 +4061,14 @@ ${cliente ? `
       },
       error: (err) => {
         this.loading.set(false);
-        this.mostrarToast(getErrorMessage(err, 'Error al registrar venta'), 'error');
+        const mensaje = getErrorMessage(err, 'Error al registrar venta');
+        if (usarCheckoutCompartido && err?.status === 409 && /precio/i.test(mensaje)) {
+          this.reemplazarPosSessionConCarritoActual(
+            'Carrito actualizado con los precios vigentes. Revísalo y vuelve a cobrar'
+          );
+          return;
+        }
+        this.mostrarToast(mensaje, 'error');
       }
     });
 

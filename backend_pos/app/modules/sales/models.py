@@ -397,6 +397,7 @@ class PosSessionItem(Base):
     producto_principal_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=True)
     componente_desemparejado = Column(Boolean, default=False)
     line_id = Column(String(80), nullable=True)
+    ubicacion_id = Column(UUID(as_uuid=True), ForeignKey("ubicaciones.id"), nullable=True)
     creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     actualizado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 

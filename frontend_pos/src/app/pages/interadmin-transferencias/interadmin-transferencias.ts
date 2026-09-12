@@ -1,4 +1,4 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -16,6 +16,8 @@ import { InventarioService } from '../../services/inventario.service';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 import { getErrorMessage } from '../../utils/http-error';
+import { WebSocketService } from '../../services/websocket.service';
+import { Subscription } from 'rxjs';
 
 @Component({
   selector: 'app-interadmin-transferencias',
@@ -28,7 +30,7 @@ import { getErrorMessage } from '../../utils/http-error';
   templateUrl: './interadmin-transferencias.html',
   styleUrls: ['./interadmin-transferencias.scss']
 })
-export class InteradminTransferencias implements OnInit {
+export class InteradminTransferencias implements OnInit, OnDestroy {
   loading = false;
   transferencias: any[] = [];
   cuentas: any[] = [];
@@ -64,6 +66,7 @@ export class InteradminTransferencias implements OnInit {
   productoSeleccionado: any = null;
   cantidadNueva = 1;
   costoNuevo = 0;
+  private productStateSub?: Subscription;
 
   constructor(
     private interadmin: InteradminService,
@@ -71,12 +74,25 @@ export class InteradminTransferencias implements OnInit {
     private http: HttpClient,
     private snack: MatSnackBar,
     private dialog: MatDialog,
+    private ws: WebSocketService,
   ) {}
 
   ngOnInit(): void {
     this.loadCuentas();
     this.loadAlmacenes();
     this.loadTransferencias();
+    this.productStateSub = this.ws.on('productos_estado_actualizado').subscribe(message => {
+      if (message.data?.esta_activo !== false) return;
+      const ids = new Set<string>(message.data?.producto_ids || []);
+      this.productos = this.productos.filter(p => !ids.has(p.id));
+      this.productosDestino = this.productosDestino.filter(p => !ids.has(p.id));
+      if (this.productoSeleccionado && ids.has(this.productoSeleccionado.id)) this.productoSeleccionado = null;
+      if (this.productoDestinoSeleccionado && ids.has(this.productoDestinoSeleccionado.id)) this.productoDestinoSeleccionado = null;
+    });
+  }
+
+  ngOnDestroy(): void {
+    this.productStateSub?.unsubscribe();
   }
 
   loadCuentas(): void {

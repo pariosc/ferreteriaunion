@@ -8,7 +8,7 @@ import { Router } from '@angular/router';
 import { Chart, registerables } from 'chart.js';
 import { Subscription } from 'rxjs';
 import { DashboardService, DashboardState } from './dashboard.service';
-import { TrendData, ClientData, RankingItem, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedorRendimiento } from './dashboard.models';
+import { TrendData, ClientData, ProductRanking, ProveedorRanking, DashboardAlert, CriticalProduct, NoRotationProduct, CashStatus, RecentEvent, BranchPerformance, VendedorRendimiento } from './dashboard.models';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { SucursalesService, Sucursal } from '../../services/sucursales.service';
@@ -57,7 +57,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   private wsSubs: Subscription[] = [];
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private mainChartInstance: Chart | null = null;
   private sparklineCharts: Chart[] = [];
   private variationChartInstance: Chart | null = null;
   private historyChartInstance: Chart | null = null;
@@ -84,14 +83,17 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   trendData: TrendData[] = [];
   prevTrendData: TrendData[] = [];
   topClientes: ClientData[] = [];
-  topProveedores: RankingItem[] = [];
   topProductsVolumen: ProductRanking[] = [];
   topProductsGanancia: ProductRanking[] = [];
   topProveedoresVolumen: ProveedorRanking[] = [];
   topProveedoresGanancia: ProveedorRanking[] = [];
+  rentabilidadMarcas: { name: string; ventas: number; ganancia: number; margen: number; percentage: number }[] = [];
   operationalAlerts: DashboardAlert[] = [];
   criticalProducts: CriticalProduct[] = [];
   noRotationProducts: NoRotationProduct[] = [];
+  inventoryValuation = { cost: 0, sale: 0 };
+  reorderSummary = { items: 0, estimatedCost: 0 };
+  paymentSummary: { method: string; total: number }[] = [];
   cashStatus: CashStatus = { abierta: false, efectivoEsperado: 0, ingresosEfectivo: 0, totalVentas: 0 };
   recentEvents: RecentEvent[] = [];
   branchPerformance: BranchPerformance[] = [];
@@ -119,11 +121,10 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   currentMonthTrend: number[] = [];
 
   gananciaActual = 0;
-  gananciaActualRaw = 0;
   metaGanancia = 10000;
   cumplimiento = 0;
 
-  sixMonthLabels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun'];
+  sixMonthLabels: string[] = this.computeSixMonthLabels();
   sixMonthData: number[] = [];
 
   editandoMeta = false;
@@ -131,6 +132,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
 
   ngOnInit(): void {
     const today = new Date();
+    this.heroGrowthLabel = this.getGrowthLabel(this.selectedPeriod);
     this.fechaFinModel = this.formatDate(today);
     this.fechaInicioModel = this.formatDate(new Date(today.getFullYear(), today.getMonth(), 1));
     this.selectedSucursalId = this.sucursalContext.id;
@@ -190,6 +192,23 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     }
   }
 
+  private computeSixMonthLabels(ref: Date = new Date()): string[] {
+    const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const out: string[] = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(ref.getFullYear(), ref.getMonth() - i, 1);
+      out.push(meses[d.getMonth()]);
+    }
+    return out;
+  }
+
+  private chartAxisColors(): { grid: string; ticks: string } {
+    const styles = getComputedStyle(document.documentElement);
+    const ticks = (styles.getPropertyValue('--fu-text-muted') || '#8D9093').trim();
+    const border = (styles.getPropertyValue('--fu-border') || 'rgba(255,255,255,0.10)').trim();
+    return { grid: border, ticks };
+  }
+
   private formatDate(d: Date): string {
     const ye = d.getFullYear();
     const mo = String(d.getMonth() + 1).padStart(2, '0');
@@ -212,29 +231,13 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private cargarVendedores(): void {
-    const hoy = new Date();
-    let desde: Date;
-    if (this.usingCustomRange) {
-      desde = new Date(this.fechaInicioModel + 'T00:00:00');
-    } else {
-      switch (this.selectedPeriod) {
-        case 'today': desde = hoy; break;
-        case 'week': {
-          const dow = hoy.getDay();
-          const lunesOffset = dow === 0 ? 6 : dow - 1;
-          desde = new Date(hoy);
-          desde.setDate(hoy.getDate() - lunesOffset);
-          break;
-        }
-        case 'month': desde = new Date(hoy.getFullYear(), hoy.getMonth(), 1); break;
-        case 'year': desde = new Date(hoy.getFullYear(), 0, 1); break;
-        default: desde = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-      }
-    }
-    const hasta = this.usingCustomRange ? this.fechaFinModel : this.formatDate(hoy);
-    const desdeStr = this.formatDate(desde);
+    // El rango lo resuelve el backend: rango manual -> desde/hasta; si no, 'period'
+    // (misma semántica de negocio que el dashboard, sin recalcular fechas aquí).
+    const range = this.usingCustomRange
+      ? { desde: this.fechaInicioModel, hasta: this.fechaFinModel }
+      : { period: this.selectedPeriod };
 
-    this.dashboardService.getVendedoresReport(desdeStr, hasta, this.selectedSucursalId || undefined).subscribe({
+    this.dashboardService.getVendedoresReport(range, this.selectedSucursalId || undefined).subscribe({
       next: (res) => {
         this.vendedores = res.rows || [];
         this.vendedoresTotalVentas = this.vendedores.reduce((sum, v) => sum + v.ventas_bs, 0);
@@ -300,12 +303,20 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     this.router.navigate([`${this.getBaseRoute()}/inventario`], { queryParams: { tab: 'productos' } });
   }
 
+  goToInventory(): void {
+    this.router.navigate([`${this.getBaseRoute()}/inventario`], { queryParams: { tab: 'stock' } });
+  }
+
   goToCaja(): void {
     this.router.navigate([`${this.getBaseRoute()}/caja`], { queryParams: { tab: 'operaciones' } });
   }
 
   goToRecentEvents(): void {
     this.router.navigate([`${this.getBaseRoute()}/historial-ventas`], { queryParams: { period: 'today' } });
+  }
+
+  goToReports(): void {
+    this.router.navigate([`${this.getBaseRoute()}/reportes`]);
   }
 
   get alertasComerciales(): { icon: string; title: string; detail: string; tone: 'danger' | 'warn' | 'info' | 'success' }[] {
@@ -368,20 +379,24 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.trendData = state.trendData;
       this.prevTrendData = state.prevTrendData || [];
       this.topClientes = state.topClientes;
-      this.topProveedores = state.topProveedores;
       this.topProductsVolumen = state.topProductsVolumen;
       this.topProductsGanancia = state.topProductsGanancia;
       this.topProveedoresVolumen = state.topProveedoresVolumen;
       this.topProveedoresGanancia = state.topProveedoresGanancia;
+      this.rentabilidadMarcas = state.rentabilidadMarcas || [];
       this.operationalAlerts = state.operationalAlerts || [];
       this.criticalProducts = state.criticalProducts || [];
       this.noRotationProducts = state.noRotationProducts || [];
+      this.inventoryValuation = state.inventoryValuation || { cost: 0, sale: 0 };
+      this.reorderSummary = state.reorderSummary || { items: 0, estimatedCost: 0 };
+      this.paymentSummary = state.paymentSummary || [];
       this.cashStatus = state.cashStatus || { abierta: false, efectivoEsperado: 0, ingresosEfectivo: 0, totalVentas: 0 };
       this.recentEvents = state.recentEvents || [];
       this.branchPerformance = state.branchPerformance || [];
 
       this.heroValue = state.gananciaActual || 0;
-      this.heroGrowth = state.kpiCards[1]?.change || 0;
+      // El badge del hero acompaña al título "Ventas del Período": refleja la variación de ventas.
+      this.heroGrowth = state.variationPercent || 0;
 
       const ventas = state.kpiCards[0]?.value || 0;
       const ganancia = state.kpiCards[1]?.value || 0;
@@ -414,11 +429,13 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.buildVariationSeries();
 
       this.gananciaActual = state.gananciaActual;
-      this.gananciaActualRaw = state.gananciaActualRaw ?? 0;
       this.metaGanancia = state.metaGanancia;
       this.cumplimiento = state.cumplimiento;
 
       this.sixMonthData = state.sixMonthData;
+      this.sixMonthLabels = state.sixMonthLabels?.length === 6
+        ? state.sixMonthLabels
+        : this.computeSixMonthLabels();
 
     } catch (e) {
       console.error('onDataReceived error:', e);
@@ -431,19 +448,20 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
 
   // ==================== CHART METHODS ====================
 
-  private initAllCharts(): void {
-    const inits = [this.initMainChart, this.initSparklines, this.initVariationChart, this.initHistoryChart, this.initBranchesChart];
-    for (const fn of inits) {
-      try { fn.call(this); } catch (e) { console.error('Chart error:', e); }
-    }
-  }
-
   private ensureChartsReady(): void {
-    if (!this.mainChartInstance) this.initMainChart();
     if (this.sparklineCharts.length < this.miniKpis.length) this.initSparklines();
     if (!this.variationChartInstance) this.initVariationChart();
     if (!this.historyChartInstance) this.initHistoryChart();
     if (!this.branchesChartInstance) this.initBranchesChart();
+  }
+
+  /** Ejes coherentes con el tema oscuro del dashboard. */
+  private themedScales(): any {
+    const { grid, ticks } = this.chartAxisColors();
+    return {
+      y: { beginAtZero: true, grid: { color: grid }, ticks: { color: ticks, font: { size: 11 } } },
+      x: { grid: { display: false }, ticks: { color: ticks, font: { size: 11 } } },
+    };
   }
 
   private scheduleChartsRender(): void {
@@ -462,7 +480,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private resizeAllCharts(): void {
-    this.mainChartInstance?.resize();
     this.sparklineCharts.forEach(chart => chart.resize());
     this.variationChartInstance?.resize();
     this.historyChartInstance?.resize();
@@ -470,11 +487,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private updateAllCharts(): void {
-    if (this.mainChartInstance) {
-      this.mainChartInstance.data.labels = this.trendData.map(d => d.day);
-      this.mainChartInstance.data.datasets[0].data = this.trendData.map(d => d.sales);
-      this.mainChartInstance.update('none');
-    }
     this.sparklineCharts.forEach((chart, i) => {
       const data = this.sparklinesData[i] || [];
       chart.data.labels = data.map((_, idx) => String(idx + 1));
@@ -488,6 +500,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.variationChartInstance.update('none');
     }
     if (this.historyChartInstance) {
+      this.historyChartInstance.data.labels = this.sixMonthLabels;
       this.historyChartInstance.data.datasets[0].data = this.sixMonthData;
       this.historyChartInstance.update('none');
     }
@@ -500,7 +513,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private destroyAllCharts(): void {
-    this.mainChartInstance?.destroy();
     this.sparklineCharts.forEach(c => c.destroy());
     this.sparklineCharts = [];
     this.variationChartInstance?.destroy();
@@ -512,17 +524,6 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
     const canvas = document.getElementById(id) as HTMLCanvasElement | null;
     if (!canvas) { console.warn(`Canvas #${id} not found`); return null; }
     return canvas.getContext('2d');
-  }
-
-  private initMainChart(): void {
-    if (this.mainChartInstance) this.mainChartInstance.destroy();
-    const ctx = this.safeGetCanvas('mainEvolChart');
-    if (!ctx) return;
-    this.mainChartInstance = new Chart(ctx, {
-      type: 'line',
-      data: { labels: this.trendData.map(d => d.day), datasets: [{ label: 'Ventas', data: this.trendData.map(d => d.sales), borderColor: '#FD7B41', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }] },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }, x: { grid: { display: false }, ticks: { font: { size: 11 } } } } }
-    });
   }
 
   private initSparklines(): void {
@@ -542,12 +543,12 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private buildSparklinesData(): void {
+    // Cada sparkline es la evolución del período actual del KPI que acompaña.
     this.sparklinesData = [
       this.trendData.map(d => d.sales),
       this.trendData.map(d => d.ganancia),
-      this.sixMonthData,
-      this.topClientes.map(c => c.volumen),
-      this.branchPerformance.map(b => b.ventas),
+      this.trendData.map(d => d.tickets ?? 0),
+      this.trendData.map(d => ((d.tickets ?? 0) > 0 ? d.sales / (d.tickets as number) : 0)),
     ].map(series => series.length ? [...series] : [0]);
   }
 
@@ -570,14 +571,14 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       data: {
         labels: this.variationLabels,
         datasets: [
-          { label: 'Mes Anterior', data: this.prevMonthTrend, borderColor: '#9CA3AF', backgroundColor: 'transparent', borderWidth: 2, borderDash: [5, 5], tension: 0.4, pointRadius: 3, pointBackgroundColor: '#9CA3AF', fill: false },
-          { label: 'Mes Actual', data: this.currentMonthTrend, borderColor: '#FD7B41', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }
+          { label: 'Período anterior', data: this.prevMonthTrend, borderColor: '#9CA3AF', backgroundColor: 'transparent', borderWidth: 2, borderDash: [5, 5], tension: 0.4, pointRadius: 3, pointBackgroundColor: '#9CA3AF', fill: false },
+          { label: 'Período actual', data: this.currentMonthTrend, borderColor: '#FD7B41', backgroundColor: 'transparent', borderWidth: 2.5, tension: 0.4, pointRadius: 4, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: false }
         ]
       },
       options: {
         responsive: true, maintainAspectRatio: false,
-        plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, padding: 16, font: { size: 11 } } } },
-        scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }, x: { grid: { display: false }, ticks: { font: { size: 11 } } } }
+        plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, padding: 16, color: this.chartAxisColors().ticks, font: { size: 11 } } } },
+        scales: this.themedScales()
       }
     });
   }
@@ -592,7 +593,7 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
         labels: this.sixMonthLabels,
         datasets: [{ label: 'Ventas', data: this.sixMonthData, borderColor: '#FD7B41', backgroundColor: 'rgba(253, 123, 65, 0.08)', borderWidth: 2.5, tension: 0, pointRadius: 6, pointBackgroundColor: '#FD7B41', pointBorderColor: '#FFFFFF', pointBorderWidth: 2, fill: true }]
       },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }, x: { grid: { display: false }, ticks: { font: { size: 11 } } } } }
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: this.themedScales() }
     });
   }
 
@@ -613,12 +614,9 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
         responsive: true,
         maintainAspectRatio: false,
         plugins: {
-          legend: { position: 'bottom', labels: { usePointStyle: true, padding: 14, font: { size: 11 } } }
+          legend: { position: 'bottom', labels: { usePointStyle: true, padding: 14, color: this.chartAxisColors().ticks, font: { size: 11 } } }
         },
-        scales: {
-          x: { grid: { display: false }, ticks: { font: { size: 11 } } },
-          y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { size: 11 } } }
-        }
+        scales: this.themedScales()
       }
     });
   }

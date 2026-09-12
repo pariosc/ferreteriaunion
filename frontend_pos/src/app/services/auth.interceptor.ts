@@ -24,6 +24,13 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
 
   return next(req).pipe(
     catchError((error: HttpErrorResponse) => {
+      const detail = error.error?.detail;
+      if (error.status === 423 && detail?.code === 'SYSTEM_SHUTDOWN') {
+        sessionStorage.setItem('system_shutdown_info', JSON.stringify(detail));
+        authService.logout();
+        router.navigate(['/sistema-cerrado']);
+        return throwError(() => error);
+      }
       // Solo hacer logout y redirigir si es 401 Y no es la página de login
       if (error.status === 401 && !req.url.includes('/auth/login') && !req.url.includes('/auth/refresh') && authService.getRefreshToken()) {
         return authService.refreshAccessToken().pipe(

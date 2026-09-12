@@ -1,110 +1,247 @@
-<div class="inv-page" [class.inv-page-embedded]="embedded">
-  <div class="page-header" *ngIf="!embedded">
-    <div class="header-left">
-      <div class="header-icon">
-        <mat-icon>price_change</mat-icon>
-      </div>
+<div class="price-page" [class.embedded]="embedded">
+  <header class="price-header">
+    <div class="title-block">
+      <span class="title-icon"><mat-icon>sell</mat-icon></span>
       <div>
-        <h1 class="page-title">Actualizar Precios</h1>
-        <p class="page-sub">Edición rápida de precios de compra, venta y mínimos</p>
+        <h2>Centro de precios</h2>
+        <p>Gestiona precios vigentes y compáralos con costos de inventario actualizados en vivo.</p>
       </div>
     </div>
+    <label class="branch-field">
+      <span>Sucursal</span>
+      <select [ngModel]="sucursalId()" (ngModelChange)="cambiarSucursal($event)" [disabled]="loading() || saving()">
+        <option *ngFor="let sucursal of sucursales()" [value]="sucursal.id">{{ sucursal.nombre }}</option>
+      </select>
+    </label>
+  </header>
+
+  <div class="sync-alert" *ngIf="remotePending()">
+    <mat-icon>sync_problem</mat-icon>
+    <span>Hay precios más recientes en el servidor. Tus cambios locales se conservaron.</span>
+    <button type="button" (click)="actualizarDatosRemotos()">Descartar y actualizar</button>
   </div>
 
-  <div class="main-card">
-    <!-- Toolbar -->
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <div class="search-box">
-          <mat-icon>search</mat-icon>
-          <input type="text" placeholder="Buscar producto..." [ngModel]="searchTerm()" (ngModelChange)="searchTerm.set($event)">
+  <section class="kpi-grid" aria-label="Resumen de precios">
+    <button type="button" class="kpi-card" [class.active]="estado()==='todos'" (click)="setEstado('todos')">
+      <span class="kpi-icon neutral"><mat-icon>inventory_2</mat-icon></span>
+      <span><strong>{{ resumen().total }}</strong><small>Presentaciones</small></span>
+    </button>
+    <button type="button" class="kpi-card" [class.active]="estado()==='sin_precio'" (click)="setEstado('sin_precio')">
+      <span class="kpi-icon warning"><mat-icon>price_check</mat-icon></span>
+      <span><strong>{{ resumen().sin_precio }}</strong><small>Sin precio fijo</small></span>
+    </button>
+    <button type="button" class="kpi-card" [class.active]="estado()==='bajo_costo'" (click)="setEstado('bajo_costo')">
+      <span class="kpi-icon danger"><mat-icon>trending_down</mat-icon></span>
+      <span><strong>{{ resumen().bajo_costo }}</strong><small>Bajo costo</small></span>
+    </button>
+    <button type="button" class="kpi-card" [class.active]="estado()==='margen_bajo'" (click)="setEstado('margen_bajo')">
+      <span class="kpi-icon info"><mat-icon>percent</mat-icon></span>
+      <span><strong>{{ resumen().margen_bajo }}</strong><small>Margen bajo</small></span>
+    </button>
+    <button type="button" class="kpi-card" [class.active]="estado()==='no_disponibles'" (click)="setEstado('no_disponibles')">
+      <span class="kpi-icon muted"><mat-icon>visibility_off</mat-icon></span>
+      <span><strong>{{ resumen().no_disponibles }}</strong><small>No disponibles</small></span>
+    </button>
+  </section>
+
+  <section class="workspace-card">
+    <div class="filters-bar">
+      <label class="search-field">
+        <mat-icon>search</mat-icon>
+        <input type="search" placeholder="Buscar producto, código, presentación o barras…"
+          [ngModel]="searchTerm()" (ngModelChange)="onSearch($event)">
+        <button *ngIf="searchTerm()" type="button" aria-label="Limpiar búsqueda" (click)="onSearch('')"><mat-icon>close</mat-icon></button>
+      </label>
+      <select class="filter-select" [ngModel]="categoriaId()" (ngModelChange)="categoriaId.set($event); aplicarFiltro()">
+        <option value="">Todas las categorías</option>
+        <option *ngFor="let categoria of categorias()" [value]="categoria.id">{{ categoria.nombre }}</option>
+      </select>
+      <select class="filter-select" [ngModel]="proveedorId()" (ngModelChange)="proveedorId.set($event); aplicarFiltro()">
+        <option value="">Todos los proveedores</option>
+        <option *ngFor="let proveedor of proveedores()" [value]="proveedor.id">{{ proveedor.nombre }}</option>
+      </select>
+      <select class="filter-select" [ngModel]="estado()" (ngModelChange)="setEstado($event)">
+        <option value="todos">Todos los estados</option>
+        <option value="sin_precio">Sin precio fijo</option>
+        <option value="bajo_costo">Precio bajo costo</option>
+        <option value="margen_bajo">Margen insuficiente</option>
+        <option value="no_disponibles">No disponibles en POS</option>
+      </select>
+      <span class="result-count">{{ total() }} resultado{{ total() === 1 ? '' : 's' }}</span>
+    </div>
+
+    <section class="cost-rules-panel" [class.no-selection]="seleccionadosCount() === 0" aria-label="Ajustes porcentuales de precios">
+      <div class="cost-rules-title">
+        <span><mat-icon>calculate</mat-icon></span>
+        <div>
+          <strong>Ajustes porcentuales de precios</strong>
+          <small>{{ seleccionadosCount() ? seleccionadosCount() + ' seleccionadas · escribe uno o ambos porcentajes' : 'Selecciona presentaciones y define qué precio cambiar' }}</small>
         </div>
-        <select class="filter-select" [ngModel]="categoriaFiltro()" (ngModelChange)="categoriaFiltro.set($event)">
-          <option value="">Todas las categorías</option>
-          <option *ngFor="let cat of categorias()" [value]="cat.id">{{ cat.nombre }}</option>
+      </div>
+      <div class="cost-rule sale-rule">
+        <span class="rule-icon"><mat-icon>sell</mat-icon></span>
+        <span class="rule-copy">
+          <strong>Precio de venta</strong><small>{{ baseVenta() === 'costo' ? 'Aumento sobre costo' : 'Aumento sobre venta actual' }}</small>
+          <span class="rule-base" role="group" aria-label="Base para precio de venta">
+            <button type="button" [class.active]="baseVenta()==='costo'" (click)="baseVenta.set('costo')" [disabled]="seleccionadosCount() === 0">Costo</button>
+            <button type="button" [class.active]="baseVenta()==='actual'" (click)="baseVenta.set('actual')" [disabled]="seleccionadosCount() === 0">Venta actual</button>
+          </span>
+        </span>
+        <span class="rule-input"><input type="number" min="0" max="1000" step="0.1" placeholder="—" appAutoSelect [ngModel]="porcentajeVentaCosto()" (ngModelChange)="porcentajeVentaCosto.set($event)" [disabled]="seleccionadosCount() === 0" [attr.aria-label]="baseVenta() === 'costo' ? 'Porcentaje de venta sobre costo' : 'Incremento sobre precio de venta actual'"><b>%</b></span>
+      </div>
+      <div class="cost-rule minimum-rule">
+        <span class="rule-icon"><mat-icon>verified</mat-icon></span>
+        <span class="rule-copy">
+          <strong>Precio mínimo</strong><small>{{ baseMinimo() === 'costo' ? 'Aumento sobre costo' : 'Aumento sobre mínimo actual' }}</small>
+          <span class="rule-base" role="group" aria-label="Base para precio mínimo">
+            <button type="button" [class.active]="baseMinimo()==='costo'" (click)="baseMinimo.set('costo')" [disabled]="seleccionadosCount() === 0">Costo</button>
+            <button type="button" [class.active]="baseMinimo()==='actual'" (click)="baseMinimo.set('actual')" [disabled]="seleccionadosCount() === 0">Mínimo actual</button>
+          </span>
+        </span>
+        <span class="rule-input"><input type="number" min="0" max="1000" step="0.1" placeholder="—" appAutoSelect [ngModel]="porcentajeMinimoCosto()" (ngModelChange)="porcentajeMinimoCosto.set($event)" [disabled]="seleccionadosCount() === 0" [attr.aria-label]="baseMinimo() === 'costo' ? 'Porcentaje mínimo sobre costo' : 'Incremento sobre precio mínimo actual'"><b>%</b></span>
+      </div>
+      <div class="cost-rules-actions">
+        <select class="rounding-select" [ngModel]="redondeo()" (ngModelChange)="redondeo.set($event)" title="Regla de redondeo" [disabled]="seleccionadosCount() === 0" aria-label="Regla de redondeo">
+          <option value="centavos">2 decimales</option>
+          <option value="entero">Al entero superior</option>
+          <option value="cincuenta">Terminar en .00 o .50</option>
+          <option value="noventa">Terminar en .90</option>
         </select>
+        <button type="button" class="cost-rules-preview" (click)="prepararReglasCosto()" [disabled]="seleccionadosCount() === 0"><mat-icon>preview</mat-icon><span>Vista previa</span></button>
       </div>
-      <div class="toolbar-right">
-        <div class="porcentaje-group">
-          <input type="number" class="pct-input" placeholder="+/- %" step="0.1"
-            [ngModel]="porcentajeAumento()" (ngModelChange)="porcentajeAumento.set($event)">
-          <button class="btn-secondary" (click)="aplicarPorcentaje()" [disabled]="seleccionadosCount === 0">
-            <mat-icon>percent</mat-icon> Aplicar a {{ seleccionadosCount }} seleccionados
-          </button>
-        </div>
-        <button class="btn-primary" (click)="guardarCambios()" [disabled]="modificadosCount === 0 || saving()">
-          <mat-icon>{{ saving() ? 'hourglass_empty' : 'save' }}</mat-icon>
-          {{ saving() ? 'Guardando...' : 'Guardar ' + modificadosCount + ' cambios' }}
-        </button>
+    </section>
+
+    <div class="table-wrap" [class.is-loading]="loading()">
+      <div class="loading-overlay" *ngIf="loading()">
+        <mat-icon>sync</mat-icon><span>Cargando precios…</span>
       </div>
-    </div>
-
-    <!-- Status bar -->
-    <div class="status-bar">
-      <span class="hint"><mat-icon>info_outline</mat-icon> El costo (P. Compra) lo gestiona el sistema según los lotes/entradas; aquí solo se editan precios de venta, mínimo y margen.</span>
-    </div>
-    <div class="status-bar" *ngIf="seleccionadosCount > 0 || modificadosCount > 0">
-      <span *ngIf="seleccionadosCount > 0"><mat-icon>check_circle</mat-icon> {{ seleccionadosCount }} seleccionados</span>
-      <span *ngIf="modificadosCount > 0" class="mod-badge"><mat-icon>edit</mat-icon> {{ modificadosCount }} modificados sin guardar</span>
-    </div>
-
-    <!-- Table -->
-    <div class="table-container">
-      <table class="precios-table" *ngIf="!loading(); else loadingTpl">
+      <table class="price-table">
         <thead>
           <tr>
-            <th class="col-check">
-              <input type="checkbox" [checked]="selectAll()" (change)="toggleSelectAll()" title="Seleccionar todos visibles">
-            </th>
-            <th class="col-prod">Producto</th>
-            <th class="col-cat">Categoría</th>
-            <th class="col-num">P. Compra Bs</th>
-            <th class="col-num">P. Venta Bs</th>
-            <th class="col-num">P. Mínimo Bs</th>
-            <th class="col-num">Margen %</th>
+            <th class="check-col"><input type="checkbox" [checked]="todosVisiblesSeleccionados()" (change)="toggleTodosVisibles()" aria-label="Seleccionar página"></th>
+            <th class="product-col"><button type="button" (click)="ordenar('producto')">Producto / presentación <mat-icon *ngIf="ordenarPor()==='producto'">{{ orden()==='asc' ? 'arrow_upward' : 'arrow_downward' }}</mat-icon></button></th>
+            <th>Categoría</th>
+            <th class="numeric"><button type="button" (click)="ordenar('costo')" title="Mayor entre promedio ponderado del stock actual y último costo de la sucursal">Costo referencial <mat-icon *ngIf="ordenarPor()==='costo'">{{ orden()==='asc' ? 'arrow_upward' : 'arrow_downward' }}</mat-icon></button></th>
+            <th class="numeric"><button type="button" (click)="ordenar('precio')">Precio de venta <mat-icon *ngIf="ordenarPor()==='precio'">{{ orden()==='asc' ? 'arrow_upward' : 'arrow_downward' }}</mat-icon></button></th>
+            <th class="numeric">Precio mínimo</th>
+            <th class="numeric"><button type="button" (click)="ordenar('margen')">Margen actual <mat-icon *ngIf="ordenarPor()==='margen'">{{ orden()==='asc' ? 'arrow_upward' : 'arrow_downward' }}</mat-icon></button></th>
+            <th class="status-col">En POS</th>
+            <th class="actions-col"></th>
           </tr>
         </thead>
         <tbody>
-          <tr *ngFor="let p of productosFiltrados; trackBy: trackById" [class.row-modified]="p.modificado">
-            <td class="col-check">
-              <input type="checkbox" [checked]="p.selected" (change)="toggleProducto(p)">
+          <tr *ngFor="let row of filas(); trackBy: trackById"
+            [class.modified]="esModificada(row)" [class.invalid]="errorFila(row)" [class.disabled-row]="!row.producto_habilitado">
+            <td class="check-col"><input type="checkbox" [checked]="selectedIds().has(row.presentacion_id)" (change)="toggleFila(row)" [attr.aria-label]="'Seleccionar ' + row.producto_nombre"></td>
+            <td class="product-col">
+              <div class="product-main"><strong>{{ row.producto_nombre }}</strong><span class="code">{{ row.producto_codigo }}</span></div>
+              <div class="presentation"><mat-icon>inventory_2</mat-icon>{{ row.presentacion_nombre }}<span *ngIf="!row.es_base">× {{ row.presentacion_factor | number:'1.0-3' }}</span><span class="base-badge" *ngIf="row.es_base">Base</span><span *ngIf="row.proveedor_nombre">· {{ row.proveedor_nombre }}</span></div>
+              <span class="mobile-category">{{ row.categoria_nombre || 'Sin categoría' }}</span>
             </td>
-            <td class="col-prod">
-              <span class="prod-name">{{ p.nombre }}</span>
-              <span class="prod-code">{{ p.codigo }}</span>
+            <td class="category-col">{{ row.categoria_nombre || 'Sin categoría' }}</td>
+            <td class="numeric cost-cell">
+              <div class="reference-cost"><span>Bs</span> <strong>{{ row.costo | number:'1.2-2' }}</strong><button type="button" class="lots-btn" (click)="abrirLotes(row)" title="Ver costos por lote" [attr.aria-label]="'Ver costos por lote de ' + row.producto_nombre"><mat-icon>layers</mat-icon></button></div>
+              <small *ngIf="row.costo_promedio_sucursal != null">Prom. {{ row.costo_promedio_sucursal | number:'1.2-2' }} · FIFO {{ row.costo_fifo | number:'1.2-2' }}</small>
+              <small *ngIf="row.costo_ultimo != null">Último {{ row.costo_ultimo | number:'1.2-2' }}</small>
+              <small *ngIf="row.costo_promedio_sucursal == null && row.costo_ultimo != null">Último costo histórico · sin stock vigente</small>
+              <small *ngIf="row.costo_promedio_sucursal == null && row.costo_ultimo == null">Promedio global · sin historial de lotes</small>
             </td>
-            <td class="col-cat">{{ p.categoria_nombre }}</td>
-            <td class="col-num">
-              <input type="number" class="cell-input" step="0.01" min="0" readonly
-                [ngModel]="p.precio_compra" title="Costo gestionado por lotes/entradas">
+            <td class="numeric edit-cell">
+              <div class="money-input" [class.has-error]="errorFila(row)">
+                <span>Bs</span>
+                <input type="number" min="0" step="0.01" appAutoSelect [ngModel]="row.precio_venta"
+                  (ngModelChange)="cambiarPrecio(row, 'precio_venta', $event)" [attr.aria-label]="'Precio de venta de ' + row.producto_nombre">
+              </div>
+              <small *ngIf="esModificada(row)">Antes: Bs {{ row.precio_venta_original | number:'1.2-2' }}</small>
+              <div class="sale-suggestion" *ngIf="row.precio_sugerido_venta > 0" [title]="'Costo referencial + ' + row.margen_objetivo + '%; redondeo: ' + row.redondeo_sugerido">
+                <span>Sugerido Bs {{ row.precio_sugerido_venta | number:'1.2-2' }} · {{ row.margen_objetivo | number:'1.0-2' }}%</span>
+                <button type="button" (click)="aplicarPrecioSugerido(row)" [disabled]="!sugeridoDifiere(row)" [attr.aria-label]="'Aplicar precio sugerido a ' + row.producto_nombre">Aplicar</button>
+              </div>
             </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" step="0.01" min="0"
-                [ngModel]="p.precio_venta" (ngModelChange)="p.precio_venta = $event; onPrecioChange(p)">
+            <td class="numeric edit-cell">
+              <div class="money-input" [class.has-error]="errorFila(row)">
+                <span>Bs</span>
+                <input type="number" min="0" step="0.01" placeholder="Sin mínimo" appAutoSelect [ngModel]="row.precio_minimo"
+                  (ngModelChange)="cambiarPrecio(row, 'precio_minimo', $event)" [attr.aria-label]="'Precio mínimo de ' + row.producto_nombre">
+              </div>
+              <small *ngIf="row.precio_sugerido_minimo > 0">Referencia: Bs {{ row.precio_sugerido_minimo | number:'1.2-2' }}</small>
             </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" step="0.01" min="0"
-                [ngModel]="p.precio_venta_minimo" (ngModelChange)="p.precio_venta_minimo = $event; onPrecioChange(p)"
-                placeholder="—">
+            <td class="numeric margin-cell">
+              <span class="margin-pill" [class.danger]="(margenFila(row) ?? 0) < 0" [class.warning]="row.margen_minimo > 0 && (margenFila(row) ?? 0) < row.margen_minimo">
+                {{ margenFila(row) == null ? '—' : ((margenFila(row) || 0) | number:'1.1-1') + '%' }}
+              </span>
+              <small *ngIf="row.margen_minimo > 0">Mínimo: {{ row.margen_minimo | number:'1.0-2' }}%</small>
             </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" step="0.1" min="0"
-                [ngModel]="p.margen_minimo_porcentaje" (ngModelChange)="p.margen_minimo_porcentaje = $event; onPrecioChange(p)"
-                placeholder="0">
+            <td class="status-col">
+              <button type="button" class="switch" [class.on]="row.esta_activo" [disabled]="!row.producto_habilitado" (click)="cambiarActivo(row)" [attr.aria-label]="row.esta_activo ? 'Desactivar precio' : 'Activar precio'"><span></span></button>
+              <small>{{ !row.producto_habilitado ? 'Producto no habilitado' : (row.esta_activo ? 'Visible' : 'Oculto') }}</small>
             </td>
+            <td class="actions-col"><button *ngIf="esModificada(row)" type="button" class="undo-row" title="Deshacer esta fila" (click)="descartarFila(row)"><mat-icon>undo</mat-icon></button></td>
           </tr>
-          <tr *ngIf="productosFiltrados.length === 0">
-            <td colspan="7" class="empty-row">No se encontraron productos</td>
-          </tr>
+          <tr *ngIf="!loading() && filas().length === 0"><td colspan="9" class="empty-state"><mat-icon>search_off</mat-icon><strong>No encontramos precios</strong><span>Prueba con otros filtros o términos de búsqueda.</span></td></tr>
         </tbody>
       </table>
-
-      <ng-template #loadingTpl>
-        <div class="loading-state">
-          <mat-icon>hourglass_empty</mat-icon>
-          <span>Cargando productos...</span>
-        </div>
-      </ng-template>
     </div>
+
+    <footer class="pagination" *ngIf="total() > 0">
+      <label>Mostrar <select [ngModel]="porPagina()" (ngModelChange)="cambiarTamano($event)"><option [value]="25">25</option><option [value]="50">50</option><option [value]="100">100</option><option [value]="200">200</option></select></label>
+      <span>Página {{ pagina() }} de {{ totalPaginas() }}</span>
+      <div><button type="button" (click)="irPagina(pagina()-1)" [disabled]="pagina()===1"><mat-icon>chevron_left</mat-icon></button><button type="button" (click)="irPagina(pagina()+1)" [disabled]="pagina()===totalPaginas()"><mat-icon>chevron_right</mat-icon></button></div>
+    </footer>
+  </section>
+
+  <div class="save-dock" *ngIf="modificadosCount() > 0">
+    <div><span class="change-count">{{ modificadosCount() }}</span><span><strong>Cambios sin guardar</strong><small *ngIf="erroresCount()===0">Revisa los valores antes de confirmar</small><small class="error-text" *ngIf="erroresCount()>0">{{ erroresCount() }} con errores por corregir</small></span></div>
+    <div class="dock-actions"><button type="button" class="discard-btn" (click)="descartarTodo()">Descartar</button><button type="button" class="save-btn" (click)="guardarCambios()" [disabled]="saving() || erroresCount()>0"><mat-icon>{{ saving() ? 'sync' : 'save' }}</mat-icon>{{ saving() ? 'Guardando…' : 'Guardar cambios' }}</button></div>
+  </div>
+
+  <div class="modal-overlay" *ngIf="showPreview()" (click)="cerrarPreview()">
+    <section class="preview-modal" role="dialog" aria-modal="true" aria-labelledby="preview-title" (click)="$event.stopPropagation()">
+      <header><div><span class="modal-icon"><mat-icon>preview</mat-icon></span><span><h3 id="preview-title">Vista previa del ajuste</h3><p>Comprueba los valores antes de aplicarlos a la tabla.</p></span></div><button type="button" (click)="cerrarPreview()" aria-label="Cerrar"><mat-icon>close</mat-icon></button></header>
+      <div class="preview-summary" [class.has-errors]="previewErrores() > 0"><mat-icon>{{ previewErrores() ? 'error' : 'info' }}</mat-icon><span>Se prepararán {{ previewAplicables() }} cambios.<ng-container *ngIf="previewOmitidos()"> {{ previewOmitidos() }} no tienen un precio actual para incrementar y serán omitidos.</ng-container><ng-container *ngIf="previewErrores()"> {{ previewErrores() }} requieren corrección.</ng-container> Todavía deberás guardarlos para enviarlos al POS.</span></div>
+      <div class="preview-list">
+        <article *ngFor="let change of preview() | slice:0:12">
+          <div><strong>{{ change.row.producto_nombre }}</strong><span>{{ change.row.presentacion_nombre }} · {{ change.campo }}</span><small class="preview-error" *ngIf="change.error">{{ change.error }}</small><small class="preview-skip" *ngIf="change.omitido">Omitido: no existe un precio actual para usar como base</small></div>
+          <div class="price-change" [class.is-skipped]="change.omitido"><span>{{ change.anterior == null ? 'Sin mínimo' : 'Bs ' + (change.anterior | number:'1.2-2') }}</span><mat-icon>arrow_forward</mat-icon><strong>{{ change.nuevo == null ? 'Sin mínimo' : 'Bs ' + (change.nuevo | number:'1.2-2') }}</strong></div>
+        </article>
+        <p class="more-preview" *ngIf="preview().length > 12">Y {{ preview().length - 12 }} cambios más…</p>
+      </div>
+      <footer><button type="button" class="discard-btn" (click)="cerrarPreview()">Cancelar</button><button type="button" class="save-btn" (click)="confirmarPreview()" [disabled]="previewErrores() > 0 || previewAplicables() === 0"><mat-icon>check</mat-icon>Aplicar a la tabla</button></footer>
+    </section>
+  </div>
+
+  <div class="modal-overlay" *ngIf="showLotes()" (click)="cerrarLotes()">
+    <section class="lots-modal" role="dialog" aria-modal="true" aria-labelledby="lots-title" (click)="$event.stopPropagation()">
+      <header>
+        <div><span class="modal-icon"><mat-icon>layers</mat-icon></span><span><h3 id="lots-title">Costos por lote</h3><p>{{ filaLotes()?.producto_nombre }} · {{ filaLotes()?.presentacion_nombre }} · {{ sucursales().length ? (detalleLotes()?.sucursal?.nombre || 'Sucursal actual') : '' }}</p></span></div>
+        <button type="button" (click)="cerrarLotes()" aria-label="Cerrar"><mat-icon>close</mat-icon></button>
+      </header>
+      <div class="lots-loading" *ngIf="loadingLotes()"><mat-icon>sync</mat-icon><span>Consultando capas de costo…</span></div>
+      <ng-container *ngIf="detalleLotes() as detalle">
+        <div class="cost-summary">
+          <article><small>Promedio global</small><strong>Bs {{ costoPresentacion(detalle.resumen.costo_promedio_global) | number:'1.2-2' }}</strong><span>Todos los almacenes</span></article>
+          <article><small>Promedio sucursal</small><strong>{{ detalle.resumen.costo_promedio_sucursal == null ? '—' : 'Bs ' + (costoPresentacion(detalle.resumen.costo_promedio_sucursal) | number:'1.2-2') }}</strong><span>Ponderado por stock restante</span></article>
+          <article><small>Próximo FIFO</small><strong>{{ detalle.resumen.proximo_costo_fifo == null ? '—' : 'Bs ' + (costoPresentacion(detalle.resumen.proximo_costo_fifo) | number:'1.2-2') }}</strong><span>Primera capa disponible</span></article>
+          <article><small>Último costo</small><strong>{{ detalle.resumen.ultimo_costo == null ? '—' : 'Bs ' + (costoPresentacion(detalle.resumen.ultimo_costo) | number:'1.2-2') }}</strong><span>Último lote recibido</span></article>
+          <article><small>Máximo vigente</small><strong>{{ detalle.resumen.costo_maximo_vigente == null ? '—' : 'Bs ' + (costoPresentacion(detalle.resumen.costo_maximo_vigente) | number:'1.2-2') }}</strong><span>Riesgo de reposición</span></article>
+        </div>
+        <div class="lots-note"><mat-icon>info</mat-icon><span>Los importes están convertidos a <strong>{{ filaLotes()?.presentacion_nombre }}</strong>. El POS consume existencias por FIFO.</span></div>
+        <div class="lots-table-wrap" *ngIf="detalle.items.length; else sinLotes">
+          <table class="lots-table">
+            <thead><tr><th>Estado</th><th>Lote / fecha</th><th>Proveedor</th><th>Almacén</th><th class="numeric">Cantidad</th><th class="numeric">Costo</th></tr></thead>
+            <tbody><tr *ngFor="let item of detalle.items" [class.depleted]="!item.vigente">
+              <td><span class="lot-status" [class.available]="item.vigente">{{ item.vigente ? 'Vigente' : 'Agotado' }}</span></td>
+              <td><strong>{{ item.numero_lote || 'Sin número' }}</strong><small>{{ item.creado_en | date:'short' }}<ng-container *ngIf="item.numero_factura"> · Fact. {{ item.numero_factura }}</ng-container></small></td>
+              <td>{{ item.proveedor_nombre || filaLotes()?.proveedor_nombre || 'Sin proveedor' }}</td>
+              <td>{{ item.almacen_nombre }}</td>
+              <td class="numeric"><strong>{{ item.cantidad_restante | number:'1.0-3' }}</strong><small>de {{ item.cantidad_original | number:'1.0-3' }}</small></td>
+              <td class="numeric"><strong>Bs {{ costoPresentacion(item.costo_unitario) | number:'1.2-2' }}</strong><small>Bs {{ item.costo_unitario | number:'1.2-2' }} base</small></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <ng-template #sinLotes><div class="lots-empty"><mat-icon>inventory_2</mat-icon><strong>No hay lotes registrados en esta sucursal</strong><span>El promedio global puede provenir de otros almacenes o de datos históricos.</span></div></ng-template>
+      </ng-container>
+      <footer><span *ngIf="detalleLotes() as detalle">{{ detalle.resumen.lotes_vigentes }} vigentes · {{ detalle.resumen.lotes_totales }} históricos</span><button type="button" class="discard-btn" (click)="cerrarLotes()">Cerrar</button></footer>
+    </section>
   </div>
 </div>

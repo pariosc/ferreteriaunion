@@ -1,57 +1,80 @@
 {
   "/auth": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/sales": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/inventory": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/dashboard": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/reports": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/ws": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "ws": true
+    "ws": true,
+    "xfwd": true
   },
   "/static": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/config": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/notifications": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/requests": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
   },
   "/superadmin": {
-    "target": "http://localhost:9000",
+    "target": "http://localhost:9010",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": true,
+    "xfwd": true
+  },
+  "/catalog": {
+    "target": "http://localhost:9010",
+    "secure": false,
+    "changeOrigin": true,
+    "xfwd": true
+  },
+  "/notes": {
+    "target": "http://localhost:9010",
+    "secure": false,
+    "changeOrigin": true,
+    "xfwd": true
   }
 }

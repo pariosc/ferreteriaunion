@@ -1,0 +1,87 @@
+<section class="notas-page">
+  <header class="notas-header">
+    <div class="notas-heading">
+      <div class="heading-icon"><mat-icon>sticky_note_2</mat-icon></div>
+      <div>
+        <span class="eyebrow">Organización diaria</span>
+        <h1>Notas y tareas</h1>
+        <p>Guarda recordatorios, entregas y pendientes de tu equipo.</p>
+      </div>
+    </div>
+    <button class="btn-primary" type="button" (click)="abrirNueva()"><mat-icon>add</mat-icon> Nueva nota</button>
+  </header>
+
+  <div class="notas-kpis">
+    <button class="kpi" [class.active]="filtro() === 'todas'" (click)="seleccionarFiltro('todas')"><mat-icon>view_agenda</mat-icon><span><strong>{{ notas().length }}</strong><small>Visibles</small></span></button>
+    <button class="kpi warning" [class.active]="filtro() === 'pendiente'" (click)="seleccionarFiltro('pendiente')"><mat-icon>schedule</mat-icon><span><strong>{{ pendientes() }}</strong><small>Pendientes</small></span></button>
+    <button class="kpi danger" [class.active]="filtro() === 'vencidas'" (click)="seleccionarFiltro('vencidas')"><mat-icon>warning</mat-icon><span><strong>{{ vencidas() }}</strong><small>Vencidas</small></span></button>
+    <button class="kpi success" [class.active]="filtro() === 'completada'" (click)="seleccionarFiltro('completada')"><mat-icon>task_alt</mat-icon><span><strong>{{ completadas() }}</strong><small>Completadas</small></span></button>
+  </div>
+
+  <div class="notas-toolbar">
+    <div class="search-field"><mat-icon>search</mat-icon><input aria-label="Buscar notas" placeholder="Buscar por título, contenido o responsable..." [ngModel]="busqueda()" (ngModelChange)="busqueda.set($event)"></div>
+    <div class="filter-tabs" role="tablist" aria-label="Filtrar notas">
+      <button [class.active]="filtro() === 'todas'" (click)="seleccionarFiltro('todas')">Todas</button>
+      <button [class.active]="filtro() === 'en_progreso'" (click)="seleccionarFiltro('en_progreso')">En progreso</button>
+      <button [class.active]="filtro() === 'archivadas'" (click)="seleccionarFiltro('archivadas')">Archivadas</button>
+    </div>
+  </div>
+
+  <div class="error-panel" *ngIf="error()"><mat-icon>error_outline</mat-icon><span>{{ error() }}</span><button class="btn-outline" (click)="cargar()"><mat-icon>refresh</mat-icon> Reintentar</button></div>
+  <div class="loading-state" *ngIf="loading()"><mat-icon>hourglass_top</mat-icon><span>Cargando notas...</span></div>
+
+  <div class="notes-grid" *ngIf="!loading() && !error() && notasFiltradas().length; else emptyState">
+    <article class="note-card" *ngFor="let nota of notasFiltradas(); trackBy: trackById" [class]="'note-card tone-' + nota.color" [class.note-overdue]="estaVencida(nota)">
+      <div class="note-card-top">
+        <span class="type-badge"><mat-icon>sticky_note_2</mat-icon>{{ categoriaLabel(nota.categoria) }}</span>
+        <div class="card-actions">
+          <button type="button" [class.pinned]="nota.esta_fijada" (click)="toggleFijada(nota)" [attr.aria-label]="nota.esta_fijada ? 'Desfijar nota' : 'Fijar nota'"><mat-icon>{{ nota.esta_fijada ? 'push_pin' : 'push_pin' }}</mat-icon></button>
+          <button type="button" (click)="editar(nota)" aria-label="Editar nota"><mat-icon>edit</mat-icon></button>
+          <button type="button" (click)="archivar(nota)" [attr.aria-label]="nota.esta_archivada ? 'Restaurar nota' : 'Archivar nota'"><mat-icon>{{ nota.esta_archivada ? 'unarchive' : 'archive' }}</mat-icon></button>
+        </div>
+      </div>
+      <h2>{{ nota.titulo }}</h2>
+      <p class="note-content">{{ nota.contenido || 'Sin contenido adicional' }}</p>
+      <div class="note-meta">
+        <span class="status-chip" [class]="'status-' + nota.estado"><span></span>{{ estadoLabel(nota.estado) }}</span>
+        <span class="priority" [class]="'priority-' + nota.prioridad">{{ prioridadLabel(nota.prioridad) }}</span>
+        <span class="shared-tag" *ngIf="nota.es_compartida"><mat-icon>groups</mat-icon> Compartida</span>
+      </div>
+      <div class="note-details">
+        <span><mat-icon>label</mat-icon>{{ categoriaLabel(nota.categoria) }}</span>
+        <span *ngIf="nota.responsable_nombre"><mat-icon>person</mat-icon>{{ nota.responsable_nombre }}</span>
+        <span *ngIf="nota.fecha_limite" [class.overdue-text]="estaVencida(nota)"><mat-icon>event</mat-icon>{{ nota.fecha_limite | date:'dd/MM/yyyy' }}<b *ngIf="estaVencida(nota)"> Vencida</b></span>
+        <span *ngIf="nota.referencia_nombre"><mat-icon>link</mat-icon>{{ nota.referencia_nombre }}</span>
+        <span *ngIf="nota.monto !== null"><mat-icon>payments</mat-icon>{{ nota.moneda }} {{ nota.monto | number:'1.2-2' }} · saldo {{ nota.saldo | number:'1.2-2' }}</span>
+      </div>
+      <div class="note-footer">
+        <small>Actualizada {{ nota.actualizado_en | date:'dd/MM/yyyy HH:mm' }}</small>
+        <div class="state-actions" *ngIf="nota.estado !== 'completada' && nota.estado !== 'cancelada'">
+          <button class="complete-btn" (click)="cambiarEstado(nota, 'completada')"><mat-icon>check</mat-icon>{{ accionCompletar(nota) }}</button>
+          <button class="more-btn" *ngIf="nota.estado === 'pendiente'" (click)="cambiarEstado(nota, 'en_progreso')" title="Iniciar"><mat-icon>play_arrow</mat-icon></button>
+        </div>
+        <button class="reopen-btn" *ngIf="nota.estado === 'completada' || nota.estado === 'cancelada'" (click)="cambiarEstado(nota, 'pendiente')"><mat-icon>undo</mat-icon> Reabrir</button>
+      </div>
+    </article>
+  </div>
+
+  <ng-template #emptyState>
+    <div class="empty-state" *ngIf="!loading() && !error()"><mat-icon>{{ busqueda() ? 'search_off' : 'sticky_note_2' }}</mat-icon><h2>{{ busqueda() ? 'No encontramos notas' : 'Aún no tienes notas' }}</h2><p>{{ busqueda() ? 'Prueba con otra búsqueda.' : 'Crea tu primera nota para organizar pendientes y recordatorios.' }}</p><button class="btn-primary" *ngIf="!busqueda() && filtro() !== 'archivadas'" (click)="abrirNueva()"><mat-icon>add</mat-icon> Crear nota</button></div>
+  </ng-template>
+</section>
+
+<div class="modal-overlay" *ngIf="showEditor()" (click)="cerrarEditor()">
+  <div class="note-editor" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+    <header class="editor-header"><div><span class="eyebrow">{{ editando() ? 'Editar registro' : 'Nuevo registro' }}</span><h2><mat-icon>sticky_note_2</mat-icon>{{ editando() ? 'Editar nota' : 'Nueva nota' }}</h2></div><button class="close-btn" [disabled]="loadingSave()" (click)="cerrarEditor()"><mat-icon>close</mat-icon></button></header>
+    <div class="editor-body">
+      <div class="form-row"><label class="field grow"><span>Título <b>*</b></span><input class="form-input" [(ngModel)]="form.titulo" maxlength="160" placeholder="Ej. Entregar pedido de pintura"></label><label class="field"><span>Relacionado con</span><select class="form-input" [(ngModel)]="form.referencia_tipo" (ngModelChange)="form.referencia_id = null"><option [ngValue]="null">Sin relación</option><option *ngFor="let ref of referenciaTipos" [value]="ref.id">{{ ref.label }}</option></select></label></div>
+      <div class="form-row" *ngIf="form.referencia_tipo"><label class="field grow" *ngIf="form.referencia_tipo !== 'otro'"><span>Registro</span><select class="form-input" [(ngModel)]="form.referencia_id"><option [ngValue]="null">Seleccionar...</option><option *ngFor="let ref of referenciasActuales()" [value]="ref.id">{{ ref.label }}<span *ngIf="ref.detail"> · {{ ref.detail }}</span></option></select></label><label class="field grow" *ngIf="form.referencia_tipo === 'otro'"><span>Referencia</span><input class="form-input" [(ngModel)]="form.referencia_nombre" maxlength="200" placeholder="Ej. Obra central"></label></div>
+      <label class="field"><span>Contenido</span><textarea class="form-input" rows="5" maxlength="10000" [(ngModel)]="form.contenido" placeholder="Escribe los detalles, instrucciones o contexto..."></textarea></label>
+      <div class="form-row three"><label class="field"><span>Estado</span><select class="form-input" [(ngModel)]="form.estado"><option value="pendiente">Pendiente</option><option value="en_progreso">En progreso</option><option value="completada">Completada</option><option value="cancelada">Cancelada</option></select></label><label class="field"><span>Prioridad</span><select class="form-input" [(ngModel)]="form.prioridad"><option *ngFor="let prioridad of prioridades" [value]="prioridad.id">{{ prioridad.label }}</option></select></label><label class="field"><span>Categoría</span><select class="form-input" [(ngModel)]="form.categoria"><option *ngFor="let categoria of categorias" [value]="categoria.id">{{ categoria.label }}</option></select></label></div>
+      <div class="form-row three"><label class="field"><span>Fecha límite</span><input type="date" class="form-input" [(ngModel)]="form.fecha_limite_input"></label><label class="field" *ngIf="esAdmin()"><span>Responsable</span><select class="form-input" [(ngModel)]="form.responsable_id"><option [ngValue]="null">Sin asignar</option><option *ngFor="let usuario of usuarios()" [value]="usuario.id">{{ usuario.nombre_completo || usuario.nombre_usuario }}</option></select></label><label class="field"><span>Color</span><select class="form-input" [(ngModel)]="form.color"><option value="azul">Azul</option><option value="verde">Verde</option><option value="amarillo">Amarillo</option><option value="rojo">Rojo</option><option value="morado">Morado</option><option value="gris">Gris</option></select></label></div>
+      <div class="form-row three"><label class="field"><span>Condición de pago</span><select class="form-input" [(ngModel)]="form.condicion_pago"><option value="sin_pago">Sin pago</option><option value="contado">Contado</option><option value="a_cuenta">A cuenta</option><option value="credito">Crédito</option></select></label><label class="field" *ngIf="form.condicion_pago !== 'sin_pago'"><span>Monto total</span><input type="number" min="0" step="0.01" class="form-input" [(ngModel)]="form.monto"></label><label class="field" *ngIf="form.condicion_pago !== 'sin_pago'"><span>Pagado · saldo {{ saldoForm() | number:'1.2-2' }}</span><input type="number" min="0" step="0.01" class="form-input" [(ngModel)]="form.monto_pagado"></label></div>
+      <label class="share-toggle" *ngIf="esAdmin()"><input type="checkbox" [(ngModel)]="form.es_compartida"><span><mat-icon>groups</mat-icon><strong>Nota compartida</strong><small>Visible para los usuarios autorizados de esta cuenta.</small></span></label>
+    </div>
+    <footer class="editor-footer"><button class="btn-secondary" [disabled]="loadingSave()" (click)="cerrarEditor()">Cancelar</button><button class="btn-primary" [disabled]="loadingSave() || !form.titulo.trim()" (click)="guardar()"><span class="spinner" *ngIf="loadingSave()"></span><mat-icon *ngIf="!loadingSave()">save</mat-icon>{{ loadingSave() ? 'Guardando...' : 'Guardar nota' }}</button></footer>
+  </div>
+</div>

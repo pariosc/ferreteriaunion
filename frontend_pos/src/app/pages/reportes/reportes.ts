@@ -1,8 +1,9 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, OnDestroy, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { finalize } from 'rxjs/operators';
+import { Subscription } from 'rxjs';
 
 import { MatCardModule } from '@angular/material/card';
 import { MatIconModule } from '@angular/material/icon';
@@ -17,6 +18,7 @@ import { SucursalesService, Sucursal, Almacen } from '../../services/sucursales.
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
+import { WebSocketService } from '../../services/websocket.service';
 
 type ProductoClienteResp = {
   desde: string;
@@ -128,12 +130,14 @@ type MetodosPagoResp = {
   templateUrl: './reportes.html',
   styleUrl: './reportes.scss',
 })
-export class Reportes {
+export class Reportes implements OnDestroy {
   private http = inject(HttpClient);
   private snackBar = inject(MatSnackBar);
   private inv = inject(InventarioService);
   private sucSrv = inject(SucursalesService);
   private reporting = inject(ReportingService);
+  private ws = inject(WebSocketService);
+  private productStateSub?: Subscription;
 
   categorias = signal<Categoria[]>([]);
   productos = signal<Producto[]>([]);
@@ -198,21 +202,36 @@ export class Reportes {
       error: () => this.toast('Error cargando categorias', 'error'),
     });
 
-    this.inv.getProductos().subscribe({
-      next: (prods) => {
-        const sorted = [...(prods || [])].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
-        this.productos.set(sorted);
-        // sugerencia: auto-seleccionar thinner si existe
-        const thinner = sorted.find(p => /thinner/i.test(p.nombre) || /thinner/i.test(p.codigo || ''));
-        if (thinner) this.productosSeleccionados.set([thinner.id]);
-      },
-    });
+    this.cargarProductos();
+    this.productStateSub = this.ws.on('productos_estado_actualizado').subscribe(() => this.cargarProductos());
 
     this.sucSrv.getSucursales(true).subscribe({
       next: (s) => this.sucursales.set(s || []),
     });
     this.sucSrv.getAlmacenes(true).subscribe({
       next: (a) => this.almacenes.set(a || []),
+    });
+  }
+
+  ngOnDestroy() {
+    this.productStateSub?.unsubscribe();
+  }
+
+  private cargarProductos() {
+    this.inv.getProductos().subscribe({
+      next: (prods) => {
+        const sorted = [...(prods || [])].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
+        this.productos.set(sorted);
+        const activos = new Set(sorted.map(p => p.id));
+        const seleccionVigente = this.productosSeleccionados().filter(id => activos.has(id));
+        if (seleccionVigente.length !== this.productosSeleccionados().length) {
+          this.productosSeleccionados.set(seleccionVigente);
+        }
+        if (this.productosSeleccionados().length === 0) {
+          const thinner = sorted.find(p => /thinner/i.test(p.nombre) || /thinner/i.test(p.codigo || ''));
+          if (thinner) this.productosSeleccionados.set([thinner.id]);
+        }
+      },
     });
   }
 

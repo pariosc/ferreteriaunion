@@ -19,6 +19,7 @@ import { SucursalesService, Sucursal } from '../../../services/sucursales.servic
 import { SucursalContextService } from '../../../services/sucursal-context.service';
 import { SyncStatusService } from '../../../services/sync-status.service';
 import { Solicitud, SolicitudesService } from '../../../services/solicitudes.service';
+import { SystemShutdownService } from '../../../services/system-shutdown.service';
 
 @Component({
   selector: 'app-admin-layout',
@@ -55,6 +56,7 @@ export class AdminLayout implements OnInit, OnDestroy {
     ]},
     { key: 'produccion', label: 'Producción', icon: 'factory', items: [
       { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
+      { label: 'Notas', icon: 'sticky_note_2', link: '/admin/notas', perms: ['notas'] },
     ]},
     { key: 'administracion', label: 'Administración', icon: 'admin_panel_settings', items: [
       { label: 'Administración', icon: 'admin_panel_settings', link: '/admin/administracion', perms: ['personas', 'clientes', 'sucursales'] },
@@ -78,6 +80,7 @@ export class AdminLayout implements OnInit, OnDestroy {
   private ws = inject(WebSocketService);
   syncStatus = inject(SyncStatusService);
   notiService = inject(NotificationService);
+  shutdownService = inject(SystemShutdownService);
   online$ = this.ws.connectionStatus$;
   user: User | null = null;
   sucursalNombre = sessionStorage.getItem('sucursal_nombre') || 'Sucursal';
@@ -123,6 +126,9 @@ export class AdminLayout implements OnInit, OnDestroy {
       this.cargarCajaActiva();
       this.cargarUsuariosActivos();
       this.cargarSolicitudesNav();
+      if (this.authService.isAdmin()) {
+        this.shutdownService.load().subscribe({ error: () => {} });
+      }
       this.activeUsersInterval = setInterval(() => this.cargarUsuariosActivos(), 30000);
       this.solicitudesInterval = setInterval(() => this.cargarSolicitudesNav(), 15000);
       // El handshake del WS se difiere para que no compita con la ráfaga de
@@ -136,6 +142,10 @@ export class AdminLayout implements OnInit, OnDestroy {
         this.ws.on('solicitud_actualizada').subscribe(() => this.cargarSolicitudesNav()),
         this.ws.on('caja_abierta').subscribe(() => this.cargarCajaActiva()),
         this.ws.on('caja_cerrada').subscribe(() => this.cargarCajaActiva()),
+        this.ws.on('system_shutdown_updated').subscribe(message => {
+          this.shutdownService.applyStatus(message.data);
+          this.cdr.markForCheck();
+        }),
       ];
     });
   }
@@ -353,6 +363,10 @@ export class AdminLayout implements OnInit, OnDestroy {
 
   abrirConfiguracion(tabIndex = 0) {
     this.configModal?.abrir(tabIndex);
+  }
+
+  abrirCierreSistema() {
+    this.configModal?.abrir(3);
   }
 
   logout() {

@@ -547,3 +547,172 @@
     }
   }
 }
+
+.shutdown-status {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 15px 16px;
+  color: var(--cm-success);
+  background: var(--fu-success-soft, rgba(76,175,104,.12));
+  border: 1px solid rgba(76,175,104,.3);
+  border-radius: 14px;
+
+  &.is-scheduled {
+    color: var(--cm-warn);
+    background: var(--fu-warning-soft, rgba(229,164,58,.12));
+    border-color: rgba(229,164,58,.34);
+  }
+
+  &.is-closed {
+    color: var(--cm-danger);
+    background: var(--fu-danger-soft, rgba(239,83,80,.12));
+    border-color: rgba(239,83,80,.34);
+  }
+
+  .shutdown-status-icon {
+    width: 42px;
+    height: 42px;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    color: currentColor;
+    background: color-mix(in srgb, currentColor 12%, var(--cm-input));
+    border-radius: 12px;
+  }
+
+  strong,
+  span { display: block; }
+
+  strong { color: currentColor; font-size: 14px; }
+  span { margin-top: 3px; color: var(--cm-text2); font-size: 12.5px; }
+}
+
+.shutdown-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.shutdown-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px;
+  background: var(--cm-raised);
+  border: 1px solid var(--cm-border);
+  border-radius: 14px;
+
+  &.danger { border-color: rgba(239,83,80,.3); }
+  &.schedule { border-color: rgba(229,164,58,.3); }
+  &.reopen { border-color: rgba(76,175,104,.3); }
+
+  .shutdown-card-icon {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    color: var(--cm-primary);
+    background: var(--cm-primary-soft);
+    border-radius: 12px;
+  }
+
+  &.danger .shutdown-card-icon { color: var(--cm-danger); background: var(--fu-danger-soft, rgba(239,83,80,.12)); }
+  &.schedule .shutdown-card-icon { color: var(--cm-warn); background: var(--fu-warning-soft, rgba(229,164,58,.12)); }
+  &.reopen .shutdown-card-icon { color: var(--cm-success); background: var(--fu-success-soft, rgba(76,175,104,.12)); }
+}
+
+.shutdown-card-copy {
+  flex: 1;
+  min-width: 0;
+
+  h4 { margin: 0 0 5px; color: var(--cm-text); font-size: 14px; }
+  p { min-height: 34px; margin: 0 0 14px; color: var(--cm-muted); font-size: 12.5px; line-height: 1.4; }
+}
+
+.shutdown-datetime-label {
+  display: grid;
+  gap: 5px;
+  color: var(--cm-text2);
+  font-size: 12px;
+  font-weight: 800;
+
+  > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  mat-icon { width: 16px; height: 16px; font-size: 16px; color: var(--cm-primary); }
+}
+
+.shutdown-datetime { margin: 0 0 12px; color-scheme: dark; }
+.shutdown-inline-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.shutdown-field-title {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--cm-text2);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.shutdown-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(36px, 1fr));
+  gap: 5px;
+  margin-bottom: 14px;
+
+  button {
+    min-height: 34px;
+    padding: 0 5px;
+    border: 1px solid var(--cm-border);
+    border-radius: 9px;
+    background: var(--cm-input);
+    color: var(--cm-muted);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 900;
+    cursor: pointer;
+
+    &.active {
+      background: var(--cm-primary-soft);
+      border-color: rgba(253,123,65,.5);
+      color: var(--cm-primary);
+      box-shadow: inset 0 0 0 1px rgba(253,123,65,.1);
+    }
+  }
+}
+
+.shutdown-time-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.shutdown-overnight-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 0 !important;
+  margin: -2px 0 12px !important;
+  padding: 8px 10px;
+  color: var(--cm-info) !important;
+  background: var(--fu-info-soft, rgba(79,158,216,.12));
+  border-radius: 9px;
+
+  mat-icon { width: 17px; height: 17px; font-size: 17px; flex: 0 0 auto; }
+}
+
+@media (max-width: 760px) {
+  .shutdown-actions-grid { grid-template-columns: 1fr; }
+  .shutdown-card { flex-direction: column; }
+  .shutdown-card-copy { width: 100%; }
+  .shutdown-card-copy p { min-height: 0; }
+  .shutdown-time-grid { grid-template-columns: 1fr; gap: 0; }
+  .shutdown-days { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .shutdown-inline-actions button,
+  .shutdown-card-copy > button { width: 100%; justify-content: center; }
+}

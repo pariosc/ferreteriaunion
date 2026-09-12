@@ -198,7 +198,7 @@ app-venta-rapida {
 
 .products-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   gap: 10px;
 }
 
@@ -418,6 +418,29 @@ app-venta-rapida {
   flex-shrink: 0;
 }
 
+.product-ubicacion {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--bg);
+  padding: 2px 5px;
+  border-radius: 3px;
+  max-width: 55%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+
+  mat-icon {
+    font-size: 13px;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+}
+
 .product-image {
   width: 36px;
   height: 36px;
@@ -470,7 +493,7 @@ app-venta-rapida {
 
 .product-thumb {
   width: 100%;
-  height: 104px;
+  height: 138px;
   object-fit: contain;
   background: var(--bg);
   border-radius: 8px;
@@ -480,7 +503,7 @@ app-venta-rapida {
 
 .product-monogram {
   width: 100%;
-  height: 104px;
+  height: 138px;
   border-radius: 8px;
   flex-shrink: 0;
   display: flex;
@@ -921,6 +944,36 @@ app-venta-rapida {
   }
 }
 
+// Selector opcional de ubicación de picking en una línea del carrito del POS
+// (colapsado por defecto: automático por prioridad; el cajero puede cambiarlo).
+.ubicacion-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  cursor: pointer;
+  padding: 1px 0;
+  width: fit-content;
+
+  &:hover { color: var(--red); }
+  mat-icon { font-size: 13px; width: 13px; height: 13px; }
+}
+
+.ubicacion-picker-select {
+  margin-top: 2px;
+  width: fit-content;
+  max-width: 100%;
+  font-size: 0.75rem;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
 .item-delete {
   width: 22px; height: 22px;
   border: none; background: transparent;
@@ -1289,13 +1342,20 @@ app-venta-rapida {
 
 .cargar-btn {
   height: 32px; padding: 0 10px;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); color: var(--text);
-  font-size: 0.78rem; font-weight: 500; cursor: pointer;
+  background: var(--fu-primary-soft-bg); border: 1px solid rgba(253, 123, 65, 0.34);
+  border-radius: var(--radius); color: var(--fu-primary-soft);
+  font-size: 0.78rem; font-weight: 800; cursor: pointer;
   display: flex; align-items: center; justify-content: center; gap: 4px;
-  transition: all 150ms;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+  transition: all var(--fu-transition-fast);
   mat-icon { font-size: 15px; }
-  &:hover { border-color: var(--red); color: var(--red); }
+  &:hover {
+    border-color: var(--fu-primary);
+    background: rgba(253, 123, 65, 0.18);
+    color: var(--fu-primary);
+    transform: translateY(-1px);
+  }
+  &:focus-visible { outline: 2px solid var(--fu-primary); outline-offset: 2px; }
 }
 
 .mobile-cart-bar { display: none; }
@@ -1432,18 +1492,23 @@ app-venta-rapida {
 .load-proformas-modal {
   width: min(820px, calc(100vw - 32px));
   max-height: 88vh;
-  background: #FFFFFF;
-  border-radius: 10px;
+  background: var(--fu-surface-2);
+  color: var(--fu-text-primary);
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-xl);
   overflow: hidden;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, .30);
+  box-shadow: var(--fu-shadow-md);
   display: grid;
   grid-template-rows: auto auto auto 1fr;
 }
 
 .load-proformas-hero {
-  padding: 16px 20px;
-  background: var(--fu-primary);
-  color: #FFFFFF;
+  padding: 18px 20px;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(253, 123, 65, .16), transparent 52%),
+    var(--fu-surface-3);
+  color: var(--fu-text-primary);
+  border-bottom: 1px solid var(--fu-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1455,19 +1520,20 @@ app-venta-rapida {
   font-size: .68rem;
   letter-spacing: .12em;
   font-weight: 800;
-  color: rgba(255,255,255,.82);
+  color: var(--fu-primary);
 }
 
 .hero-copy h3 {
   margin: 2px 0 2px;
   font-size: 1.05rem;
   line-height: 1.2;
-  font-weight: 700;
+  color: var(--fu-text-primary);
+  font-weight: 800;
 }
 
 .hero-copy p {
   margin: 0;
-  color: rgba(255,255,255,.84);
+  color: var(--fu-text-secondary);
   font-weight: 500;
   font-size: .78rem;
 }
@@ -1475,44 +1541,45 @@ app-venta-rapida {
 .load-close {
   width: 40px;
   height: 40px;
-  border: 0;
-  background: transparent;
-  color: #FFFFFF;
-  border-radius: 6px;
+  border: 1px solid var(--fu-border);
+  background: var(--fu-surface-2);
+  color: var(--fu-text-secondary);
+  border-radius: var(--fu-radius-md);
   display: grid;
   place-items: center;
   cursor: pointer;
   opacity: .85;
 }
 
-.load-close:hover { opacity: 1; background: rgba(255,255,255,.12); }
+.load-close:hover { opacity: 1; background: var(--fu-primary-soft-bg); border-color: rgba(253,123,65,.35); color: var(--fu-primary); }
 
 .load-proformas-stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 12px;
   padding: 16px 20px 10px;
-  background: #FFFFFF;
+  background: var(--fu-surface-2);
 }
 
 .load-proformas-stats div {
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-lg);
   padding: 10px 12px;
-  background: #F9FAFB;
+  background: var(--fu-surface-3);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.025);
   display: grid;
   gap: 2px;
 }
 
 .load-proformas-stats span {
-  color: #6B7280;
+  color: var(--fu-text-muted);
   font-size: .72rem;
   font-weight: 900;
   text-transform: uppercase;
 }
 
 .load-proformas-stats strong {
-  color: #111827;
+  color: var(--fu-text-primary);
   font-size: 1.05rem;
 }
 
@@ -1521,45 +1588,51 @@ app-venta-rapida {
   align-items: center;
   gap: 10px;
   padding: 10px 20px 14px;
-  background: #FFFFFF;
-  border-bottom: 1px solid #E5E7EB;
+  background: var(--fu-surface-2);
+  border-bottom: 1px solid var(--fu-border);
 }
 
 .load-search {
   flex: 1;
   height: 40px;
-  border: 1px solid #D1D5DB;
-  border-radius: 8px;
-  background: #FFFFFF;
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-md);
+  background: var(--fu-surface-3);
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 12px;
 }
 
-.load-search mat-icon { color: #9CA3AF; }
-.load-search input { flex: 1; border: 0; outline: 0; background: transparent; font: inherit; color: #111827; min-width: 0; }
-.load-search button { border: 0; background: transparent; color: #6B7280; cursor: pointer; display: grid; place-items: center; }
-.load-search:focus-within { border-color: var(--fu-primary); box-shadow: 0 0 0 2px rgba(253,123,65,.13); }
+.load-search mat-icon { color: var(--fu-text-muted); }
+.load-search input { flex: 1; border: 0; outline: 0; background: transparent; font: inherit; color: var(--fu-text-primary); min-width: 0; }
+.load-search input::placeholder { color: var(--fu-text-muted); }
+.load-search button { border: 0; background: transparent; color: var(--fu-text-muted); cursor: pointer; display: grid; place-items: center; }
+.load-search button:hover { color: var(--fu-primary); }
+.load-search:focus-within { border-color: var(--fu-primary); box-shadow: 0 0 0 3px rgba(253,123,65,.14); }
 
 .load-refresh {
   height: 40px;
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
-  background: #FFFFFF;
-  color: #374151;
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-md);
+  background: var(--fu-surface-3);
+  color: var(--fu-text-primary);
   padding: 0 14px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-weight: 800;
   cursor: pointer;
+  transition: border-color var(--fu-transition-fast), color var(--fu-transition-fast), background var(--fu-transition-fast);
 }
+
+.load-refresh:hover { border-color: rgba(253,123,65,.42); background: var(--fu-primary-soft-bg); color: var(--fu-primary-soft); }
 
 .load-proformas-content {
   padding: 16px 20px 20px;
   overflow: auto;
-  background: #FFFFFF;
+  background: var(--fu-surface-2);
+  scrollbar-color: rgba(253,123,65,.32) transparent;
 }
 
 .load-card-list {
@@ -1571,14 +1644,16 @@ app-venta-rapida {
   position: relative;
   display: grid;
   grid-template-columns: 4px 1fr;
-  background: #FFFFFF;
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
+  background: var(--fu-surface-3);
+  border: 1px solid var(--fu-border);
+  border-radius: var(--fu-radius-lg);
   overflow: hidden;
-  box-shadow: none;
+  box-shadow: var(--fu-shadow-sm);
+  transition: border-color var(--fu-transition), transform var(--fu-transition), box-shadow var(--fu-transition);
 }
 
-.load-card-accent { background: var(--fu-primary); }
+.load-card:hover { border-color: rgba(253,123,65,.42); transform: translateY(-1px); box-shadow: 0 12px 26px rgba(0,0,0,.24); }
+.load-card-accent { background: linear-gradient(180deg, var(--fu-primary), var(--fu-primary-hover)); }
 .load-card-main { padding: 14px 16px; display: grid; gap: 12px; }
 .load-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 
@@ -1592,11 +1667,12 @@ app-venta-rapida {
 .load-client-avatar {
   width: 44px;
   height: 44px;
-  border-radius: 8px;
+  border-radius: var(--fu-radius-md);
   display: grid;
   place-items: center;
-  background: rgba(253,123,65,.12);
-  color: #B91C1C;
+  background: var(--fu-primary-soft-bg);
+  color: var(--fu-primary);
+  border: 1px solid rgba(253,123,65,.22);
   font-weight: 900;
   flex: 0 0 auto;
 }
@@ -1609,15 +1685,15 @@ app-venta-rapida {
   white-space: nowrap;
 }
 
-.load-client strong { color: #111827; font-size: 1rem; }
-.load-client span { color: #6B7280; font-size: .78rem; font-weight: 700; margin-top: 2px; }
+.load-client strong { color: var(--fu-text-primary); font-size: 1rem; }
+.load-client span { color: var(--fu-text-muted); font-size: .78rem; font-weight: 700; margin-top: 2px; }
 
 .load-total {
   min-width: 112px;
   text-align: right;
 }
 
-.load-total span { display: block; color: #6B7280; font-size: .68rem; font-weight: 900; text-transform: uppercase; }
+.load-total span { display: block; color: var(--fu-text-muted); font-size: .68rem; font-weight: 900; text-transform: uppercase; }
 .load-total strong { color: var(--fu-primary); font-size: 1.15rem; }
 
 .load-products {
@@ -1627,16 +1703,16 @@ app-venta-rapida {
 }
 
 .load-products span {
-  border: 1px solid #E5E7EB;
+  border: 1px solid var(--fu-border);
   border-radius: 999px;
-  background: #F9FAFB;
-  color: #374151;
+  background: var(--fu-surface-2);
+  color: var(--fu-text-secondary);
   padding: 5px 9px;
   font-size: .76rem;
   font-weight: 700;
 }
 
-.load-products .more { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
+.load-products .more { background: var(--fu-primary-soft-bg); border-color: rgba(253,123,65,.28); color: var(--fu-primary-soft); }
 
 .load-actions {
   display: grid;
@@ -1654,18 +1730,23 @@ app-venta-rapida {
   gap: 7px;
   font-weight: 900;
   cursor: pointer;
+  transition: border-color var(--fu-transition-fast), background var(--fu-transition-fast), color var(--fu-transition-fast), transform var(--fu-transition-fast);
 }
 
-.load-action-primary { background: var(--fu-primary); color: #17100c; }
-.load-action-print { background: #FFFFFF; color: #1F2937; border-color: #D1D5DB !important; }
-.load-action-send { background: #F9FAFB; color: #374151; border-color: #D1D5DB !important; }
-.load-action-danger { background: #FEF2F2; color: #991B1B; border-color: #FECACA !important; padding: 0; }
+.load-actions button:hover { transform: translateY(-1px); }
+.load-action-primary { background: linear-gradient(135deg, var(--fu-primary), var(--fu-primary-hover)); color: #17100c; border-color: rgba(253,123,65,.5) !important; box-shadow: 0 8px 18px rgba(253,123,65,.16); }
+.load-action-print,
+.load-action-send { background: var(--fu-surface-2); color: var(--fu-text-primary); border-color: var(--fu-border) !important; }
+.load-action-print:hover,
+.load-action-send:hover { border-color: rgba(253,123,65,.42) !important; background: var(--fu-primary-soft-bg); color: var(--fu-primary-soft); }
+.load-action-danger { background: var(--fu-danger-soft); color: var(--fu-danger); border-color: rgba(239,83,80,.3) !important; padding: 0; }
+.load-action-danger:hover { background: rgba(239,83,80,.2); border-color: rgba(239,83,80,.48) !important; }
 .load-actions mat-icon { width: 18px; height: 18px; font-size: 18px; }
 
 .empty-ordenes.redesigned {
-  background: #FFFFFF;
-  border: 1px dashed #D1D5DB;
-  border-radius: 8px;
+  background: var(--fu-surface-3);
+  border: 1px dashed var(--fu-border-hover);
+  border-radius: var(--fu-radius-lg);
 }
 
 @media (max-width: 720px) {
@@ -1686,16 +1767,16 @@ app-venta-rapida {
   gap: 8px;
   min-height: 220px;
   text-align: center;
-  color: #6B7280;
+  color: var(--fu-text-muted);
 
   mat-icon {
     width: 42px;
     height: 42px;
     font-size: 42px;
-    color: #D1D5DB;
+    color: var(--fu-primary);
   }
 
-  strong { color: #111827; font-size: 1rem; }
+  strong { color: var(--fu-text-primary); font-size: 1rem; }
   p { margin: 0; max-width: 360px; font-size: .86rem; }
 }
 
@@ -2450,6 +2531,7 @@ app-venta-rapida {
   min-height: 0;
   overflow: hidden;
   background: #000;
+  cursor: crosshair;
 
   video {
     width: 100%;
@@ -2459,8 +2541,8 @@ app-venta-rapida {
 }
 
 .mobile-scanner-view .scanner-frame {
-  width: min(46vw, 150px);
-  height: min(46vw, 150px);
+  width: min(82vw, 380px);
+  height: clamp(125px, 32vw, 175px);
 }
 
 .mobile-scanner-status {
@@ -2770,6 +2852,7 @@ app-venta-rapida {
   width: 100%;
   height: 280px;
   background: #000;
+  cursor: crosshair;
 
   video {
     width: 100%;
@@ -2782,12 +2865,53 @@ app-venta-rapida {
   position: absolute;
   top: 50%; left: 50%;
   transform: translate(-50%, -50%);
-  width: min(70vw, 220px);
-  height: min(70vw, 220px);
+  width: min(80vw, 340px);
+  height: min(38vw, 160px);
+  min-height: 120px;
   border: 2px solid rgba(253,123,65,0.8);
   border-radius: 8px;
   box-shadow: 0 0 0 9999px rgba(0,0,0,0.4);
+  pointer-events: none;
 }
+
+.scanner-frame > span {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 50%;
+  height: 2px;
+  background: var(--fu-primary);
+  box-shadow: 0 0 9px var(--fu-primary);
+  animation: pos-scan-line 1.8s ease-in-out infinite alternate;
+}
+
+.scanner-frame.refocusing {
+  border-color: #fff;
+  animation: pos-focus-pulse .42s ease-out;
+}
+
+.scanner-focus-tip {
+  pointer-events: none;
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 2;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  color: #e5e7eb;
+  background: rgba(0, 0, 0, .62);
+  font-size: .7rem;
+  white-space: nowrap;
+
+  mat-icon { width: 15px; height: 15px; font-size: 15px; }
+}
+
+@keyframes pos-scan-line { from { transform: translateY(-42px); } to { transform: translateY(42px); } }
+@keyframes pos-focus-pulse { 50% { transform: translate(-50%, -50%) scale(.94); box-shadow: 0 0 0 9999px rgba(0,0,0,.4), 0 0 24px rgba(255,255,255,.65); } }
 
 .scanner-hint {
   text-align: center;
@@ -2950,6 +3074,40 @@ app-venta-rapida {
   .item-monogram-sm { font-family: var(--font-sans); font-weight: 900; }
   .product-name { color: var(--fu-text-primary); font-weight: 850; font-size: .92rem; }
   .product-cat { color: var(--fu-text-muted); font-weight: 700; }
+  // Selector de presentación: evita el estilo nativo claro del navegador
+  // y lo integra visualmente con las tarjetas y el carrito del POS.
+  .presentation-select {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 28px 6px 9px;
+    color: var(--fu-text-secondary);
+    background-color: var(--fu-surface-1);
+    border: 1px solid var(--fu-border);
+    border-radius: var(--fu-radius-sm);
+    font: inherit;
+    font-size: .74rem;
+    font-weight: 700;
+    line-height: 1.25;
+    cursor: pointer;
+    outline: none;
+    appearance: auto;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .presentation-select:hover {
+    border-color: var(--fu-border-hover);
+    background-color: var(--fu-surface-2);
+  }
+
+  .presentation-select:focus {
+    border-color: var(--fu-primary);
+    box-shadow: 0 0 0 3px rgba(253,123,65,.14);
+  }
+
+  .presentation-select option {
+    color: var(--fu-text-primary);
+    background: var(--fu-surface-2);
+  }
   .product-price { color: var(--fu-primary-soft); font-size: 1.02rem; }
   .product-price.precio-variable { color: var(--fu-warning); }
   .price-unit { color: var(--fu-text-muted) !important; }
@@ -3038,7 +3196,6 @@ app-venta-rapida {
   .cobrar-btn { min-height: 52px; font-size: 1rem; letter-spacing: .05em; }
 
   .cotizacion-btn,
-  .cargar-btn,
   .guardar-btn,
   .btn-cancel,
   .sync-action,
@@ -3047,7 +3204,6 @@ app-venta-rapida {
   .load-action-send { background: var(--fu-surface-2); color: var(--fu-text-primary); border: 1px solid var(--fu-border); border-radius: var(--fu-radius-md); }
 
   .cotizacion-btn:hover,
-  .cargar-btn:hover,
   .guardar-btn:hover,
   .sync-action:hover,
   .load-refresh:hover,
@@ -3062,9 +3218,7 @@ app-venta-rapida {
   .keypad-sheet,
   .load-proformas-modal { background: var(--fu-surface-2); color: var(--fu-text-primary); border: 1px solid var(--fu-border); border-radius: var(--fu-radius-xl); box-shadow: var(--fu-shadow-md); }
   .modal-header,
-  .modal-footer,
-  .load-proformas-hero,
-  .load-toolbar { border-color: var(--fu-border); background: var(--fu-surface-3); }
+  .modal-footer { border-color: var(--fu-border); background: var(--fu-surface-3); }
   .modal-body,
   .sync-body { color: var(--fu-text-secondary); }
   .form-group label { color: var(--fu-text-secondary); }
@@ -3174,4 +3328,143 @@ app-venta-rapida {
 
     .mobile-scanner-view { min-height: clamp(300px, 58dvh, 560px); }
   }
+}
+
+// ─── Ubicaciones con cantidad (picking físico) — Inventario: Stock y Conteo ───
+// Reglas globales de verdad (fuera de cualquier bloque de componente) para que
+// hereden las custom properties --info/--info-soft/--text2 que define
+// inventario.component.scss en su :host, sin depender de dónde vive este archivo.
+
+.ubicacion-cell { white-space: nowrap; }
+
+.ubicacion-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  border: 1px solid rgba(79, 158, 216, 0.28);
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color .15s, background .15s;
+
+  &:hover { border-color: var(--info); }
+  &.vacia {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--muted);
+    font-weight: 500;
+    font-style: italic;
+  }
+
+  mat-icon {
+    font-size: 15px;
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: currentColor;
+  }
+}
+
+.ubicacion-input {
+  width: 110px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--red);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-family: 'JetBrains Mono', monospace;
+  outline: none;
+}
+
+// Desglose de cantidad por ubicación (cuando el almacén ya tiene ubicaciones definidas)
+.ubicacion-desglose {
+  white-space: normal;
+  margin-top: 6px;
+  min-width: 170px;
+  max-width: 240px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  padding: 6px;
+  font-size: 0.8rem;
+
+  .desglose-item {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 14px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    color: var(--text);
+
+    &:nth-child(odd) { background: var(--bg); }
+
+    span:first-child { font-weight: 500; }
+    span.mono { font-weight: 700; color: var(--info); }
+  }
+}
+
+// Chip de ubicación en la hoja de conteo físico
+.prod-ubicacion {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--info-soft);
+  border: 1px solid rgba(79, 158, 216, 0.24);
+  font-weight: 700;
+  color: var(--info);
+
+  mat-icon { font-size: 12px; width: 12px; height: 12px; color: currentColor; }
+}
+
+// Desglose de cantidad contada por ubicación, en la hoja de conteo físico
+// (cuando el almacén del conteo tiene ubicaciones definidas).
+.conteo-desglose-ubicaciones {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: stretch;
+  min-width: 150px;
+}
+
+.conteo-desglose-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.conteo-desglose-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.conteo-input-sm {
+  width: 76px !important;
+  height: 28px !important;
+  padding: 0 6px !important;
+  font-size: 0.75rem !important;
+}
+
+.conteo-desglose-total {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--info);
+  margin-top: 2px;
+  text-align: right;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
 }

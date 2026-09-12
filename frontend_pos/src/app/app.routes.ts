@@ -10,6 +10,7 @@ import { AsignacionesSuperadmin } from './pages/superadmin/asignaciones-superadm
 export const routes: Routes = [
   { path: '', pathMatch: 'full', canActivate: [defaultRouteGuard], loadComponent: () => import('./pages/acceso-denegado/acceso-denegado').then(m => m.AccesoDenegado) },
   { path: 'login', loadComponent: () => import('./pages/login/login').then(m => m.Login) },
+  { path: 'sistema-cerrado', loadComponent: () => import('./pages/sistema-cerrado/sistema-cerrado').then(m => m.SistemaCerrado) },
   { path: 'escanner', loadComponent: () => import('./pages/escanner/escanner.component').then(m => m.EscannerComponent), canActivate: [authGuard] },
   { path: 'cambiar-password', loadComponent: () => import('./pages/cambiar-password/cambiar-password').then(m => m.CambiarPassword), canActivate: [authGuard] },
   { path: 'acceso-denegado', loadComponent: () => import('./pages/acceso-denegado/acceso-denegado').then(m => m.AccesoDenegado) },
@@ -25,6 +26,7 @@ export const routes: Routes = [
     children: [
       { path: 'inicio', component: InicioSuperadmin },
       { path: 'administradores', component: AdministradoresSuperadmin },
+      { path: 'catalogo', loadComponent: () => import('./pages/superadmin/catalogo-superadmin').then(m => m.CatalogoSuperadmin) },
       { path: 'asignaciones', component: AsignacionesSuperadmin },
       { path: 'transferencias', loadComponent: () => import('./pages/superadmin/transferencias-superadmin').then(m => m.TransferenciasSuperadmin) },
       { path: 'seguridad', loadComponent: () => import('./pages/superadmin/seguridad-superadmin').then(m => m.SeguridadSuperadmin) },
@@ -46,7 +48,8 @@ export const routes: Routes = [
         { path: 'solicitudes', loadComponent: () => import('./pages/solicitudes/solicitudes').then(m => m.SolicitudesPage), canActivate: [permissionGuard], data: { requiredPermissions: ['solicitudes'] } },
          { path: 'operaciones', loadComponent: () => import('./pages/operaciones/operaciones.component').then(m => m.Operaciones), canActivate: [permissionGuard], data: { requiredPermissions: ['operaciones'] } },
           { path: 'interadmin', loadComponent: () => import('./pages/interadmin-transferencias/interadmin-transferencias').then(m => m.InteradminTransferencias), canActivate: [permissionGuard], data: { requiredPermissions: ['operaciones'] } },
-          { path: 'inventario', loadComponent: () => import('./pages/inventario/inventario.component').then(m => m.InventarioComponent), canActivate: [permissionGuard], data: { requiredPermissions: ['inventario'] } },
+        { path: 'inventario', loadComponent: () => import('./pages/inventario/inventario.component').then(m => m.InventarioComponent), canActivate: [permissionGuard], data: { requiredPermissions: ['inventario'] } },
+        { path: 'notas', loadComponent: () => import('./pages/notas/notas.component').then(m => m.NotasComponent), canActivate: [permissionGuard], data: { requiredPermissions: ['notas'] } },
         { path: 'administracion', loadComponent: () => import('./pages/administracion/administracion').then(m => m.AdministracionPage), canActivate: [permissionGuard], data: { requiredPermissions: ['personas', 'clientes', 'sucursales'] } },
         { path: 'personas', loadComponent: () => import('./pages/administracion/administracion').then(m => m.AdministracionPage), canActivate: [permissionGuard], data: { requiredPermissions: ['personas', 'clientes'], tab: 'personas' } },
         { path: 'sucursales', loadComponent: () => import('./pages/administracion/administracion').then(m => m.AdministracionPage), canActivate: [permissionGuard], data: { requiredPermissions: ['sucursales'], tab: 'sucursales' } },
@@ -71,6 +74,7 @@ export const routes: Routes = [
         { path: 'stock', loadComponent: () => import('./pages/vendedor-stock/vendedor-stock').then(m => m.VendedorStock), canActivate: [permissionGuard], data: { requiredPermissions: ['inventario'] } },
         { path: 'historial-ventas', loadComponent: () => import('./pages/historial-ventas/historial-ventas').then(m => m.HistorialVentas), canActivate: [permissionGuard], data: { requiredPermissions: ['ventas_historial'] } },
         { path: 'solicitudes', loadComponent: () => import('./pages/solicitudes/solicitudes').then(m => m.SolicitudesPage), canActivate: [permissionGuard], data: { requiredPermissions: ['solicitudes'] } },
+        { path: 'notas', loadComponent: () => import('./pages/notas/notas.component').then(m => m.NotasComponent), canActivate: [permissionGuard], data: { requiredPermissions: ['notas'] } },
         { path: '', pathMatch: 'full', canActivate: [defaultRouteGuard], loadComponent: () => import('./pages/acceso-denegado/acceso-denegado').then(m => m.AccesoDenegado) }
       ]
   },

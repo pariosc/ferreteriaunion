@@ -22,6 +22,7 @@ interface StockVista {
   precio_venta: number;
   imagen_url?: string;
   categoria_id?: string;
+  producto_esta_activo: boolean;
 }
 
 @Component({
@@ -129,6 +130,7 @@ interface StockVista {
                     <ng-template #noImg><div class="thumb fallback"><mat-icon>palette</mat-icon></div></ng-template>
                     <div>
                       <strong>{{ s.producto }}</strong>
+                      <small *ngIf="!s.producto_esta_activo">Producto inactivo · stock para regularizar</small>
                       <small>{{ s.codigo }}</small>
                     </div>
                   </div>
@@ -209,6 +211,7 @@ export class VendedorStock implements OnDestroy {
       this.ws.on('producto_actualizado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('producto_eliminado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('productos_importados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('productos_estado_actualizado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('categoria_creada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('categoria_actualizada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('categoria_eliminada').subscribe(() => this.refreshCatalogoLive()),
@@ -216,6 +219,8 @@ export class VendedorStock implements OnDestroy {
       this.ws.on('almacen_actualizado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('almacen_eliminado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('precios_actualizados').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('precio_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('catalogo_actualizado').subscribe(() => this.refreshCatalogoLive()),
     ];
   }
 
@@ -260,6 +265,7 @@ export class VendedorStock implements OnDestroy {
           precio_venta: Number(s.precio_venta || 0),
           imagen_url: s.imagen_url,
           categoria_id: s.categoria_id,
+          producto_esta_activo: s.producto_esta_activo !== false,
         })));
         this.loading.set(false);
       },

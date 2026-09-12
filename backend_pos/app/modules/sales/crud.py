@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from app.modules.sales import models, schemas
 from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem, ProductoComponenteVenta, ProductoPresentacion, SucursalProducto, SucursalPresentacionPrecio
+from app.modules.inventory import crud as inventory_crud
 from app.modules.config.models import ConfiguracionSistema
 from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado
 from app.core.timezone import utc_now
@@ -100,8 +101,6 @@ def _resolver_item_comercial(db: Session, detalle: schemas.DetalleVentaCreate, s
         SucursalPresentacionPrecio.cuenta_admin_id == producto.cuenta_admin_id,
         SucursalPresentacionPrecio.esta_activo == True,
     ).first()
-    if not precio and presentacion.es_base:
-        return producto, presentacion, Decimal(str(producto.precio_venta or 0)), producto.precio_venta_minimo
     if not precio:
         raise HTTPException(status_code=400, detail=f"La presentación '{presentacion.nombre}' no tiene precio para esta tienda")
     return producto, presentacion, Decimal(str(precio.precio_venta)), precio.precio_minimo
@@ -544,6 +543,7 @@ def crear_venta(
             stock_antes = Decimal(str(stock.cantidad))
             stock.cantidad = (stock.cantidad - cantidad_stock).quantize(Decimal("0.0001"))
             stock_despues = Decimal(str(stock.cantidad))
+            inventory_crud.sincronizar_stock_ubicacion(db, detalle.producto_id, almacen_id, -cantidad_stock, detalle.ubicacion_id)
 
             # Consumir de lotes FIFO y calcular costo real ponderado
             lotes_consumidos = _consumir_lotes_fifo(
@@ -710,6 +710,7 @@ def reversar_venta(
                 stock_antes = Decimal(str(stock.cantidad))
                 stock.cantidad = (stock.cantidad + cantidad_stock).quantize(Decimal("0.0001"))
                 stock_despues = Decimal(str(stock.cantidad))
+                inventory_crud.sincronizar_stock_ubicacion(db, detalle.producto_id, venta.almacen_id, cantidad_stock)
 
             # Restaurar exactamente los LoteItems consumidos por esta venta.
             dvls = db.query(models.DetalleVentaLote).filter(
@@ -966,6 +967,7 @@ def crear_devolucion(db: Session, data: schemas.DevolucionCreate, usuario_id: UU
                 )
                 db.add(stock)
                 stock_despues = cantidad_stock
+            inventory_crud.sincronizar_stock_ubicacion(db, detalle_data.producto_id, venta.almacen_id, cantidad_stock)
 
             # Criterio determinista: reabrir primero las capas del lote más nuevo
             # (LIFO respecto del consumo FIFO de la venta). `DetalleVentaLote.id`
@@ -1149,6 +1151,7 @@ def anular_devolucion(db: Session, devolucion_id: UUID, usuario_id: UUID, motivo
             if stock and es_condicion_buena:
                 stock.cantidad = max(Decimal("0"), (stock.cantidad - cantidad_stock).quantize(Decimal("0.0001")))
                 stock_despues = Decimal(str(stock.cantidad))
+                inventory_crud.sincronizar_stock_ubicacion(db, detalle_dev.producto_id, venta.almacen_id, -cantidad_stock)
 
             # Re-consumir exactamente los LoteItems que fueron reabiertos en la devolución.
             if es_condicion_buena:

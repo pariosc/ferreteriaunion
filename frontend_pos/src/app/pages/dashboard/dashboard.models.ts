@@ -68,6 +68,7 @@ export interface NoRotationProduct {
   producto: string;
   codigo?: string;
   stock: number;
+  valor?: number;
 }
 
 export interface CashStatus {

@@ -29,10 +29,31 @@ export interface PosPresentacionCatalogo {
 
 export interface PosProductoCatalogo {
   id: string;
+  catalogo_producto_id?: string | null;
   codigo: string;
+  codigo_barras?: string | null;
   nombre: string;
+  marca?: string | null;
+  descripcion?: string | null;
   imagen_url?: string | null;
+  categoria_id?: string | null;
+  categoria: string;
+  categoria_tipo_uso?: 'catalizador' | null;
+  color_pastel?: string | null;
   unidad_base: string;
+  ubicacion?: string | null;
+  controlar_stock: boolean;
+  equivalencia_litros?: number | null;
+  usa_conversion: boolean;
+  unidad_venta: string;
+  factor_conversion: number;
+  componentes_venta: {
+    producto_componente_id: string;
+    producto_componente_nombre?: string | null;
+    producto_componente_codigo?: string | null;
+    cantidad_por_unidad: number;
+    esta_activo: boolean;
+  }[];
   stock_base: number;
   stock_fisico_base: number;
   stock_reservado_base: number;
@@ -93,6 +114,7 @@ export interface VentaDetalle {
   cantidad: number;
   precio_unitario: number;
   subtotal: number;
+  ubicacion_id?: string | null;
 }
 
 export interface OrdenEnEsperaRequest {

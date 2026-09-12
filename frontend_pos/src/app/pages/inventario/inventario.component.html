@@ -14,7 +14,7 @@
       <select class="select-sm" (change)="onTipoImportChange($event)">
         <option value="productos">Productos</option>
       </select>
-      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="descargarPlantilla()" matTooltip="Descargar plantilla Excel. Columnas obligatorias: codigo y nombre (marcadas en rojo). El resto son opcionales; ver hoja 'Instrucciones'.">
+      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="descargarPlantilla()" matTooltip="Plantilla Excel oficial. Solo codigo y nombre son obligatorios; las celdas opcionales vacías conservan los valores existentes. No modifica stock físico.">
         <mat-icon>download</mat-icon>
         <span class="btn-label">Plantilla</span>
       </button>
@@ -22,10 +22,17 @@
         <mat-icon>table_chart</mat-icon>
         <span class="btn-label">Exportar</span>
       </button>
-      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="importarClicked()" matTooltip="Importar/actualizar productos desde Excel (.xlsx). Si el código ya existe se actualiza; si no, se crea.">
+      <button class="btn-secondary" *ngIf="canProductosEditar()" (click)="importarClicked()" matTooltip="Importar o actualizar hasta 10.000 productos desde Excel. Las filas inválidas se informan sin alterar sus productos.">
         <mat-icon>upload</mat-icon>
         <span class="btn-label">Importar</span>
       </button>
+      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="descargarConfiguracionCatalogo()" matTooltip="Descargar catálogo común con sus datos privados editables">
+        <mat-icon>download_for_offline</mat-icon><span class="btn-label">Catálogo</span>
+      </button>
+      <button class="btn-secondary" *ngIf="canVerProductos()" (click)="catalogConfigFile.click()" matTooltip="Importar configuración privada del catálogo">
+        <mat-icon>upload_file</mat-icon><span class="btn-label">Config. Excel</span>
+      </button>
+      <input #catalogConfigFile type="file" accept=".xlsx" (change)="importarConfiguracionCatalogo($event)" style="display:none">
       <input #fileInput type="file" accept=".xlsx" (change)="onFileSelected($event)" style="display:none">
       <button class="btn-primary" *ngIf="canVerProductos()" (click)="abrirNuevo()">
         <mat-icon>add</mat-icon> Nuevo Producto
@@ -173,6 +180,10 @@
         </span>
 
         <div class="table-actions" *ngIf="tabActivo()==='stock' && canVerStock()">
+          <button mat-icon-button *ngIf="filtroAlmacen()!=='todos' && canProductosEditar()"
+            class="export-icon-btn" (click)="abrirGestionUbicaciones()" matTooltip="Gestionar ubicaciones de este almacén">
+            <mat-icon>place</mat-icon>
+          </button>
           <button mat-icon-button class="export-icon-btn export-pdf" (click)="exportarStockPdf()" matTooltip="Exportar PDF">
             <mat-icon>picture_as_pdf</mat-icon>
           </button>
@@ -213,13 +224,14 @@
                   (change)="toggleSeleccionPagina()" matTooltip="Seleccionar página">
               </th>
               <th>Producto</th>
+              <th class="hide-md">Marca</th>
               <th class="hide-md">Categoría</th>
               <th class="hide-md">Proveedor</th>
               <th>P. Compra</th>
-              <th>P. Venta</th>
-              <th>Margen</th>
+              <th>Precios de venta</th>
               <th>Stock</th>
-              <th>Estado</th>
+              <th>Disponibilidad</th>
+              <th>Nivel stock</th>
               <th class="col-actions">Acciones</th>
             </tr>
           </thead>
@@ -252,19 +264,16 @@
                   </div>
                 </div>
               </td>
+              <td class="hide-md text-muted text-sm" data-label="Marca">{{ p.marca || p.catalogo_producto?.marca || 'Sin marca' }}</td>
               <td class="hide-md" data-label="Categoría">
                 <span class="cat-chip">{{ getCategoriaNombre(p.categoria_id) }}</span>
               </td>
               <td class="hide-md text-muted text-sm" data-label="Proveedor">{{ getProveedorNombre(p.proveedor_id) }}</td>
               <td class="mono text-sm" data-label="P. Compra">Bs {{ p.precio_compra }}</td>
-              <td class="mono text-red font-bold" data-label="P. Venta">Bs {{ p.precio_venta }}</td>
-              <td data-label="Margen">
-                <span class="margen-badge"
-                  [class.margen-ok]="margen(p) >= 25"
-                  [class.margen-mid]="margen(p) >= 10 && margen(p) < 25"
-                  [class.margen-low]="margen(p) < 10">
-                  +{{ margen(p) }}%
-                </span>
+              <td data-label="Precios de venta">
+                <button type="button" class="btn-outline-xs" (click)="abrirPresentaciones(p, true)">
+                  <mat-icon>sell</mat-icon> Ver por presentación
+                </button>
               </td>
               <td data-label="Stock">
                 <span class="stock-num"
@@ -273,7 +282,12 @@
                   {{ stockTotal(p.id) }} {{ p.unidad }}
                 </span>
               </td>
-              <td data-label="Estado">
+              <td data-label="Disponibilidad">
+                <span class="status-badge" [class.badge-ok]="p.esta_activo !== false" [class.badge-danger]="p.esta_activo === false">
+                  {{ p.esta_activo === false ? 'Inactivo' : 'Activo' }}
+                </span>
+              </td>
+              <td data-label="Nivel stock">
                 <span class="status-badge"
                   [class.badge-ok]="estadoProducto(p)==='ok'"
                   [class.badge-warn]="estadoProducto(p)==='bajo'"
@@ -299,9 +313,6 @@
                   <button *ngIf="canProductosEditar() && p.esta_activo !== false" class="action-btn btn-deactivate"
                     matTooltip="Desactivar producto" (click)="toggleActivoProducto(p)">
                     <mat-icon>block</mat-icon>
-                  </button>
-                  <button class="action-btn btn-delete" matTooltip="Eliminar" (click)="confirmarEliminar(p)">
-                    <mat-icon>delete_outline</mat-icon>
                   </button>
                 </div>
               </td>
@@ -346,6 +357,7 @@
             <tr>
               <th>Producto</th>
               <th>Almacén</th>
+              <th>Ubicación</th>
               <th>Cantidad</th>
               <th>Mínimo</th>
               <th>Nivel</th>
@@ -354,7 +366,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr *ngFor="let s of stockPaginado()"
+            <tr *ngFor="let s of stockPaginado()" [class.row-inactive]="s.producto_esta_activo === false"
               [class.row-critical]="s.cantidad===0"
               [class.row-warn]="s.cantidad>0 && s.cantidad<=s.stock_minimo">
               <td data-label="Producto">
@@ -372,7 +384,7 @@
                     </div>
                   </ng-template>
                   <div>
-                    <div class="cell-name">{{ s.producto }}</div>
+                    <div class="cell-name">{{ s.producto }} <span class="inactive-chip" *ngIf="s.producto_esta_activo === false">Inactivo</span></div>
                     <div class="cell-code">{{ s.codigo }}</div>
                   </div>
                 </div>
@@ -380,6 +392,36 @@
               <td data-label="Almacén">
                 <div class="cell-name text-sm">{{ s.almacen }}</div>
                 <div class="cell-code">{{ s.sucursal }}</div>
+              </td>
+              <td data-label="Ubicación" class="ubicacion-cell">
+                <ng-container *ngIf="tieneUbicaciones(s); else ubicacionTextoLibre">
+                  <button type="button" class="ubicacion-chip" (click)="toggleDesglose(s)" matTooltip="Ver desglose por ubicación">
+                    <mat-icon>place</mat-icon>{{ ubicacionesDe(s.almacen_id).length }} ubicac.
+                  </button>
+                  <div class="ubicacion-desglose" *ngIf="desgloseAbiertoId() === s.id">
+                    <div class="desglose-item" *ngFor="let u of desglosePorFila().get(s.id) || []">
+                      <span>{{ u.nombre }}</span><span class="mono">{{ u.cantidad | number:'1.0-3' }}</span>
+                    </div>
+                    <div class="text-muted text-sm" *ngIf="(desglosePorFila().get(s.id) || []).length === 0">Sin stock asignado</div>
+                  </div>
+                </ng-container>
+                <ng-template #ubicacionTextoLibre>
+                  <ng-container *ngIf="ubicacionEditandoId() === s.id; else verUbicacion">
+                    <input class="ubicacion-input" [(ngModel)]="ubicacionDraft" maxlength="50"
+                      placeholder="Ej. P3-E2" (keydown.enter)="guardarUbicacion(s)"
+                      (keydown.escape)="cancelarEdicionUbicacion()" (blur)="guardarUbicacion(s)" autofocus>
+                  </ng-container>
+                  <ng-template #verUbicacion>
+                    <button *ngIf="puedeEditarUbicacion(s); else soloUbicacion" type="button"
+                      class="ubicacion-chip" [class.vacia]="!s.ubicacion"
+                      (click)="iniciarEdicionUbicacion(s)" matTooltip="Editar ubicación">
+                      <mat-icon>place</mat-icon>{{ s.ubicacion || 'Asignar' }}
+                    </button>
+                    <ng-template #soloUbicacion>
+                      <span class="text-muted text-sm">{{ s.ubicacion || '—' }}</span>
+                    </ng-template>
+                  </ng-template>
+                </ng-template>
               </td>
               <td data-label="Cantidad">
                 <span class="qty-badge"
@@ -720,8 +762,24 @@
           <section class="prod-section prod-section--primary">
             <div class="prod-section-title"><mat-icon>description</mat-icon><span>Información básica</span></div>
             <div class="form-group full">
+              <label>Producto del catálogo común</label>
+              <select class="form-input" [ngModel]="productoForm.catalogo_producto_id || ''" (ngModelChange)="seleccionarCatalogoProducto($event)">
+                <option value="">Producto nuevo (se enviará como sugerencia)</option>
+                <option *ngFor="let item of catalogoProductos()" [value]="item.id">
+                  {{ item.codigo ? item.codigo + ' · ' : '' }}{{ item.nombre }}{{ item.marca ? ' · ' + item.marca : '' }} · {{ item.estado === 'verificado' ? 'Verificado' : 'Pendiente' }}
+                </option>
+              </select>
+              <small class="form-hint" *ngIf="modoEdicion()">Puedes cambiar la vinculación; el sistema conservará el historial y el stock del producto.</small>
+              <small class="form-hint" *ngIf="!modoEdicion() && productoForm.catalogo_producto_id">Nombre e imagen se comparten; precios, costos y stock seguirán siendo privados.</small>
+            </div>
+            <div class="form-group full">
               <label>Nombre *</label>
-              <input class="form-input form-input-lg" [(ngModel)]="productoForm.nombre" placeholder="Ej: Martillo, tornillos, cable rollo 50 m">
+              <input class="form-input form-input-lg" [disabled]="!!productoForm.catalogo_producto_id" [(ngModel)]="productoForm.nombre" placeholder="Ej: Martillo, tornillos, cable rollo 50 m">
+            </div>
+            <div class="form-group full">
+              <label>Marca</label>
+              <input class="form-input" [disabled]="!!productoForm.catalogo_producto_id" [(ngModel)]="productoForm.marca" maxlength="120" placeholder="Ej: Bosch, Stanley, Truper">
+              <small class="form-hint" *ngIf="productoForm.catalogo_producto_id">La marca pertenece al catálogo común y se actualiza desde Superadmin.</small>
             </div>
             <div class="form-row">
               <div class="form-group">
@@ -792,11 +850,20 @@
                   <ng-container *ngIf="productoForm.imagen_url; else sinImgForm">
                     <img [src]="productoForm.imagen_url" class="preview-img" alt="preview">
                     <button class="btn-icon-remove" type="button" [disabled]="subiendoImagen()" (click)="quitarImagenSeleccionada()" title="Quitar imagen"><mat-icon>close</mat-icon></button>
-                    <label class="upload-zone upload-zone--replace" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>photo_camera</mat-icon><span>Cambiar imagen</span></label>
+                    <div class="upload-actions">
+                      <label class="upload-zone upload-zone--replace" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>folder_open</mat-icon><span>Cambiar archivo</span></label>
+                      <button type="button" class="upload-zone upload-zone--replace" [disabled]="subiendoImagen()" (click)="abrirCamaraImagen()"><mat-icon>photo_camera</mat-icon><span>Tomar foto</span></button>
+                      <button type="button" class="upload-zone upload-zone--replace upload-zone--library" [disabled]="subiendoImagen()" (click)="abrirBibliotecaImagenes()"><mat-icon>photo_library</mat-icon><span>Biblioteca</span></button>
+                    </div>
                   </ng-container>
                   <ng-template #sinImgForm>
-                    <label class="upload-zone" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>add_photo_alternate</mat-icon><span>Subir imagen</span></label>
+                    <div class="upload-actions">
+                      <label class="upload-zone" [class.upload-zone--disabled]="subiendoImagen()" [attr.for]="subiendoImagen() ? null : 'imgInput'"><mat-icon>folder_open</mat-icon><span>Elegir archivo</span></label>
+                      <button type="button" class="upload-zone" [disabled]="subiendoImagen()" (click)="abrirCamaraImagen()"><mat-icon>photo_camera</mat-icon><span>Tomar foto</span></button>
+                      <button type="button" class="upload-zone upload-zone--library" [disabled]="subiendoImagen()" (click)="abrirBibliotecaImagenes()"><mat-icon>photo_library</mat-icon><span>Usar biblioteca</span></button>
+                    </div>
                   </ng-template>
+                  <input #imageCameraInput type="file" accept="image/*" capture="environment" style="display:none" (change)="onSeleccionarImagen($event)">
                 </div>
               </section>
             </div>
@@ -953,10 +1020,18 @@
                           <strong>{{ suc.nombre }}</strong>
                           <label><input type="checkbox" [ngModel]="getSucursalProductoEnabled(suc.id)" (ngModelChange)="toggleSucursalProducto(suc.id, $event)"> Vender aquí</label>
                         </div>
-                        <div class="form-group"><label>Precio de venta</label><input class="form-input mono" type="number" min="0" step="0.01" [ngModel]="getPrecioConfig(suc.id, pres.id)?.precio_venta" (blur)="guardarPrecioPresentacion(suc.id, pres.id, 'precio_venta', $any($event.target).value)" placeholder="Sin precio"></div>
-                        <div class="form-group"><label>Precio mínimo</label><input class="form-input mono" type="number" min="0" step="0.01" [ngModel]="getPrecioConfig(suc.id, pres.id)?.precio_minimo" (blur)="guardarPrecioPresentacion(suc.id, pres.id, 'precio_minimo', $any($event.target).value)" placeholder="Opcional"></div>
-                        <label class="sale-toggle"><input type="checkbox" [ngModel]="getPrecioConfig(suc.id, pres.id)?.esta_activo !== false" (ngModelChange)="guardarPrecioPresentacion(suc.id, pres.id, 'esta_activo', $event)"> Precio activo</label>
+                        <div class="form-group"><label>Precio de venta</label><input class="form-input mono" type="number" min="0" step="0.01" [ngModel]="getPrecioConfig(suc.id, pres.id)?.precio_venta" (ngModelChange)="actualizarPrecioPresentacionLocal(suc.id, pres.id, 'precio_venta', $event)" placeholder="Sin precio"></div>
+                        <div class="form-group"><label>Precio mínimo</label><input class="form-input mono" type="number" min="0" step="0.01" [ngModel]="getPrecioConfig(suc.id, pres.id)?.precio_minimo" (ngModelChange)="actualizarPrecioPresentacionLocal(suc.id, pres.id, 'precio_minimo', $event)" placeholder="Opcional"></div>
+                        <label class="sale-toggle"><input type="checkbox" [ngModel]="getPrecioConfig(suc.id, pres.id)?.esta_activo === true" (ngModelChange)="actualizarPrecioPresentacionLocal(suc.id, pres.id, 'esta_activo', $event)"> Precio activo</label>
                       </div>
+                    </div>
+                    <div class="commercial-price-actions" *ngIf="hayPreciosPendientes(pres.id)">
+                      <span><mat-icon>edit</mat-icon> Hay cambios de precio sin guardar</span>
+                      <button type="button" class="btn-secondary" [disabled]="guardandoPreciosPresentacion()" (click)="descartarPreciosPresentacion()">Descartar</button>
+                      <button type="button" class="btn-primary" [disabled]="guardandoPreciosPresentacion()" (click)="guardarPreciosPresentacion(pres.id)">
+                        <span class="btn-spinner" *ngIf="guardandoPreciosPresentacion()"></span>
+                        <mat-icon *ngIf="!guardandoPreciosPresentacion()">save</mat-icon> Guardar precios
+                      </button>
                     </div>
                   </section>
                 </div>
@@ -965,7 +1040,7 @@
             <ng-template #cargandoComercialTpl><div class="commercial-loading"><span class="btn-spinner"></span> Cargando configuración comercial...</div></ng-template>
           </section>
 
-          <section class="prod-section" *ngIf="!modoEdicion() || (comercialConfig()?.presentaciones?.length || 0) <= 1; else preciosPorPresentacionInfo">
+          <section class="prod-section" *ngIf="!modoEdicion(); else preciosPorPresentacionInfo">
             <div class="prod-section-title"><mat-icon>payments</mat-icon><span>Precios</span></div>
             <div class="form-row">
               <div class="form-group">
@@ -1008,7 +1083,7 @@
           <ng-template #preciosPorPresentacionInfo>
             <section class="prod-section presentation-price-note">
               <div class="prod-section-title"><mat-icon>price_check</mat-icon><span>Precios de venta</span></div>
-              <p>Este producto tiene varias presentaciones. Sus precios se administran dentro de <strong>Presentaciones y precios</strong> para evitar valores contradictorios.</p>
+              <p>Los precios se administran por sucursal y presentación. El costo se calcula desde los lotes y el precio general antiguo ya no se modifica desde este formulario.</p>
               <button type="button" class="btn-secondary" (click)="abrirPresentaciones()"><mat-icon>open_in_new</mat-icon> Administrar precios por presentación</button>
             </section>
           </ng-template>
@@ -1140,9 +1215,16 @@
       </div>
       <div class="form-group full">
         <label>Almacén *</label>
-        <select class="form-input" [(ngModel)]="entrada.almacen_id">
+        <select class="form-input" [(ngModel)]="entrada.almacen_id" (change)="entrada.ubicacion_id=''">
           <option value="">Seleccionar almacén...</option>
           <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+        </select>
+      </div>
+      <div class="form-group full" *ngIf="ubicacionesDe(entrada.almacen_id).length">
+        <label>Ubicación destino</label>
+        <select class="form-input" [(ngModel)]="entrada.ubicacion_id">
+          <option value="">Automático (mayor prioridad)</option>
+          <option *ngFor="let u of ubicacionesDe(entrada.almacen_id)" [value]="u.id">{{ u.nombre }}</option>
         </select>
       </div>
       <div class="form-group full">
@@ -1318,24 +1400,6 @@
       <button class="btn-info" [disabled]="!transferenciaValida()" (click)="guardarTransferencia()">
         <mat-icon>send</mat-icon>
         Crear Transferencia ({{ transferencia.detalles.length }} productos)
-      </button>
-    </div>
-  </div>
-</div>
-
-
-<!-- CONFIRM DELETE -->
-<div class="modal-overlay" *ngIf="showConfirmDel()" (click)="showConfirmDel.set(false)">
-  <div class="modal-box confirm-box" (click)="$event.stopPropagation()">
-    <div class="confirm-icon"><mat-icon>delete_forever</mat-icon></div>
-    <h3 class="confirm-title">¿Eliminar producto?</h3>
-    <p class="confirm-sub">
-      Se eliminará <strong>{{ productoDeleting?.nombre }}</strong> permanentemente.
-    </p>
-    <div class="confirm-actions">
-      <button class="btn-secondary" (click)="showConfirmDel.set(false)">Cancelar</button>
-      <button class="btn-danger" (click)="eliminar()">
-        <mat-icon>delete</mat-icon> Eliminar
       </button>
     </div>
   </div>
@@ -1600,7 +1664,7 @@
           <label>Almacén</label>
           <select class="form-input" [(ngModel)]="conteoNuevoAlmacen">
             <option value="">Seleccionar almacén</option>
-            <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}{{ a.sucursal ? ' · ' + a.sucursal : '' }}</option>
+            <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}{{ a.sucursal?.nombre ? ' · ' + a.sucursal!.nombre : '' }}</option>
           </select>
         </div>
         <div class="form-group full">
@@ -1646,6 +1710,14 @@
       <span><mat-icon>person</mat-icon> {{ conteo.usuario_nombre }}</span>
     </div>
 
+    <div class="conteo-lotes-warning" *ngIf="conteo.total_inconsistencias_lotes > 0">
+      <mat-icon>warning_amber</mat-icon>
+      <div>
+        <strong>{{ conteo.total_inconsistencias_lotes }} producto(s) requieren revisión de lotes</strong>
+        <span>El stock registrado no coincide con la suma disponible de sus lotes. Puedes contar normalmente y abrir el detalle antes de finalizar.</span>
+      </div>
+    </div>
+
     <div class="conteo-search-bar">
       <div class="search-box" style="flex:1;">
         <mat-icon>search</mat-icon>
@@ -1669,40 +1741,123 @@
             <th class="num">Stock sistema</th>
             <th class="num">Cantidad contada</th>
             <th class="num">Diferencia</th>
+            <th class="num" *ngIf="conteo.estado === 'en_progreso'">Costo sugerido</th>
             <th class="num" *ngIf="conteo.estado === 'en_progreso'">Costo unitario (sobrante)</th>
           </tr>
         </thead>
         <tbody>
-          <tr *ngFor="let d of conteoDetallesFiltrados()"
-            [id]="'conteo-fila-' + d.producto_id"
-            [class.fila-resaltada]="conteoProductoResaltado() === d.producto_id"
-            [class.diff-pos]="d.diferencia && d.diferencia > 0"
-            [class.diff-neg]="d.diferencia && d.diferencia < 0"
-            [class.diff-zero]="d.cantidad_contada !== null && d.diferencia === 0">
-            <td>
-              <span class="prod-name">{{ d.producto_nombre }}</span>
-              <span class="prod-code">{{ d.producto_codigo }}</span>
-            </td>
-            <td class="num">{{ d.stock_sistema | number:'1.0-2' }} {{ d.producto_unidad }}</td>
-            <td class="num">
-              <input type="number" class="conteo-input" min="0" step="0.01"
-                [ngModel]="d.cantidad_contada"
-                (ngModelChange)="actualizarLineaConteo(d, $event)"
-                placeholder="—"
-                [disabled]="conteo.estado === 'completado'">
-            </td>
-            <td class="num" [class.text-success]="d.diferencia && d.diferencia > 0" [class.text-danger]="d.diferencia && d.diferencia < 0">
-              {{ d.diferencia !== null ? ((d.diferencia > 0 ? '+' : '') + (d.diferencia | number:'1.0-2')) : '—' }}
-            </td>
-            <td class="num" *ngIf="conteo.estado === 'en_progreso'">
-              <input type="number" class="conteo-input" min="0" step="0.01"
-                [ngModel]="d.costo_unitario"
-                (ngModelChange)="actualizarCostoLineaConteo(d, $event)"
-                placeholder="—"
-                [disabled]="!(d.diferencia !== null && d.diferencia > 0)"
-                [class.input-warn]="d.diferencia !== null && d.diferencia > 0 && !d.costo_unitario">
-            </td>
-          </tr>
+          <ng-container *ngFor="let d of conteoDetallesFiltrados()">
+            <tr
+              [id]="'conteo-fila-' + d.producto_id"
+              [class.fila-resaltada]="conteoProductoResaltado() === d.producto_id"
+              [class.diff-pos]="d.diferencia && d.diferencia > 0"
+              [class.diff-neg]="d.diferencia && d.diferencia < 0"
+              [class.diff-zero]="d.cantidad_contada !== null && d.diferencia === 0">
+              <td>
+                <span class="prod-name">{{ d.producto_nombre }}</span>
+                <span class="prod-code">
+                  {{ d.producto_codigo }}
+                  <span class="prod-ubicacion" *ngIf="d.ubicacion"><mat-icon>place</mat-icon>{{ d.ubicacion }}</span>
+                </span>
+                <div class="conteo-lotes-actions">
+                  <span class="conteo-lot-mismatch" *ngIf="d.diferencia_stock_lotes !== 0">
+                    <mat-icon>warning_amber</mat-icon> Stock ≠ lotes
+                  </span>
+                  <span class="conteo-lot-mismatch" *ngIf="d.stock_actual !== d.stock_sistema">
+                    <mat-icon>sync_problem</mat-icon> Stock cambió
+                  </span>
+                  <button type="button" class="conteo-lotes-toggle" (click)="toggleLotesConteo(d)"
+                    [attr.aria-expanded]="conteoLotesEstaAbierto(d.producto_id)">
+                    <mat-icon>{{ conteoLotesEstaAbierto(d.producto_id) ? 'expand_less' : 'expand_more' }}</mat-icon>
+                    {{ conteoLotesEstaAbierto(d.producto_id) ? 'Ocultar lotes' : 'Revisar lotes' }}
+                    <span>({{ d.total_lotes }})</span>
+                  </button>
+                </div>
+              </td>
+              <td class="num">
+                <strong>{{ d.stock_sistema | number:'1.0-2' }} {{ d.producto_unidad }}</strong>
+                <span class="conteo-stock-diff" *ngIf="d.stock_actual !== d.stock_sistema">
+                  Actual ahora: {{ d.stock_actual | number:'1.0-2' }}
+                </span>
+                <span class="conteo-stock-lotes">Lotes: {{ d.stock_lotes | number:'1.0-2' }}</span>
+                <span class="conteo-stock-diff" *ngIf="d.diferencia_stock_lotes !== 0"
+                  [class.text-danger]="d.diferencia_stock_lotes !== 0">
+                  Descuadre: {{ d.diferencia_stock_lotes > 0 ? '+' : '' }}{{ d.diferencia_stock_lotes | number:'1.0-2' }}
+                </span>
+              </td>
+              <td class="num">
+                <ng-container *ngIf="conteoAlmacenTieneUbicaciones(); else conteoInputSimple">
+                  <div class="conteo-desglose-ubicaciones">
+                    <div class="conteo-desglose-item" *ngFor="let u of ubicacionesDe(conteo.almacen_id)">
+                      <span class="conteo-desglose-label">{{ u.nombre }}</span>
+                      <input type="number" class="conteo-input conteo-input-sm" min="0" step="0.01"
+                        [ngModel]="d.desglose_ubicaciones?.[u.id] ?? null"
+                        (ngModelChange)="actualizarDesgloseLineaConteo(d, u.id, $event)"
+                        placeholder="0"
+                        [disabled]="conteo.estado === 'completado'">
+                    </div>
+                    <div class="conteo-desglose-total">Total: {{ d.cantidad_contada ?? '—' }}</div>
+                  </div>
+                </ng-container>
+                <ng-template #conteoInputSimple>
+                  <input type="number" class="conteo-input" min="0" step="0.01"
+                    [ngModel]="d.cantidad_contada"
+                    (ngModelChange)="actualizarLineaConteo(d, $event)"
+                    placeholder="—"
+                    [disabled]="conteo.estado === 'completado'">
+                </ng-template>
+              </td>
+              <td class="num" [class.text-success]="d.diferencia && d.diferencia > 0" [class.text-danger]="d.diferencia && d.diferencia < 0">
+                {{ d.diferencia !== null ? ((d.diferencia > 0 ? '+' : '') + (d.diferencia | number:'1.0-2')) : '—' }}
+              </td>
+              <td class="num" *ngIf="conteo.estado === 'en_progreso'">
+                <span class="conteo-costo-sugerido" *ngIf="d.costo_sugerido !== null; else sinCostoSugerido">
+                  <strong>Bs {{ d.costo_sugerido | number:'1.2-2' }}</strong>
+                  <small>{{ d.costo_sugerido_origen }}</small>
+                </span>
+                <ng-template #sinCostoSugerido>—</ng-template>
+              </td>
+              <td class="num" *ngIf="conteo.estado === 'en_progreso'">
+                <div class="conteo-costo-editor">
+                  <input type="number" class="conteo-input" min="0" step="0.01"
+                    [ngModel]="d.costo_unitario"
+                    (ngModelChange)="actualizarCostoLineaConteo(d, $event)"
+                    placeholder="—"
+                    [disabled]="!(d.diferencia !== null && d.diferencia > 0)"
+                    [class.input-warn]="d.diferencia !== null && d.diferencia > 0 && !d.costo_unitario">
+                  <button type="button" class="conteo-usar-costo"
+                    *ngIf="d.diferencia !== null && d.diferencia > 0 && d.costo_sugerido !== null && !d.costo_unitario"
+                    (click)="usarCostoSugeridoConteo(d)">
+                    Usar sugerido
+                  </button>
+                </div>
+              </td>
+            </tr>
+            <tr class="conteo-lotes-row" *ngIf="conteoLotesEstaAbierto(d.producto_id)">
+              <td [attr.colspan]="conteo.estado === 'en_progreso' ? 6 : 4">
+                <div class="conteo-lotes-panel">
+                  <div class="conteo-lotes-status" *ngIf="conteoLotesEstaCargando(d.producto_id)">
+                    <mat-icon>hourglass_top</mat-icon> Cargando lotes disponibles…
+                  </div>
+                  <div class="conteo-lotes-status error" *ngIf="!conteoLotesEstaCargando(d.producto_id) && conteoLotesError()[d.producto_id]">
+                    <mat-icon>error_outline</mat-icon> {{ conteoLotesError()[d.producto_id] }}
+                  </div>
+                  <div class="conteo-lotes-empty"
+                    *ngIf="!conteoLotesEstaCargando(d.producto_id) && !conteoLotesError()[d.producto_id] && lotesDetalleConteo(d.producto_id).length === 0">
+                    No hay lotes activos con existencia para este producto.
+                  </div>
+                  <div class="conteo-lotes-grid" *ngIf="lotesDetalleConteo(d.producto_id).length > 0">
+                    <article class="conteo-lote-card" *ngFor="let li of lotesDetalleConteo(d.producto_id)">
+                      <div><strong>{{ li.lote.numero_lote }}</strong><span>{{ li.lote.creado_en | date:'dd/MM/yyyy HH:mm' }}</span></div>
+                      <div><span>Disponible</span><strong>{{ li.item.cantidad_restante | number:'1.0-2' }} {{ d.producto_unidad }}</strong></div>
+                      <div><span>Costo unitario</span><strong>Bs {{ li.item.costo_unitario | number:'1.2-2' }}</strong></div>
+                      <div *ngIf="li.item.fecha_vencimiento"><span>Vence</span><strong>{{ li.item.fecha_vencimiento | date:'dd/MM/yyyy' }}</strong></div>
+                    </article>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          </ng-container>
         </tbody>
       </table>
     </div>
@@ -1710,36 +1865,63 @@
 </div>
 
 <!-- TAB: AJUSTES -->
-<div *ngIf="tabActivo()==='ajustes' && canStockAjustar()">
-  <div class="conteo-header">
-    <h3>Ajustes de inventario</h3>
+<div class="ajustes-page" *ngIf="tabActivo()==='ajustes' && canStockAjustar()">
+  <div class="ajustes-header">
+    <div>
+      <span class="ajustes-eyebrow">Control de existencias</span>
+      <h3>Ajustes de inventario</h3>
+      <p>Registra sobrantes o faltantes con trazabilidad de usuario, costo y lotes FIFO.</p>
+    </div>
     <button class="btn-primary" (click)="abrirModalAjustes()">
       <mat-icon>add</mat-icon> Nuevo ajuste
     </button>
   </div>
 
-  <div class="loading-state" *ngIf="cargandoAjustesHistorial()" style="text-align:center;padding:40px;color:var(--muted)">
+  <div class="ajustes-toolbar" *ngIf="ajustesHistorial().length > 0 || ajusteHistorialBusqueda() || ajusteHistorialAlmacen() !== 'todos'">
+    <div class="ajustes-search">
+      <mat-icon>search</mat-icon>
+      <input aria-label="Buscar en el historial" placeholder="Buscar número, motivo, usuario..."
+        [ngModel]="ajusteHistorialBusqueda()" (ngModelChange)="ajusteHistorialBusqueda.set($event)">
+    </div>
+    <select class="form-input ajustes-almacen-filter" aria-label="Filtrar historial por almacén"
+      [ngModel]="ajusteHistorialAlmacen()" (ngModelChange)="ajusteHistorialAlmacen.set($event)">
+      <option value="todos">Todos los almacenes</option>
+      <option *ngFor="let almacen of almacenes()" [value]="almacen.id">{{ almacen.nombre }}</option>
+    </select>
+    <span class="ajustes-result-count">{{ ajustesHistorialFiltrados().length }} resultado(s)</span>
+  </div>
+
+  <div class="ajustes-loading" *ngIf="cargandoAjustesHistorial()">
     <mat-icon>hourglass_top</mat-icon>
     <p>Cargando ajustes...</p>
   </div>
 
-  <div class="conteo-list" *ngIf="!cargandoAjustesHistorial() && ajustesHistorial().length > 0; else sinAjustes">
-    <div class="conteo-card" *ngFor="let a of ajustesHistorial()">
+  <div class="ajustes-error" *ngIf="!cargandoAjustesHistorial() && errorAjustesHistorial()">
+    <mat-icon>error_outline</mat-icon>
+    <div><strong>No pudimos cargar el historial</strong><span>{{ errorAjustesHistorial() }}</span></div>
+    <button class="btn-outline-sm" (click)="cargarAjustesHistorial()"><mat-icon>refresh</mat-icon> Reintentar</button>
+  </div>
+
+  <div class="conteo-list ajustes-list" *ngIf="!cargandoAjustesHistorial() && !errorAjustesHistorial() && ajustesHistorialFiltrados().length > 0; else sinAjustes">
+    <div class="conteo-card ajuste-card" *ngFor="let a of ajustesHistorialFiltrados()">
       <div class="conteo-card-top">
         <div>
           <span class="conteo-num">{{ a.numero_operacion || 'Sin número' }}</span>
-          <span class="conteo-badge">{{ a.tipo_origen === 'conteo' ? 'Conteo' : 'Manual' }}</span>
-          <span class="conteo-badge" *ngIf="a.conteo_id">Vinculado a conteo</span>
+          <span class="ajuste-origin" [class.conteo]="a.tipo_origen === 'conteo'">
+            <mat-icon>{{ a.tipo_origen === 'conteo' ? 'fact_check' : 'edit_note' }}</mat-icon>
+            {{ a.tipo_origen === 'conteo' ? 'Conteo físico' : 'Manual' }}
+          </span>
         </div>
         <span class="conteo-fecha">{{ a.creado_en | date:'dd/MM/yyyy HH:mm' }}</span>
       </div>
       <div class="conteo-card-body">
         <div class="conteo-info"><mat-icon>warehouse</mat-icon> {{ a.almacen_nombre }}</div>
         <div class="conteo-info"><mat-icon>person</mat-icon> {{ a.usuario_nombre || a.usuario_id }}</div>
-        <div class="conteo-info"><mat-icon>label</mat-icon> Motivo: <strong>{{ ajusteMotivoLabel(a.motivo) }}</strong></div>
-        <div class="conteo-info" *ngIf="a.observacion"><mat-icon>notes</mat-icon> {{ a.observacion }}</div>
+        <div class="conteo-info"><mat-icon>label</mat-icon> <strong>{{ ajusteMotivoLabel(a.motivo) }}</strong></div>
+        <div class="conteo-info ajuste-observacion" *ngIf="a.observacion"><mat-icon>notes</mat-icon> {{ a.observacion }}</div>
         <div class="conteo-stats">
-          <span class="conteo-stat">{{ a.items.length || 0 }} producto(s)</span>
+          <span class="conteo-stat"><strong>{{ a.total_items }}</strong> producto(s)</span>
+          <span class="conteo-stat estado-confirmado"><mat-icon>check_circle</mat-icon> Confirmado</span>
         </div>
       </div>
       <div class="conteo-card-actions">
@@ -1750,91 +1932,151 @@
     </div>
   </div>
   <ng-template #sinAjustes>
-    <div class="empty-state" *ngIf="!cargandoAjustesHistorial()">
+    <div class="empty-state ajustes-empty" *ngIf="!cargandoAjustesHistorial() && !errorAjustesHistorial()">
       <mat-icon>swap_calls</mat-icon>
-      <h3>Sin ajustes todavía</h3>
-      <p>Crea un ajuste manual (merma, rotura, sobrante...) o confirma un conteo físico.</p>
+      <h3>{{ ajustesHistorial().length ? 'No hay coincidencias' : 'Sin ajustes todavía' }}</h3>
+      <p>{{ ajustesHistorial().length ? 'Prueba con otros filtros de búsqueda.' : 'Crea un ajuste manual o confirma un conteo físico.' }}</p>
     </div>
   </ng-template>
 </div>
 
 <!-- MODAL: Nuevo Ajuste -->
-<div class="modal-overlay" *ngIf="showModalAjustes()" (click)="showModalAjustes.set(false)">
-  <div class="modal-box modal-lg" (click)="$event.stopPropagation()">
+<div class="modal-overlay" *ngIf="showModalAjustes()" (click)="!loadingAjustes() && showModalAjustes.set(false)">
+  <div class="modal-box ajustes-modal" role="dialog" aria-modal="true" aria-labelledby="titulo-nuevo-ajuste" (click)="$event.stopPropagation()">
     <div class="modal-header">
-      <div class="modal-title"><mat-icon>swap_calls</mat-icon> Nuevo ajuste de inventario</div>
-      <button class="modal-close" (click)="showModalAjustes.set(false)"><mat-icon>close</mat-icon></button>
+      <div>
+        <div class="modal-title" id="titulo-nuevo-ajuste"><mat-icon>tune</mat-icon> Nuevo ajuste de inventario</div>
+        <span class="modal-subtitle">Los cambios se aplican juntos y quedan registrados en el historial.</span>
+      </div>
+      <button class="modal-close" aria-label="Cerrar" [disabled]="loadingAjustes()" (click)="showModalAjustes.set(false)"><mat-icon>close</mat-icon></button>
     </div>
-    <div class="modal-body">
-      <div class="form-group full">
-        <label>Almacén</label>
+    <div class="modal-body ajustes-modal-body">
+      <div class="ajuste-config-grid">
+      <div class="form-group">
+        <label>Almacén <span class="required-mark">*</span></label>
         <select class="form-input" [(ngModel)]="ajusteAlmacenId" (ngModelChange)="cargarItemsAjuste()">
           <option value="">Seleccionar almacén</option>
-          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}{{ a.sucursal ? ' · ' + a.sucursal : '' }}</option>
+          <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}{{ a.sucursal?.nombre ? ' · ' + a.sucursal!.nombre : '' }}</option>
         </select>
       </div>
-      <div class="form-group full">
-        <label>Motivo (obligatorio)</label>
+      <div class="form-group">
+        <label>Motivo <span class="required-mark">*</span></label>
         <select class="form-input" [(ngModel)]="ajusteMotivo">
           <option value="">Seleccionar motivo</option>
           <option *ngFor="let m of MOTIVOS_AJUSTE" [value]="m">{{ ajusteMotivoLabel(m) }}</option>
         </select>
       </div>
-      <div class="form-group full" *ngIf="ajusteMotivo === 'otro'">
-        <label>Observación (obligatoria para "otro")</label>
-        <textarea class="form-input" rows="2" [(ngModel)]="ajusteObservacion" placeholder="Describe el motivo..."></textarea>
+      <div class="form-group full ajuste-observacion-field">
+        <label>Observación <span class="required-mark" *ngIf="ajusteMotivo === 'otro'">*</span></label>
+        <textarea class="form-input" rows="2" maxlength="500" [(ngModel)]="ajusteObservacion"
+          [placeholder]="ajusteMotivo === 'otro' ? 'Describe el motivo del ajuste...' : 'Detalle adicional (opcional)'"></textarea>
+        <small *ngIf="ajusteMotivo === 'otro'">Obligatoria cuando seleccionas “Otro”.</small>
+      </div>
       </div>
 
-      <div class="conteo-search-bar" style="margin:10px 0;">
-        <div class="search-box" style="flex:1;">
+      <div class="ajuste-product-toolbar" *ngIf="ajusteAlmacenId">
+        <div class="ajustes-search">
           <mat-icon>search</mat-icon>
-          <input placeholder="Buscar producto..." [ngModel]="ajusteBusqueda()" (ngModelChange)="ajusteBusqueda.set($event)">
+          <input aria-label="Buscar producto para ajustar" placeholder="Buscar producto, código o barras..."
+            [ngModel]="ajusteBusqueda()" (ngModelChange)="ajusteBusqueda.set($event)">
         </div>
+        <select class="form-input ajuste-category-filter" aria-label="Filtrar productos por categoría"
+          [ngModel]="ajusteFiltroCat()" (ngModelChange)="ajusteFiltroCat.set($event)">
+          <option value="todas">Todas las categorías</option>
+          <option *ngFor="let categoria of categorias()" [value]="categoria.id">{{ categoria.nombre }}</option>
+        </select>
       </div>
 
-      <div class="conteo-tabla-wrap" style="max-height:320px;">
-        <table class="conteo-tabla">
+      <div class="ajuste-placeholder" *ngIf="!ajusteAlmacenId">
+        <mat-icon>warehouse</mat-icon>
+        <strong>Selecciona un almacén</strong>
+        <span>Después podrás buscar y ajustar cualquier producto controlado por stock.</span>
+      </div>
+
+      <div class="ajuste-placeholder" *ngIf="ajusteAlmacenId && cargandoCatalogoAjuste()">
+        <mat-icon class="spin-icon">progress_activity</mat-icon>
+        <strong>Cargando productos...</strong>
+      </div>
+
+      <div class="ajuste-summary" *ngIf="ajusteAlmacenId && !cargandoCatalogoAjuste()">
+        <span><strong>{{ ajusteResumen().total }}</strong> modificados</span>
+        <span class="summary-entry"><mat-icon>arrow_upward</mat-icon> {{ ajusteResumen().entradas }} entradas</span>
+        <span class="summary-exit"><mat-icon>arrow_downward</mat-icon> {{ ajusteResumen().salidas }} salidas</span>
+        <span class="summary-error" *ngIf="ajusteResumen().invalidos"><mat-icon>error</mat-icon> {{ ajusteResumen().invalidos }} por corregir</span>
+      </div>
+
+      <div class="ajuste-table-wrap" *ngIf="ajusteAlmacenId && !cargandoCatalogoAjuste() && ajusteItemsFiltrados().length">
+        <table class="conteo-tabla ajuste-table">
           <thead>
             <tr>
               <th>Producto</th>
-              <th class="num">Stock actual</th>
-              <th class="num">Cantidad a ajustar</th>
+              <th class="num">Físico</th>
+              <th class="num">Reservado</th>
+              <th class="num">Disponible</th>
+              <th class="num">Ajuste (+/−)</th>
+              <th class="num">Stock final</th>
               <th class="num">Costo unitario</th>
-              <th></th>
+              <th>Validación</th>
             </tr>
           </thead>
           <tbody>
-            <tr *ngFor="let item of ajusteItemsFiltrados()">
+            <tr *ngFor="let item of ajusteItemsFiltrados(); trackBy: trackByAjusteProducto"
+              [class.diff-pos]="item.cantidad_ajuste > 0" [class.diff-neg]="item.cantidad_ajuste < 0"
+              [class.ajuste-row-error]="!!errorItemAjuste(item)">
               <td>
                 <span class="prod-name">{{ item.nombre }}</span>
-                <span class="prod-code">{{ item.codigo }}</span>
+                <span class="prod-code">{{ item.codigo }} · {{ item.unidad }}</span>
+                <span class="producto-inactivo" *ngIf="!item.esta_activo">Inactivo</span>
               </td>
               <td class="num">{{ item.stock_actual | number:'1.0-2' }}</td>
+              <td class="num reserva-cell">{{ item.stock_reservado | number:'1.0-2' }}</td>
+              <td class="num"><strong>{{ item.stock_disponible | number:'1.0-2' }}</strong></td>
               <td class="num">
-                <input type="number" class="conteo-input" step="0.01"
-                  [(ngModel)]="item.cantidad_ajuste"
-                  placeholder="0">
+                <input type="number" class="conteo-input ajuste-input" step="0.01"
+                  aria-label="Cantidad a ajustar de {{ item.nombre }}"
+                  [ngModel]="item.cantidad_ajuste || null"
+                  (ngModelChange)="actualizarCantidadAjuste(item.producto_id, $event)" placeholder="0">
+              </td>
+              <td class="num stock-final" [class.text-success]="item.cantidad_ajuste > 0" [class.text-danger]="item.cantidad_ajuste < 0">
+                <mat-icon *ngIf="item.cantidad_ajuste">{{ item.cantidad_ajuste > 0 ? 'trending_up' : 'trending_down' }}</mat-icon>
+                {{ stockFinalAjuste(item) | number:'1.0-2' }}
               </td>
               <td class="num">
-                <input type="number" class="conteo-input" step="0.01" min="0"
-                  [(ngModel)]="item.costo_unitario"
-                  placeholder="—"
+                <div class="money-input">
+                  <span>Bs</span>
+                  <input type="number" class="conteo-input ajuste-input" step="0.01" min="0"
+                  aria-label="Costo unitario de {{ item.nombre }}"
+                  [ngModel]="item.costo_unitario"
+                  (ngModelChange)="actualizarCostoAjuste(item.producto_id, $event)"
+                  [placeholder]="item.costo_referencia > 0 ? (item.costo_referencia | number:'1.2-2') : '0.00'"
                   [disabled]="item.cantidad_ajuste <= 0"
-                  [class.input-warn]="item.cantidad_ajuste > 0 && !item.costo_unitario">
+                  [class.input-warn]="item.cantidad_ajuste > 0 && (!item.costo_unitario || item.costo_unitario <= 0)">
+                </div>
               </td>
-              <td class="num" [class.text-success]="item.cantidad_ajuste > 0" [class.text-danger]="item.cantidad_ajuste < 0">
-                {{ getIconoAjuste(item) }}
+              <td class="ajuste-validation">
+                <ng-container *ngIf="errorItemAjuste(item) as error; else ajusteValido">
+                  <mat-icon>error_outline</mat-icon><span>{{ error }}</span>
+                </ng-container>
+                <ng-template #ajusteValido><mat-icon class="valid-icon" *ngIf="item.cantidad_ajuste">check_circle</mat-icon></ng-template>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <small class="form-hint">Negativo reduce stock (FIFO), positivo lo aumenta y requiere costo unitario.</small>
+      <div class="ajuste-placeholder compact" *ngIf="ajusteAlmacenId && !cargandoCatalogoAjuste() && !ajusteItemsFiltrados().length">
+        <mat-icon>search_off</mat-icon><strong>No encontramos productos</strong><span>Prueba otra búsqueda o categoría.</span>
+      </div>
+      <div class="ajuste-help" *ngIf="ajusteAlmacenId">
+        <mat-icon>info</mat-icon>
+        <span>Usa valores negativos para reducir stock. Las salidas respetan las reservas y consumen los lotes por FIFO; las entradas requieren costo.</span>
+      </div>
     </div>
     <div class="modal-footer">
-      <button class="btn-secondary" (click)="showModalAjustes.set(false)">Cancelar</button>
-      <button class="btn-primary" [disabled]="loadingAjustes()" (click)="procesarAjustes()">
-        <mat-icon>check</mat-icon> Aplicar ajuste
+      <span class="ajuste-footer-status" *ngIf="ajusteResumen().total">{{ ajusteResumen().total }} producto(s) en este ajuste</span>
+      <button class="btn-secondary" [disabled]="loadingAjustes()" (click)="showModalAjustes.set(false)">Cancelar</button>
+      <button class="btn-primary" [disabled]="!puedeProcesarAjuste()" (click)="procesarAjustes()">
+        <span class="btn-spinner" *ngIf="loadingAjustes()"></span>
+        <mat-icon *ngIf="!loadingAjustes()">check</mat-icon> {{ loadingAjustes() ? 'Aplicando...' : 'Aplicar ajuste' }}
       </button>
     </div>
   </div>
@@ -1842,20 +2084,25 @@
 
 <!-- MODAL: Detalle de Ajuste -->
 <div class="modal-overlay" *ngIf="showModalAjusteDetalle()" (click)="showModalAjusteDetalle.set(false)">
-  <div class="modal-box modal-lg" (click)="$event.stopPropagation()">
+  <div class="modal-box ajuste-detalle-modal" role="dialog" aria-modal="true" aria-labelledby="titulo-detalle-ajuste" (click)="$event.stopPropagation()">
     <div class="modal-header">
-      <div class="modal-title"><mat-icon>visibility</mat-icon> Ajuste {{ ajusteDetalleHistorial()?.numero_operacion }}</div>
-      <button class="modal-close" (click)="showModalAjusteDetalle.set(false)"><mat-icon>close</mat-icon></button>
-    </div>
-    <div class="modal-body" *ngIf="ajusteDetalleHistorial() as a">
-      <div class="conteo-activo-info">
-        <span><mat-icon>warehouse</mat-icon> {{ a.almacen_nombre }}</span>
-        <span><mat-icon>person</mat-icon> {{ a.usuario_nombre || a.usuario_id }}</span>
-        <span><mat-icon>label</mat-icon> {{ ajusteMotivoLabel(a.motivo) }}</span>
-        <span><mat-icon>calendar_today</mat-icon> {{ a.creado_en | date:'dd/MM/yyyy HH:mm' }}</span>
+      <div>
+        <div class="modal-title" id="titulo-detalle-ajuste"><mat-icon>receipt_long</mat-icon> Ajuste {{ ajusteDetalleHistorial()?.numero_operacion || '' }}</div>
+        <span class="modal-subtitle">Detalle inalterable de la operación confirmada</span>
       </div>
-      <div class="conteo-tabla-wrap">
-        <table class="conteo-tabla">
+      <button class="modal-close" aria-label="Cerrar" (click)="showModalAjusteDetalle.set(false)"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="ajustes-loading detalle-loading" *ngIf="cargandoDetalleAjuste()"><mat-icon>hourglass_top</mat-icon><p>Cargando detalle...</p></div>
+    <div class="modal-body" *ngIf="ajusteDetalleHistorial() as a">
+      <div class="ajuste-detail-meta">
+        <div><span>Almacén</span><strong><mat-icon>warehouse</mat-icon>{{ a.almacen_nombre }}</strong></div>
+        <div><span>Responsable</span><strong><mat-icon>person</mat-icon>{{ a.usuario_nombre || a.usuario_id }}</strong></div>
+        <div><span>Motivo</span><strong><mat-icon>label</mat-icon>{{ ajusteMotivoLabel(a.motivo) }}</strong></div>
+        <div><span>Fecha</span><strong><mat-icon>calendar_today</mat-icon>{{ a.creado_en | date:'dd/MM/yyyy HH:mm' }}</strong></div>
+      </div>
+      <div class="ajuste-detail-note" *ngIf="a.observacion"><mat-icon>notes</mat-icon><div><span>Observación</span><p>{{ a.observacion }}</p></div></div>
+      <div class="ajuste-table-wrap detail-table-wrap">
+        <table class="conteo-tabla ajuste-table">
           <thead>
             <tr>
               <th>Producto</th>
@@ -1875,13 +2122,13 @@
               <td class="num" [class.text-success]="it.cantidad_base > 0" [class.text-danger]="it.cantidad_base < 0">
                 {{ (it.cantidad_base > 0 ? '+' : '') + (it.cantidad_base | number:'1.0-2') }}
               </td>
-              <td class="num">{{ it.costo_unitario ? (it.costo_unitario | number:'1.0-2') : '—' }}</td>
+              <td class="num">{{ it.costo_unitario ? ('Bs ' + (it.costo_unitario | number:'1.2-2')) : '—' }}</td>
               <td class="num">{{ it.stock_antes | number:'1.0-2' }}</td>
               <td class="num">{{ it.stock_despues | number:'1.0-2' }}</td>
               <td>
                 <ng-container *ngIf="it.lotes && it.lotes.length > 0; else sinLotes">
                   <div *ngFor="let l of it.lotes" class="lote-trace">
-                    {{ l.cantidad_base | number:'1.0-2' }} @ {{ l.costo_unitario | number:'1.0-2' }}
+                    {{ l.cantidad_base | number:'1.0-2' }} u. · {{ l.costo_unitario ? ('Bs ' + (l.costo_unitario | number:'1.2-2')) : 'Sin costo' }}
                   </div>
                 </ng-container>
                 <ng-template #sinLotes><span class="muted">—</span></ng-template>
@@ -1891,7 +2138,7 @@
         </table>
       </div>
     </div>
-    <div class="modal-footer">
+    <div class="modal-footer" *ngIf="!cargandoDetalleAjuste()">
       <button class="btn-secondary" (click)="showModalAjusteDetalle.set(false)">Cerrar</button>
     </div>
   </div>

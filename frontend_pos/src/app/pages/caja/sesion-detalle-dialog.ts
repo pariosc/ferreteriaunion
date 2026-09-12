@@ -52,6 +52,12 @@ export class SesionDetalleDialog {
     return num.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
+  formatCantidad(value: any): string {
+    const numero = Number(value);
+    if (!Number.isFinite(numero)) return '-';
+    return numero.toFixed(2).replace(/\.?0+$/, '');
+  }
+
   formatDate(d: any): string {
     if (!d) return '-';
     return new Date(d).toLocaleString('es-BO', { timeZone: 'America/La_Paz' });
