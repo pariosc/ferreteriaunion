@@ -39,9 +39,7 @@ services:
       BACKUP_PRODUCT_IMAGES_DIR: ${BACKUP_PRODUCT_IMAGES_DIR:-/app/app/static/productos}
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
       BACKUP_RESTORE_MAX_BYTES: ${BACKUP_RESTORE_MAX_BYTES:-2147483648}
-      GOOGLE_DRIVE_CLIENT_ID: ${GOOGLE_DRIVE_CLIENT_ID:-}
-      GOOGLE_DRIVE_CLIENT_SECRET: ${GOOGLE_DRIVE_CLIENT_SECRET:-}
-      GOOGLE_DRIVE_REDIRECT_URI: ${GOOGLE_DRIVE_REDIRECT_URI:-}
+      BACKUP_SCHEDULER_ENABLED: "false"
     ports:
       - "127.0.0.1:${BACKEND_HOST_PORT:-9010}:8000"
     volumes:
@@ -49,6 +47,7 @@ services:
       - ferreteria_union_backups:/app/backups
       - ${BACKUP_USB_HOST_PATH:-ferreteria_union_backups_usb_disabled}:/app/backups/usb
       - ${BACKUP_HOST_MOUNT_PATH:-ferreteria_union_backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
+      - ferreteria_union_rclone_config:/root/.config/rclone
     depends_on:
       db:
         condition: service_healthy
@@ -57,6 +56,31 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - ferreteria_union_network
+
+  backup-worker:
+    build: .
+    restart: always
+    command: ["python", "-m", "app.backup_worker"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}"
+      SECRET_KEY: ${SECRET_KEY}
+      BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
+      BACKUP_PRODUCT_IMAGES_DIR: ${BACKUP_PRODUCT_IMAGES_DIR:-/app/app/static/productos}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      BACKUP_RESTORE_MAX_BYTES: ${BACKUP_RESTORE_MAX_BYTES:-2147483648}
+      BACKUP_SCHEDULER_ENABLED: "true"
+    volumes:
+      - ferreteria_union_product_images:/app/app/static/productos:ro
+      - ferreteria_union_backups:/app/backups
+      - ${BACKUP_USB_HOST_PATH:-ferreteria_union_backups_usb_disabled}:/app/backups/usb
+      - ${BACKUP_HOST_MOUNT_PATH:-ferreteria_union_backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
+      - ferreteria_union_rclone_config:/root/.config/rclone
+    depends_on:
+      db:
+        condition: service_healthy
     networks:
       - ferreteria_union_network
 
@@ -93,6 +117,7 @@ volumes:
   ferreteria_union_backups:
   ferreteria_union_backups_usb_disabled:
   ferreteria_union_backups_host_disabled:
+  ferreteria_union_rclone_config:
 
 networks:
   ferreteria_union_network:

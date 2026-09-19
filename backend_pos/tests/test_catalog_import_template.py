@@ -32,6 +32,11 @@ class CatalogImportTemplateTests(unittest.TestCase):
             self.assertEqual(headers[key].fill.fgColor.rgb, "002563EB")
             self.assertIn("[OPCIONAL]", headers[key].comment.text)
 
+        self.assertIn("categoria", headers)
+        self.assertIn("subcategoria", headers)
+        self.assertNotIn("categoria_global_codigo", headers)
+        self.assertNotIn("subcategoria_global_codigo", headers)
+
     def test_instructions_explain_how_to_create_and_update(self):
         text = "\n".join(
             str(cell.value or "")
@@ -42,12 +47,15 @@ class CatalogImportTemplateTests(unittest.TestCase):
         self.assertIn("UUID interno se genera automáticamente", text)
         self.assertIn("Si codigo ya existe, se actualiza", text)
         self.assertIn("fila 2 es solo un ejemplo", text)
+        self.assertIn("nombres de categoria y subcategoria", text)
 
     def test_state_has_a_dropdown_with_supported_values(self):
         validations = self.workbook["Catalogo"].data_validations.dataValidation
         self.assertEqual(len(validations), 1)
         self.assertEqual(validations[0].formula1, '"pendiente,verificado,inactivo"')
-        self.assertIn("G2:G10001", str(validations[0].sqref))
+        state_column = next(index for index, meta in enumerate(CATALOG_IMPORT_COLUMNS, 1) if meta["key"] == "estado")
+        state_letter = self.workbook["Catalogo"].cell(row=1, column=state_column).column_letter
+        self.assertIn(f"{state_letter}2:{state_letter}10001", str(validations[0].sqref))
 
 
 if __name__ == "__main__":

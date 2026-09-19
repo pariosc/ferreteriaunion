@@ -26,6 +26,7 @@ import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 import { WebSocketService } from '../../services/websocket.service';
 import { Subscription, debounceTime, filter, skip } from 'rxjs';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
+import { buildSaleCorrectionDraft } from '../../utils/sale-correction';
 
 
 @Component({
@@ -458,9 +459,9 @@ ngOnInit() {
 
   solicitudAyuda(): string {
     return ({
-      correccion_venta: 'La corrección requiere anular esta venta y emitir una nueva. La venta original queda como comprobante histórico.',
-      anulacion_venta: 'La anulación solo aplica si la caja de la venta sigue abierta. Si el turno ya cerró, corresponde solicitar devolución.',
-      devolucion_venta: 'Después de la aprobación podrás seleccionar productos y cantidades a devolver desde el flujo autorizado.',
+      correccion_venta: 'La venta original se revertirá recién al confirmar la nueva venta. Necesitas una caja actual abierta; si el turno original cerró y tuvo efectivo, la reversión genera un egreso compensatorio en la caja actual.',
+      anulacion_venta: 'Revierte por completo la venta y el stock. Si el turno original está cerrado y recibió efectivo, necesitas una caja actual abierta para registrar el egreso compensatorio.',
+      devolucion_venta: 'Podrás seleccionar productos y cantidades. El reembolso conserva la proporción de los métodos de pago originales; solo la parte en efectivo genera un egreso de caja.',
     } as const)[this.solicitudTipo];
   }
 
@@ -1014,10 +1015,10 @@ ${detalle.cliente_nombre ? `
       width: '540px',
       data: {
         title: 'Corregir venta',
-        message: 'La venta original se revertirá (histórico intacto) y se emitirá una nueva venta corregida con los mismos productos. Indica el motivo.',
+        message: 'La venta se cargará en el POS para que puedas editar productos, cantidades y precios. La original se revertirá recién cuando confirmes el cobro.',
         label: 'Motivo de la corrección',
         placeholder: 'Ej: Precio o cantidad incorrecta...',
-        confirmText: 'Corregir',
+        confirmText: 'Abrir en POS',
         cancelText: 'Cancelar',
         icon: 'edit_note',
         rows: 3,
@@ -1028,48 +1029,38 @@ ${detalle.cliente_nombre ? `
       this.loadingAnular.set(true);
       this.ventasService.getVentaCompleta(venta.id).subscribe({
         next: (completa) => {
-          const payload = {
-            sucursal_id: completa.sucursal_id,
-            almacen_id: completa.almacen_id,
-            cliente_id: completa.cliente_id || undefined,
-            total_bruto: Number(completa.total_bruto ?? completa.total ?? 0),
-            total: Number(completa.total ?? 0),
-            descuento: Number(completa.descuento || 0),
-            descuento_tipo: completa.descuento_tipo || 'bs',
-            metodo_pago: completa.metodo_pago || 'efectivo',
-            detalles: (completa.detalles || []).map((d: any) => ({
-              producto_id: d.producto_id,
-              presentacion_id: d.presentacion_id || undefined,
-              cantidad: Number(d.cantidad),
-              cantidad_presentacion: Number(d.cantidad_presentacion ?? d.cantidad),
-              cantidad_base: Number(d.cantidad_base ?? d.cantidad),
-              factor_unidad_base_snapshot: Number(d.factor_unidad_base_snapshot ?? 1),
-              unidad_base_snapshot: d.unidad_base_snapshot || 'unidad',
-              presentacion_nombre_snapshot: d.presentacion_nombre_snapshot || undefined,
-              producto_nombre_snapshot: d.producto_nombre_snapshot || undefined,
-              producto_codigo_snapshot: d.producto_codigo_snapshot || undefined,
-              costo_unitario: Number(d.costo_unitario || 0),
-              precio_unitario: Number(d.precio_unitario || 0),
-              subtotal: Number(d.subtotal || 0),
-              nota_adicional: d.nota_adicional || undefined,
-              es_componente_auto: !!d.es_componente_auto,
-              producto_principal_id: d.producto_principal_id || undefined,
-            })),
-          };
-          this.ventasService.corregirVenta(venta.id, motivoFinal, payload, this.solicitudEjecucionId || undefined).subscribe({
-            next: (res) => {
-              const solicitudId = this.solicitudEjecucionId;
-              this.loadingAnular.set(false);
-              this.ocultarSolicitudEjecutada(solicitudId);
-              this.solicitudEjecucionId = null;
-              this.loadVentas();
-              this.loadSolicitudesVentas(true);
-              this.toast(`Venta #${res.venta_corregida_numero_nota} emitida (original #${completa.numero_nota} revertida)`);
-            },
-            error: (err) => {
-              this.loadingAnular.set(false);
-              this.toast(getErrorMessage(err, 'Error al corregir venta'), 'error');
-            },
+          const detalles = completa.detalles || [];
+          if (detalles.length === 0) {
+            this.loadingAnular.set(false);
+            this.toast('La venta no tiene productos para corregir', 'error');
+            return;
+          }
+
+          const borrador = buildSaleCorrectionDraft(
+            completa,
+            venta.id,
+            motivoFinal,
+            this.solicitudEjecucionId,
+          );
+          sessionStorage.setItem('corregir_venta', JSON.stringify(borrador));
+
+          if (completa.sucursal_id && completa.sucursal_id !== this.sucursalContext.id) {
+            const sucursal = this.sucursales().find((item: any) => item.id === completa.sucursal_id);
+            this.sucursalContext.setSucursal(sucursal || {
+              id: completa.sucursal_id,
+              nombre: completa.sucursal_nombre || 'Sucursal de la venta',
+            });
+          }
+
+          this.loadingAnular.set(false);
+          this.showDetalle.set(false);
+          this.ventaDetalle = null;
+          this.toast('Venta cargada en el POS. La nota original se revertirá recién al confirmar el cobro.');
+          const base = this.esPaginaVendedor() ? '/vendedor/ventas' : '/admin/ventas';
+          this.router.navigate([base], { queryParams: { corregir: '1' } }).then(navego => {
+            if (navego) return;
+            sessionStorage.removeItem('corregir_venta');
+            this.toast('No se pudo abrir el POS para corregir la venta', 'error');
           });
         },
         error: (err) => {

@@ -69,6 +69,24 @@ def _scoped_almacen_ids(db: Session, user: Usuario, sucursal_id: Optional[UUID],
     return [r[0] for r in q.all()]
 
 
+def _expand_categoria_ids(db: Session, user: Usuario, categoria_ids: list[UUID]) -> list[UUID]:
+    """Expande raíces a sus hijos sin salir del tenant visible del usuario."""
+    if not categoria_ids:
+        return []
+    query = db.query(Categoria).filter(Categoria.id.in_(categoria_ids))
+    if not is_superadmin(user):
+        query = query.filter(Categoria.cuenta_admin_id == require_user_cuenta_admin(user))
+    seleccionadas = query.all()
+    expanded = {categoria.id for categoria in seleccionadas}
+    raices = [categoria.id for categoria in seleccionadas if categoria.padre_id is None]
+    if raices:
+        hijos = db.query(Categoria.id).filter(Categoria.padre_id.in_(raices))
+        if not is_superadmin(user):
+            hijos = hijos.filter(Categoria.cuenta_admin_id == require_user_cuenta_admin(user))
+        expanded.update(row[0] for row in hijos.all())
+    return list(expanded)
+
+
 @router.get("/producto-por-cliente", response_model=report_schemas.ReporteProductoClienteResponse)
 def reporte_producto_por_cliente(
     desde: date,
@@ -832,6 +850,7 @@ def reporte_rentabilidad_categorias(
 def reporte_stock_critico(
     sucursal_id: Optional[UUID] = None,
     almacen_id: Optional[UUID] = None,
+    categoria_ids: List[UUID] = Query(default=[]),
     top_n: int = 200,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
@@ -841,6 +860,7 @@ def reporte_stock_critico(
     if not almacen_ids:
         return report_schemas.ReporteStockCriticoResponse(rows=[])
     top_n = max(1, min(500, top_n))
+    categoria_ids_expandidas = _expand_categoria_ids(db, current_user, categoria_ids)
     q = (
         db.query(Producto, Stock, Almacen, Sucursal, Categoria)
         .join(Stock, Stock.producto_id == Producto.id)
@@ -855,6 +875,8 @@ def reporte_stock_critico(
         .filter(Almacen.esta_activo == True)
         .filter(Stock.almacen_id.in_(almacen_ids))
     )
+    if categoria_ids:
+        q = q.filter(Producto.categoria_id.in_(categoria_ids_expandidas or [UUID(int=0)]))
     rows = q.order_by(Stock.cantidad.asc()).limit(top_n).all()
     out = []
     for producto, stock, almacen, sucursal, categoria in rows:
@@ -867,6 +889,8 @@ def reporte_stock_critico(
             producto_codigo=producto.codigo,
             producto_nombre=producto.nombre,
             categoria_nombre=categoria.nombre if categoria else None,
+            categoria_padre_id=categoria.padre_id if categoria and categoria.padre else None,
+            categoria_padre_nombre=categoria.padre.nombre if categoria and categoria.padre else None,
             almacen_nombre=almacen.nombre,
             sucursal_nombre=sucursal.nombre,
             stock=cantidad,

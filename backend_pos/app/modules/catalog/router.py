@@ -1,3 +1,6 @@
+from decimal import Decimal, InvalidOperation
+import re
+import unicodedata
 from typing import Optional
 from uuid import UUID
 
@@ -15,11 +18,11 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import assert_admin, assert_catalog_entity_access, assert_superadmin, is_superadmin, require_user_cuenta_admin
+from app.core.scope import assert_admin, assert_catalog_entity_access, assert_cuenta_admin_access, assert_superadmin, is_superadmin, require_user_cuenta_admin
 from app.core.websocket_manager import manager
 from app.modules.auth.models import Usuario
 from app.modules.catalog import models, schemas
-from app.modules.inventory.models import Producto
+from app.modules.inventory.models import Categoria, Producto, ProductoProveedor, Proveedor
 from app.modules.inventory.product_state import programar_eventos_estado_producto, set_producto_activo
 from app.modules.inventory.image_storage import (
     IMAGE_MAX_BYTES,
@@ -62,6 +65,14 @@ CATALOG_IMPORT_COLUMNS = (
         "ancho": 24,
     },
     {
+        "key": "proveedor",
+        "obligatoria": False,
+        "tipo": "Nombre de proveedor referencial",
+        "desc": "Nombre del proveedor referencial. Debe existir en el maestro de proveedores (cárguelo antes con su propia plantilla). Vacío conserva el valor al actualizar; BORRAR quita la referencia. Es informativo y no crea proveedores dentro de las cuentas.",
+        "ejemplo": "Distribuidora Ejemplo",
+        "ancho": 30,
+    },
+    {
         "key": "descripcion",
         "obligatoria": False,
         "tipo": "Texto",
@@ -93,6 +104,37 @@ CATALOG_IMPORT_COLUMNS = (
         "ejemplo": "pendiente",
         "ancho": 20,
     },
+    {
+        "key": "categoria",
+        "obligatoria": False,
+        "tipo": "Nombre de categoría",
+        "desc": "Nombre de la categoría principal. Vacío conserva el valor al actualizar; BORRAR quita la clasificación.",
+        "ejemplo": "Herramientas",
+        "ancho": 30,
+    },
+    {
+        "key": "subcategoria",
+        "obligatoria": False,
+        "tipo": "Nombre de subcategoría",
+        "desc": "Nombre de la subcategoría perteneciente a la categoría indicada.",
+        "ejemplo": "Herramientas manuales",
+        "ancho": 32,
+    },
+)
+
+PROVEEDOR_GLOBAL_IMPORT_COLUMNS = (
+    {"key": "nombre", "obligatoria": True, "tipo": "Texto", "desc": "Nombre del proveedor referencial.", "ejemplo": "Distribuidora Ejemplo", "ancho": 34},
+    {"key": "esta_activo", "obligatoria": False, "tipo": "true / false", "desc": "Estado del proveedor referencial.", "ejemplo": "true", "ancho": 18},
+    {"key": "codigo", "obligatoria": False, "tipo": "Código interno", "desc": "Opcional. El sistema lo genera automáticamente; se conserva para actualizar o integrar datos.", "ejemplo": "DISTRIBUIDORA-EJEMPLO", "ancho": 28},
+)
+
+GLOBAL_CATEGORY_IMPORT_COLUMNS = (
+    {"key": "nombre", "obligatoria": True, "tipo": "Texto", "desc": "Nombre de la categoría o subcategoría.", "ejemplo": "Herramientas", "ancho": 32},
+    {"key": "categoria_padre", "obligatoria": False, "tipo": "Nombre de categoría", "desc": "Nombre de la categoría principal. Vacío crea una categoría raíz.", "ejemplo": "", "ancho": 32},
+    {"key": "esta_activa", "obligatoria": False, "tipo": "true / false", "desc": "Estado operativo de la clasificación.", "ejemplo": "true", "ancho": 18},
+    {"key": "orden_visual", "obligatoria": False, "tipo": "Número", "desc": "Orden de presentación.", "ejemplo": "0", "ancho": 18},
+    {"key": "color_pastel", "obligatoria": False, "tipo": "Color hexadecimal", "desc": "Color visual opcional.", "ejemplo": "#DBEAFE", "ancho": 22},
+    {"key": "codigo", "obligatoria": False, "tipo": "Código interno", "desc": "Opcional. El sistema lo genera automáticamente; se conserva para actualizar o integrar datos.", "ejemplo": "HERRAMIENTAS", "ancho": 24},
 )
 
 
@@ -101,6 +143,88 @@ def _clean_optional(value: str | None) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned or None
+
+
+def _normalize_category_name(value: object) -> str:
+    text_value = unicodedata.normalize("NFKD", str(value or ""))
+    text_value = text_value.encode("ascii", "ignore").decode("ascii")
+    return " ".join(text_value.strip().casefold().split())
+
+
+def _buscar_categoria_global_por_nombre(
+    db: Session,
+    nombre: object,
+    padre_id: UUID | None,
+    *,
+    solo_activas: bool = False,
+) -> models.CategoriaGlobal | None:
+    normalized = _normalize_category_name(nombre)
+    if not normalized:
+        return None
+    query = db.query(models.CategoriaGlobal).filter(models.CategoriaGlobal.padre_id == padre_id)
+    if solo_activas:
+        query = query.filter(models.CategoriaGlobal.esta_activa == True)
+    return next(
+        (row for row in query.all() if _normalize_category_name(row.nombre) == normalized),
+        None,
+    )
+
+
+def _buscar_proveedor_global_por_nombre(
+    db: Session,
+    nombre: object,
+    *,
+    solo_activos: bool = False,
+) -> models.ProveedorGlobal | None:
+    normalized = _normalize_category_name(nombre)
+    if not normalized:
+        return None
+    query = db.query(models.ProveedorGlobal)
+    if solo_activos:
+        query = query.filter(models.ProveedorGlobal.esta_activo == True)
+    return next(
+        (row for row in query.all() if _normalize_category_name(row.nombre) == normalized),
+        None,
+    )
+
+
+def _generar_codigo_proveedor_global(db: Session, nombre: str) -> str:
+    base = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode("ascii")
+    base = re.sub(r"[^A-Za-z0-9]+", "-", base).strip("-").upper() or "PROV"
+    base = base[:45].rstrip("-")
+    candidate = base
+    suffix = 2
+    while db.query(models.ProveedorGlobal.id).filter(models.ProveedorGlobal.codigo == candidate).first():
+        candidate = f"{base[:42]}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _validar_catalogo_proveedor_global(db: Session, proveedor_global_id: UUID | None) -> None:
+    if not proveedor_global_id:
+        return
+    proveedor = db.query(models.ProveedorGlobal).filter(
+        models.ProveedorGlobal.id == proveedor_global_id,
+        models.ProveedorGlobal.esta_activo == True,
+    ).first()
+    if not proveedor:
+        raise HTTPException(status_code=400, detail="Proveedor referencial no encontrado o inactivo")
+
+
+def _resolver_proveedor_global_para_catalogo(db: Session, proveedor_nombre: object) -> tuple[bool, UUID | None]:
+    """Resuelve el nombre de proveedor de una fila importada contra el maestro global.
+
+    Vacío conserva el valor actual (no se informa); BORRAR limpia la referencia.
+    """
+    nombre = _clean_optional(str(proveedor_nombre or ""))
+    if not nombre:
+        return False, None
+    if nombre.upper() == "BORRAR":
+        return True, None
+    proveedor = _buscar_proveedor_global_por_nombre(db, nombre, solo_activos=True)
+    if not proveedor:
+        raise HTTPException(status_code=400, detail=f"Proveedor '{nombre}' no existe o está inactivo en el maestro de proveedores")
+    return True, proveedor.id
 
 
 def _normalize_catalog_code(value: object) -> str:
@@ -126,6 +250,8 @@ def _serialize(row: models.CatalogoProducto, total_vinculos: int = 0) -> dict:
         "codigo": row.codigo,
         "nombre": row.nombre,
         "marca": row.marca,
+        "proveedor_global_id": row.proveedor_global_id,
+        "proveedor_global_nombre": row.proveedor_global.nombre if row.proveedor_global else None,
         "descripcion": row.descripcion,
         "codigo_barras_global": row.codigo_barras_global,
         "imagen_url": row.imagen_url,
@@ -134,10 +260,429 @@ def _serialize(row: models.CatalogoProducto, total_vinculos: int = 0) -> dict:
         "creado_por_cuenta_id": row.creado_por_cuenta_id,
         "creado_por_usuario_id": row.creado_por_usuario_id,
         "fusionado_en_id": row.fusionado_en_id,
+        "categoria_global_id": row.categoria_global_id,
+        "categoria_global_nombre": row.categoria_global.nombre if row.categoria_global else None,
+        "categoria_global_padre_id": row.categoria_global.padre_id if row.categoria_global and row.categoria_global.padre else None,
+        "categoria_global_padre_nombre": row.categoria_global.padre.nombre if row.categoria_global and row.categoria_global.padre else None,
         "total_vinculos": int(total_vinculos or 0),
         "creado_en": row.creado_en,
         "actualizado_en": row.actualizado_en,
     }
+
+
+def _validar_categoria_global(
+    db: Session,
+    padre_id: UUID | None,
+    categoria_id: UUID | None = None,
+    nombre: str | None = None,
+) -> int:
+    padre = None
+    if padre_id:
+        padre = db.query(models.CategoriaGlobal).filter(models.CategoriaGlobal.id == padre_id).first()
+        if not padre:
+            raise HTTPException(status_code=400, detail="Categoría global padre no encontrada")
+        if padre.padre_id is not None:
+            raise HTTPException(status_code=400, detail="Solo se permite una categoría global y una subcategoría")
+
+    if nombre is not None:
+        duplicate = db.query(models.CategoriaGlobal.id).filter(
+            func.lower(func.trim(models.CategoriaGlobal.nombre)) == nombre.strip().lower(),
+            models.CategoriaGlobal.padre_id == padre_id,
+        )
+        if categoria_id:
+            duplicate = duplicate.filter(models.CategoriaGlobal.id != categoria_id)
+        if duplicate.first():
+            raise HTTPException(status_code=400, detail="Ya existe una categoría global con ese nombre en el mismo nivel")
+
+    if categoria_id and padre_id:
+        tiene_hijas = db.query(models.CategoriaGlobal.id).filter(
+            models.CategoriaGlobal.padre_id == categoria_id,
+        ).first()
+        actual = db.query(models.CategoriaGlobal.padre_id).filter(models.CategoriaGlobal.id == categoria_id).scalar()
+        if tiene_hijas and actual is None:
+            raise HTTPException(status_code=400, detail="Una categoría global con subcategorías no puede convertirse en subcategoría")
+    return 1 if padre_id else 0
+
+
+def _generar_codigo_categoria_global(db: Session, nombre: str, padre_id: UUID | None = None) -> str:
+    base = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode("ascii")
+    base = re.sub(r"[^A-Za-z0-9]+", "-", base).strip("-").upper() or "CAT"
+    # El código es globalmente único: usar el nombre completo evita repetir el
+    # prefijo cuando la subcategoría ya incluye el nombre de su categoría padre.
+    base = base[:45].rstrip("-")
+    candidate = base
+    suffix = 2
+    while db.query(models.CategoriaGlobal.id).filter(models.CategoriaGlobal.codigo == candidate).first():
+        candidate = f"{base[:42]}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _validar_catalogo_categoria_global(db: Session, categoria_global_id: UUID | None) -> None:
+    if not categoria_global_id:
+        return
+    categoria = db.query(models.CategoriaGlobal).filter(
+        models.CategoriaGlobal.id == categoria_global_id,
+        models.CategoriaGlobal.esta_activa == True,
+    ).first()
+    if not categoria:
+        raise HTTPException(status_code=400, detail="Categoría global no encontrada o inactiva")
+
+
+def _resolver_categoria_global_para_catalogo(
+    db: Session,
+    *,
+    categoria_nombre: object = None,
+    subcategoria_nombre: object = None,
+    categoria_codigo: object = None,
+    subcategoria_codigo: object = None,
+) -> tuple[bool, UUID | None]:
+    category_name = _clean_optional(str(categoria_nombre or ""))
+    subcategory_name = _clean_optional(str(subcategoria_nombre or ""))
+    categoria_code = _clean_optional(str(categoria_codigo or ""))
+    subcategoria_code = _clean_optional(str(subcategoria_codigo or ""))
+    if not any((category_name, subcategory_name, categoria_code, subcategoria_code)):
+        return False, None
+    if category_name and category_name.upper() == "BORRAR":
+        if subcategory_name and subcategory_name.upper() != "BORRAR":
+            raise HTTPException(status_code=400, detail="BORRAR en categoría no admite una subcategoría")
+        return True, None
+    if not category_name and not categoria_code:
+        raise HTTPException(status_code=400, detail="La subcategoría requiere una categoría")
+
+    if category_name:
+        categoria = _buscar_categoria_global_por_nombre(
+            db,
+            category_name,
+            None,
+            solo_activas=True,
+        )
+    else:
+        categoria = db.query(models.CategoriaGlobal).filter(
+            models.CategoriaGlobal.codigo == categoria_code.upper(),
+            models.CategoriaGlobal.padre_id.is_(None),
+            models.CategoriaGlobal.esta_activa == True,
+        ).first()
+    if not categoria:
+        reference = category_name or categoria_code
+        raise HTTPException(status_code=400, detail=f"Categoría '{reference}' no existe, está inactiva o no es principal")
+    if not subcategory_name and not subcategoria_code:
+        return True, categoria.id
+
+    if subcategory_name:
+        subcategoria = _buscar_categoria_global_por_nombre(
+            db,
+            subcategory_name,
+            categoria.id,
+            solo_activas=True,
+        )
+    else:
+        subcategoria = db.query(models.CategoriaGlobal).filter(
+            models.CategoriaGlobal.codigo == subcategoria_code.upper(),
+            models.CategoriaGlobal.padre_id == categoria.id,
+            models.CategoriaGlobal.esta_activa == True,
+        ).first()
+    if not subcategoria:
+        sub_reference = subcategory_name or subcategoria_code
+        category_reference = category_name or categoria_code
+        raise HTTPException(status_code=400, detail=f"Subcategoría '{sub_reference}' no pertenece a '{category_reference}'")
+    return True, subcategoria.id
+
+
+@router.get("/categorias-globales", response_model=list[schemas.CategoriaGlobalResponse])
+def listar_categorias_globales(
+    incluir_inactivas: bool = False,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_admin(current_user)
+    query = db.query(models.CategoriaGlobal)
+    if not incluir_inactivas:
+        query = query.filter(models.CategoriaGlobal.esta_activa == True)
+    return query.order_by(models.CategoriaGlobal.nivel.asc(), models.CategoriaGlobal.orden_visual.asc(), models.CategoriaGlobal.nombre.asc()).all()
+
+
+@router.post("/categorias-globales", response_model=schemas.CategoriaGlobalResponse, status_code=status.HTTP_201_CREATED)
+def crear_categoria_global(
+    data: schemas.CategoriaGlobalCreate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    nombre = data.nombre.strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="Nombre requerido")
+    codigo = (data.codigo or "").strip().upper() or _generar_codigo_categoria_global(db, nombre, data.padre_id)
+    if db.query(models.CategoriaGlobal.id).filter(models.CategoriaGlobal.codigo == codigo).first():
+        raise HTTPException(status_code=400, detail="El código global ya existe")
+    nivel = _validar_categoria_global(db, data.padre_id, nombre=nombre)
+    row = models.CategoriaGlobal(
+        codigo=codigo,
+        nombre=nombre,
+        padre_id=data.padre_id,
+        nivel=nivel,
+        esta_activa=data.esta_activa,
+        orden_visual=data.orden_visual,
+        color_pastel=data.color_pastel,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.put("/categorias-globales/{categoria_id}", response_model=schemas.CategoriaGlobalResponse)
+def actualizar_categoria_global(
+    categoria_id: UUID,
+    data: schemas.CategoriaGlobalUpdate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    row = db.query(models.CategoriaGlobal).filter(models.CategoriaGlobal.id == categoria_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Categoría global no encontrada")
+    values = data.model_dump(exclude_unset=True)
+    nombre = str(values.get("nombre", row.nombre)).strip()
+    padre_id = values.get("padre_id", row.padre_id)
+    nivel = _validar_categoria_global(db, padre_id, categoria_id=categoria_id, nombre=nombre)
+    if "codigo" in values:
+        codigo = str(values["codigo"]).strip().upper()
+        duplicate = db.query(models.CategoriaGlobal.id).filter(
+            models.CategoriaGlobal.codigo == codigo,
+            models.CategoriaGlobal.id != categoria_id,
+        ).first()
+        if duplicate:
+            raise HTTPException(status_code=400, detail="El código global ya existe")
+        values["codigo"] = codigo
+    values["nombre"] = nombre
+    values["padre_id"] = padre_id
+    values["nivel"] = nivel
+    for key, value in values.items():
+        setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.delete("/categorias-globales/{categoria_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_categoria_global(
+    categoria_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    row = db.query(models.CategoriaGlobal).filter(models.CategoriaGlobal.id == categoria_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Categoría global no encontrada")
+    if db.query(models.CategoriaGlobal.id).filter(models.CategoriaGlobal.padre_id == categoria_id).first():
+        raise HTTPException(status_code=400, detail="No se puede eliminar una categoría global con subcategorías")
+    if db.query(models.CatalogoProducto.id).filter(models.CatalogoProducto.categoria_global_id == categoria_id).first():
+        raise HTTPException(status_code=400, detail="No se puede eliminar una categoría global con productos maestros asociados")
+    db.delete(row)
+    db.commit()
+    return None
+
+
+@router.get("/proveedores-globales", response_model=list[schemas.ProveedorGlobalResponse])
+def listar_proveedores_globales(
+    incluir_inactivos: bool = False,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_admin(current_user)
+    query = db.query(models.ProveedorGlobal)
+    if not incluir_inactivos:
+        query = query.filter(models.ProveedorGlobal.esta_activo == True)
+    return query.order_by(models.ProveedorGlobal.nombre.asc()).all()
+
+
+@router.post("/proveedores-globales", response_model=schemas.ProveedorGlobalResponse, status_code=status.HTTP_201_CREATED)
+def crear_proveedor_global(
+    data: schemas.ProveedorGlobalCreate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    nombre = data.nombre.strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="Nombre requerido")
+    if _buscar_proveedor_global_por_nombre(db, nombre):
+        raise HTTPException(status_code=400, detail="Ya existe un proveedor referencial con ese nombre")
+    codigo = (data.codigo or "").strip().upper() or _generar_codigo_proveedor_global(db, nombre)
+    if db.query(models.ProveedorGlobal.id).filter(models.ProveedorGlobal.codigo == codigo).first():
+        raise HTTPException(status_code=400, detail="El código de proveedor referencial ya existe")
+    row = models.ProveedorGlobal(codigo=codigo, nombre=nombre, esta_activo=data.esta_activo)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.put("/proveedores-globales/{proveedor_id}", response_model=schemas.ProveedorGlobalResponse)
+def actualizar_proveedor_global(
+    proveedor_id: UUID,
+    data: schemas.ProveedorGlobalUpdate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    row = db.query(models.ProveedorGlobal).filter(models.ProveedorGlobal.id == proveedor_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Proveedor referencial no encontrado")
+    values = data.model_dump(exclude_unset=True)
+    if "nombre" in values:
+        nombre = str(values["nombre"]).strip()
+        if not nombre:
+            raise HTTPException(status_code=400, detail="Nombre requerido")
+        duplicado = _buscar_proveedor_global_por_nombre(db, nombre)
+        if duplicado and duplicado.id != row.id:
+            raise HTTPException(status_code=400, detail="Ya existe un proveedor referencial con ese nombre")
+        values["nombre"] = nombre
+    if "codigo" in values:
+        codigo = str(values["codigo"]).strip().upper()
+        duplicado = db.query(models.ProveedorGlobal.id).filter(
+            models.ProveedorGlobal.codigo == codigo,
+            models.ProveedorGlobal.id != proveedor_id,
+        ).first()
+        if duplicado:
+            raise HTTPException(status_code=400, detail="El código de proveedor referencial ya existe")
+        values["codigo"] = codigo
+    for key, value in values.items():
+        setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.delete("/proveedores-globales/{proveedor_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_proveedor_global(
+    proveedor_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    row = db.query(models.ProveedorGlobal).filter(models.ProveedorGlobal.id == proveedor_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Proveedor referencial no encontrado")
+    if db.query(models.CatalogoProducto.id).filter(models.CatalogoProducto.proveedor_global_id == proveedor_id).first():
+        raise HTTPException(status_code=400, detail="No se puede eliminar un proveedor referencial con productos maestros asociados")
+    db.delete(row)
+    db.commit()
+    return None
+
+
+def _crear_plantilla_proveedores_globales() -> Workbook:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "ProveedoresGlobales"
+    header_font = Font(bold=True, color="FFFFFF")
+    for index, meta in enumerate(PROVEEDOR_GLOBAL_IMPORT_COLUMNS, 1):
+        cell = ws.cell(row=1, column=index, value=meta["key"])
+        cell.font = header_font
+        cell.fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
+        cell.comment = Comment(meta["desc"], "Ferretería Unión")
+        ws.column_dimensions[get_column_letter(index)].width = meta["ancho"]
+    ws.freeze_panes = "A2"
+    code_column = next(
+        index for index, meta in enumerate(PROVEEDOR_GLOBAL_IMPORT_COLUMNS, 1) if meta["key"] == "codigo"
+    )
+    ws.column_dimensions[get_column_letter(code_column)].hidden = True
+    instructions = wb.create_sheet("Instrucciones")
+    instructions.append(["Complete nombre. Es el proveedor referencial que luego elegirá al cargar la plantilla de productos."])
+    instructions.append(["No necesita inventar códigos: el sistema genera codigo automáticamente y mantiene esa columna oculta."])
+    instructions.append(["Al exportar y volver a importar, no elimine el codigo interno; permite reconocer cambios de nombre sin duplicar proveedores."])
+    instructions.append(["Cargue esta plantilla antes que la de productos para poder referenciar el proveedor por nombre."])
+    return wb
+
+
+@router.get("/proveedores-globales/plantilla")
+def descargar_plantilla_proveedores_globales(current_user: Usuario = Depends(get_current_user)):
+    assert_superadmin(current_user)
+    wb = _crear_plantilla_proveedores_globales()
+    buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=plantilla_proveedores_globales.xlsx"},
+    )
+
+
+@router.get("/proveedores-globales/exportar")
+def exportar_proveedores_globales(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    wb = Workbook()
+    ws = wb.active; ws.title = "ProveedoresGlobales"
+    headers = [meta["key"] for meta in PROVEEDOR_GLOBAL_IMPORT_COLUMNS]
+    ws.append(headers)
+    for proveedor in db.query(models.ProveedorGlobal).order_by(models.ProveedorGlobal.nombre.asc()).all():
+        values = {"nombre": proveedor.nombre, "esta_activo": bool(proveedor.esta_activo), "codigo": proveedor.codigo}
+        ws.append([values[header] for header in headers])
+    code_column = headers.index("codigo") + 1
+    ws.column_dimensions[get_column_letter(code_column)].hidden = True
+    buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=proveedores_globales.xlsx"},
+    )
+
+
+@router.post("/proveedores-globales/importar")
+def importar_proveedores_globales(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="El archivo debe ser .xlsx")
+    contents = file.file.read(EXCEL_MAX_BYTES + 1)
+    if len(contents) > EXCEL_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="El Excel es demasiado grande (máx. 10 MB)")
+    try:
+        workbook = load_workbook(io.BytesIO(contents), data_only=True)
+        sheet = workbook["ProveedoresGlobales"] if "ProveedoresGlobales" in workbook.sheetnames else workbook.active
+        headers = [str(cell.value or "").strip().lower() for cell in sheet[1]]
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="No se pudo leer el Excel de proveedores globales") from exc
+    required = {"nombre"}
+    if not required.issubset(set(headers)):
+        raise HTTPException(status_code=400, detail="Falta nombre en la plantilla")
+    created = updated = 0
+    errors = []
+    for number, values in enumerate(sheet.iter_rows(min_row=2, values_only=True), 2):
+        row = dict(zip(headers, values))
+        if not any(v not in (None, "") for v in values):
+            continue
+        try:
+            codigo = str(row.get("codigo") or "").strip().upper()
+            nombre = str(row.get("nombre") or "").strip()
+            if not nombre:
+                raise HTTPException(status_code=400, detail="nombre es obligatorio")
+            actual = (
+                db.query(models.ProveedorGlobal).filter(models.ProveedorGlobal.codigo == codigo).first()
+                if codigo else _buscar_proveedor_global_por_nombre(db, nombre)
+            )
+            duplicado = _buscar_proveedor_global_por_nombre(db, nombre)
+            if duplicado and (not actual or duplicado.id != actual.id):
+                raise HTTPException(status_code=400, detail=f"Ya existe otro proveedor referencial con el nombre '{nombre}'")
+            activo = str(row.get("esta_activo") or "true").strip().lower() not in {"false", "0", "no"}
+            if actual:
+                actual.nombre = nombre; actual.esta_activo = activo
+                updated += 1
+            else:
+                generated_code = codigo or _generar_codigo_proveedor_global(db, nombre)
+                db.add(models.ProveedorGlobal(codigo=generated_code, nombre=nombre, esta_activo=activo))
+                created += 1
+            db.flush()
+        except HTTPException as exc:
+            errors.append(f"Fila {number}: {exc.detail}")
+    db.commit()
+    return {"success": True, "creados": created, "actualizados": updated, "total_errores": len(errors), "errores": errors[:50]}
 
 
 def _validate_verified_barcode(db: Session, catalogo_id: UUID | None, barcode: str | None, estado: str) -> None:
@@ -223,11 +768,15 @@ def _crear_plantilla_catalogo() -> Workbook:
 
     reglas = (
         "ROJO = obligatorio. AZUL = opcional.",
+        "Antes de cargar esta plantilla, cargue primero la de clasificación (categorías/subcategorías) y la de proveedores referenciales; los productos los referencian por nombre.",
         "Llene únicamente la hoja 'Catalogo' y no cambie los nombres de sus columnas.",
         "La fila 2 es solo un ejemplo y el sistema la ignora; escriba sus productos desde la fila 3.",
         "Complete siempre codigo y nombre; el UUID interno se genera automáticamente y no se incluye aquí.",
         "Si codigo ya existe, se actualiza ese producto; si no existe, se crea uno nuevo.",
         "Si estado queda vacío, se registra como pendiente.",
+        "Clasifique con los nombres de categoria y subcategoria; no necesita conocer códigos internos.",
+        "Escriba en proveedor el nombre exacto de un proveedor referencial ya existente en su propio maestro.",
+        "Al actualizar, una categoría o un proveedor vacíos conservan el valor actual; escriba BORRAR para quitarlos.",
         "Las filas con error se informan sin impedir que se guarden las demás filas válidas.",
         "Máximo 10 MB por archivo .xlsx.",
     )
@@ -273,6 +822,8 @@ def listar_catalogo_productos(
     assert_admin(current_user)
     query = db.query(models.CatalogoProducto, func.count(Producto.id)).outerjoin(
         Producto, Producto.catalogo_producto_id == models.CatalogoProducto.id
+    ).outerjoin(
+        models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
     ).group_by(models.CatalogoProducto.id)
     if not incluir_inactivos:
         query = query.filter(models.CatalogoProducto.esta_activo == True, models.CatalogoProducto.estado != "inactivo")
@@ -284,6 +835,7 @@ def listar_catalogo_productos(
             models.CatalogoProducto.codigo.ilike(term),
             models.CatalogoProducto.nombre.ilike(term),
             models.CatalogoProducto.marca.ilike(term),
+            models.ProveedorGlobal.nombre.ilike(term),
             models.CatalogoProducto.codigo_barras_global.ilike(term),
         ))
     rows = query.order_by(models.CatalogoProducto.nombre.asc()).offset(skip).limit(limit).all()
@@ -378,7 +930,7 @@ def exportar_configuracion_cuenta(db: Session = Depends(get_db), current_user: U
     assert_admin(current_user); cuenta_id = require_user_cuenta_admin(current_user)
     rows = db.query(Producto, models.CatalogoProducto).join(models.CatalogoProducto, Producto.catalogo_producto_id == models.CatalogoProducto.id).filter(Producto.cuenta_admin_id == cuenta_id).order_by(Producto.nombre.asc()).all()
     wb = Workbook(); ws = wb.active; ws.title = "Productos"
-    ws.append(["producto_id", "catalogo_producto_id", "nombre_comun_SOLO_LECTURA", "marca_SOLO_LECTURA", "codigo_barras_comun_SOLO_LECTURA", "codigo_interno", "categoria_id", "proveedor_id", "precio_compra", "precio_venta", "precio_venta_minimo", "margen_minimo_porcentaje", "unidad", "stock_minimo", "controlar_stock", "esta_activo"])
+    ws.append(["producto_id", "catalogo_producto_id", "nombre_comun_SOLO_LECTURA", "marca_SOLO_LECTURA", "codigo_barras_comun_SOLO_LECTURA", "codigo_interno", "categoria_id", "proveedor_id", "precio_compra", "precio_venta_SOLO_LECTURA", "precio_venta_minimo_SOLO_LECTURA", "margen_minimo_porcentaje", "unidad", "stock_minimo", "controlar_stock", "esta_activo"])
     for p, c in rows:
         ws.append([str(p.id), str(c.id), c.nombre, c.marca or "", c.codigo_barras_global or "", p.codigo, str(p.categoria_id) if p.categoria_id else "", str(p.proveedor_id) if p.proveedor_id else "", float(p.precio_compra or 0), float(p.precio_venta or 0), float(p.precio_venta_minimo) if p.precio_venta_minimo is not None else "", float(p.margen_minimo_porcentaje or 0), p.unidad or "unidad", float(p.stock_minimo or 0), bool(p.controlar_stock), bool(p.esta_activo)])
     note = wb.create_sheet("Instrucciones"); note.append(["Importación", "Solo se actualizan columnas privadas; las columnas comunes son referencia."]); note.append(["Identificación", "Use producto_id; no cambie IDs."]); note.append(["Presentaciones", "Se administran en una plantilla separada desde el producto."])
@@ -399,7 +951,7 @@ def importar_configuracion_cuenta(
     try: sheet = load_workbook(io.BytesIO(contents), data_only=True).active; headers = [str(c.value or '').strip().lower() for c in sheet[1]]
     except Exception as exc: raise HTTPException(status_code=400, detail="No se pudo leer el Excel .xlsx") from exc
     if 'producto_id' not in headers: raise HTTPException(status_code=400, detail="Falta la columna producto_id")
-    editable = {'codigo_interno': 'codigo', 'categoria_id': 'categoria_id', 'proveedor_id': 'proveedor_id', 'precio_compra': 'precio_compra', 'precio_venta': 'precio_venta', 'precio_venta_minimo': 'precio_venta_minimo', 'margen_minimo_porcentaje': 'margen_minimo_porcentaje', 'unidad': 'unidad', 'stock_minimo': 'stock_minimo', 'controlar_stock': 'controlar_stock', 'esta_activo': 'esta_activo'}
+    editable = {'codigo_interno': 'codigo', 'categoria_id': 'categoria_id', 'proveedor_id': 'proveedor_id', 'precio_compra': 'precio_compra', 'margen_minimo_porcentaje': 'margen_minimo_porcentaje', 'unidad': 'unidad', 'stock_minimo': 'stock_minimo', 'controlar_stock': 'controlar_stock', 'esta_activo': 'esta_activo'}
     updated = 0; errors = []; productos_estado_cambiado = []
     for number, values in enumerate(sheet.iter_rows(min_row=2, values_only=True), 2):
         row = dict(zip(headers, values)); raw_id = row.get('producto_id')
@@ -407,21 +959,76 @@ def importar_configuracion_cuenta(
         try: pid = UUID(str(raw_id)); product = db.query(Producto).filter(Producto.id == pid, Producto.cuenta_admin_id == cuenta_id).first()
         except ValueError: product = None
         if not product: errors.append(f"Fila {number}: producto_id no pertenece a esta cuenta"); continue
-        if row.get('codigo_interno') not in (None, ''):
-            duplicate = db.query(Producto.id).filter(Producto.cuenta_admin_id == cuenta_id, Producto.codigo == str(row['codigo_interno']).strip(), Producto.id != pid).first()
-            if duplicate: errors.append(f"Fila {number}: codigo_interno duplicado"); continue
-            product.codigo = str(row['codigo_interno']).strip()
+        changes = {}
+        row_errors = []
         for col, attr in editable.items():
-            if col == 'codigo_interno' or col not in row or row[col] in (None, ''): continue
-            if attr in {'precio_compra','precio_venta','precio_venta_minimo','margen_minimo_porcentaje','stock_minimo'}: setattr(product, attr, row[col])
-            elif attr == 'esta_activo':
-                if set_producto_activo(product, str(row[col]).strip().lower() in {'true','1','si','sí'}):
-                    productos_estado_cambiado.append(product)
-            elif attr == 'controlar_stock': setattr(product, attr, str(row[col]).strip().lower() in {'true','1','si','sí'})
-            elif attr in {'categoria_id','proveedor_id'}:
-                try: setattr(product, attr, UUID(str(row[col])))
-                except ValueError: errors.append(f"Fila {number}: {col} inválido")
-            else: setattr(product, attr, str(row[col]).strip())
+            if col not in row or row[col] in (None, ''):
+                continue
+            raw = row[col]
+            if attr == 'codigo':
+                value = str(raw).strip()
+                if not value or len(value) > 50:
+                    row_errors.append("codigo_interno debe tener entre 1 y 50 caracteres")
+                    continue
+                duplicate = db.query(Producto.id).filter(
+                    Producto.cuenta_admin_id == cuenta_id,
+                    Producto.codigo == value,
+                    Producto.id != pid,
+                ).first()
+                if duplicate:
+                    row_errors.append("codigo_interno duplicado")
+                else:
+                    changes[attr] = value
+            elif attr in {'precio_compra', 'margen_minimo_porcentaje', 'stock_minimo'}:
+                try:
+                    value = Decimal(str(raw))
+                    if not value.is_finite() or value < 0:
+                        raise InvalidOperation
+                    changes[attr] = value
+                except (InvalidOperation, ValueError):
+                    row_errors.append(f"{col} debe ser un número mayor o igual a cero")
+            elif attr in {'esta_activo', 'controlar_stock'}:
+                normalized = str(raw).strip().lower()
+                if normalized not in {'true', 'false', '1', '0', 'si', 'sí', 'no'}:
+                    row_errors.append(f"{col} debe ser true o false")
+                else:
+                    changes[attr] = normalized in {'true', '1', 'si', 'sí'}
+            elif attr in {'categoria_id', 'proveedor_id'}:
+                try:
+                    relation_id = UUID(str(raw))
+                except ValueError:
+                    row_errors.append(f"{col} inválido")
+                    continue
+                model = Categoria if attr == 'categoria_id' else Proveedor
+                relation = db.query(model).filter(
+                    model.id == relation_id,
+                    model.cuenta_admin_id == cuenta_id,
+                ).first()
+                if not relation:
+                    row_errors.append(f"{col} no pertenece a esta cuenta")
+                else:
+                    changes[attr] = relation_id
+            else:
+                changes[attr] = str(raw).strip()
+
+        final_category_id = changes.get('categoria_id', product.categoria_id)
+        if changes.get('controlar_stock') is False and final_category_id:
+            final_category = db.query(Categoria).filter(
+                Categoria.id == final_category_id,
+                Categoria.cuenta_admin_id == cuenta_id,
+            ).first()
+            if final_category and final_category.tipo_uso == 'catalizador':
+                row_errors.append("los catalizadores siempre deben controlar stock")
+
+        if row_errors:
+            errors.extend(f"Fila {number}: {message}" for message in row_errors)
+            continue
+
+        estado_solicitado = changes.pop('esta_activo', None)
+        for attr, value in changes.items():
+            setattr(product, attr, value)
+        if estado_solicitado is not None and set_producto_activo(product, estado_solicitado):
+            productos_estado_cambiado.append(product)
         updated += 1
     db.commit()
     for target in (False, True):
@@ -431,12 +1038,187 @@ def importar_configuracion_cuenta(
     return {'success': True, 'actualizados': updated, 'total_errores': len(errors), 'errores': errors[:50]}
 
 
+def _crear_plantilla_categorias_globales() -> Workbook:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "CategoriasGlobales"
+    header_font = Font(bold=True, color="FFFFFF")
+    for index, meta in enumerate(GLOBAL_CATEGORY_IMPORT_COLUMNS, 1):
+        cell = ws.cell(row=1, column=index, value=meta["key"])
+        cell.font = header_font
+        cell.fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
+        cell.comment = Comment(meta["desc"], "Ferretería Unión")
+        ws.column_dimensions[get_column_letter(index)].width = meta["ancho"]
+    ws.freeze_panes = "A2"
+    code_column = next(
+        index for index, meta in enumerate(GLOBAL_CATEGORY_IMPORT_COLUMNS, 1) if meta["key"] == "codigo"
+    )
+    ws.column_dimensions[get_column_letter(code_column)].hidden = True
+    instructions = wb.create_sheet("Instrucciones")
+    instructions.append(["Complete nombre. Para una subcategoría, escriba el nombre de su categoría principal en categoria_padre."])
+    instructions.append(["No necesita inventar códigos: el sistema genera codigo automáticamente y mantiene esa columna oculta."])
+    instructions.append(["Al exportar y volver a importar, no elimine el codigo interno; permite reconocer cambios de nombre sin duplicar categorías."])
+    instructions.append(["Ejemplo categoría principal: nombre = Herramientas; categoria_padre vacío."])
+    instructions.append(["Ejemplo subcategoría: nombre = Herramientas manuales; categoria_padre = Herramientas."])
+    return wb
+
+
+@router.get("/categorias-globales/plantilla")
+def descargar_plantilla_categorias_globales(current_user: Usuario = Depends(get_current_user)):
+    assert_superadmin(current_user)
+    wb = _crear_plantilla_categorias_globales()
+    buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=plantilla_categorias_globales.xlsx"},
+    )
+
+
+@router.get("/categorias-globales/exportar")
+def exportar_categorias_globales(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    wb = Workbook()
+    ws = wb.active; ws.title = "CategoriasGlobales"
+    headers = [meta["key"] for meta in GLOBAL_CATEGORY_IMPORT_COLUMNS]
+    ws.append(headers)
+    for category in db.query(models.CategoriaGlobal).order_by(models.CategoriaGlobal.nivel.asc(), models.CategoriaGlobal.orden_visual.asc(), models.CategoriaGlobal.nombre.asc()).all():
+        values = {
+            "nombre": category.nombre,
+            "categoria_padre": category.padre.nombre if category.padre else "",
+            "esta_activa": bool(category.esta_activa),
+            "orden_visual": category.orden_visual,
+            "color_pastel": category.color_pastel or "",
+            "codigo": category.codigo,
+        }
+        ws.append([values[header] for header in headers])
+    code_column = headers.index("codigo") + 1
+    ws.column_dimensions[get_column_letter(code_column)].hidden = True
+    buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=categorias_globales.xlsx"},
+    )
+
+
+@router.post("/categorias-globales/importar")
+def importar_categorias_globales(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="El archivo debe ser .xlsx")
+    contents = file.file.read(EXCEL_MAX_BYTES + 1)
+    if len(contents) > EXCEL_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="El Excel es demasiado grande (máx. 10 MB)")
+    try:
+        workbook = load_workbook(io.BytesIO(contents), data_only=True)
+        sheet = workbook["CategoriasGlobales"] if "CategoriasGlobales" in workbook.sheetnames else workbook.active
+        headers = [str(cell.value or "").strip().lower() for cell in sheet[1]]
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="No se pudo leer el Excel de categorías globales") from exc
+    required = {"nombre"}
+    if not required.issubset(set(headers)):
+        raise HTTPException(status_code=400, detail="Falta nombre en la plantilla")
+    rows = [dict(zip(headers, values)) for values in sheet.iter_rows(min_row=2, values_only=True) if any(v not in (None, "") for v in values)]
+    created = updated = 0
+    errors = []
+    pending = list(enumerate(rows, 2))
+    for _ in range(len(pending) + 1):
+        if not pending:
+            break
+        next_pending = []
+        progress = False
+        for number, row in pending:
+            try:
+                codigo = str(row.get("codigo") or "").strip().upper()
+                nombre = str(row.get("nombre") or "").strip()
+                if not nombre:
+                    raise HTTPException(status_code=400, detail="nombre es obligatorio")
+                padre_nombre = _clean_optional(str(row.get("categoria_padre") or ""))
+                padre_codigo = _clean_optional(str(row.get("padre_codigo") or ""))  # Compatibilidad con plantillas antiguas.
+                padre = None
+                if padre_nombre:
+                    padre = _buscar_categoria_global_por_nombre(db, padre_nombre, None)
+                    if not padre:
+                        next_pending.append((number, row)); continue
+                elif padre_codigo:
+                    padre = db.query(models.CategoriaGlobal).filter(models.CategoriaGlobal.codigo == padre_codigo.upper()).first()
+                    if not padre:
+                        next_pending.append((number, row)); continue
+                actual = (
+                    db.query(models.CategoriaGlobal).filter(models.CategoriaGlobal.codigo == codigo).first()
+                    if codigo else _buscar_categoria_global_por_nombre(db, nombre, padre.id if padre else None)
+                )
+                nivel = _validar_categoria_global(db, padre.id if padre else None, categoria_id=actual.id if actual else None, nombre=nombre)
+                activa = str(row.get("esta_activa") or "true").strip().lower() not in {"false", "0", "no"}
+                try:
+                    orden = int(row.get("orden_visual") or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail="orden_visual inválido")
+                color = _clean_optional(str(row.get("color_pastel") or ""))
+                if actual:
+                    actual.nombre = nombre; actual.padre_id = padre.id if padre else None; actual.nivel = nivel; actual.esta_activa = activa; actual.orden_visual = orden; actual.color_pastel = color
+                    updated += 1
+                else:
+                    generated_code = codigo or _generar_codigo_categoria_global(db, nombre, padre.id if padre else None)
+                    db.add(models.CategoriaGlobal(codigo=generated_code, nombre=nombre, padre_id=padre.id if padre else None, nivel=nivel, esta_activa=activa, orden_visual=orden, color_pastel=color))
+                    created += 1
+                db.flush(); progress = True
+            except HTTPException as exc:
+                errors.append(f"Fila {number}: {exc.detail}")
+        if not progress and next_pending:
+            errors.extend(f"Fila {number}: la categoría padre no existe en el catálogo global" for number, _ in next_pending)
+            break
+        pending = next_pending
+    db.commit()
+    return {"success": True, "creadas": created, "actualizadas": updated, "total_errores": len(errors), "errores": errors[:50]}
+
+
 @router.get("/productos/plantilla")
 def descargar_plantilla_catalogo(current_user: Usuario = Depends(get_current_user)):
     assert_superadmin(current_user)
     wb = _crear_plantilla_catalogo()
     buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
     return StreamingResponse(buffer, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename=plantilla_catalogo_comun.xlsx"})
+
+
+@router.get("/productos/exportar")
+def exportar_catalogo_productos(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    wb = Workbook(); ws = wb.active; ws.title = "Catalogo"
+    ws.append([meta["key"] for meta in CATALOG_IMPORT_COLUMNS])
+    rows = db.query(models.CatalogoProducto).order_by(models.CatalogoProducto.nombre.asc()).all()
+    for row in rows:
+        category = row.categoria_global
+        root = category.padre if category and category.padre else category
+        ws.append([
+            row.codigo or "",
+            row.nombre,
+            row.marca or "",
+            row.proveedor_global_nombre or "",
+            row.descripcion or "",
+            row.codigo_barras_global or "",
+            row.imagen_url or "",
+            row.estado,
+            root.nombre if root else "",
+            category.nombre if category and category.padre else "",
+        ])
+    buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=catalogo_productos.xlsx"},
+    )
 
 
 @router.post("/productos/importar")
@@ -471,15 +1253,263 @@ def importar_catalogo_excel(file: UploadFile = File(...), db: Session = Depends(
         catalog = db.query(models.CatalogoProducto).filter(models.CatalogoProducto.codigo == code).first()
         barcode = _clean_optional(str(row.get("codigo_barras_global") or ""))
         try:
+            category_headers_present = any(header in headers for header in (
+                "categoria",
+                "subcategoria",
+                "categoria_global_codigo",
+                "subcategoria_global_codigo",
+            ))
+            category_supplied, resolved_category_id = _resolver_categoria_global_para_catalogo(
+                db,
+                categoria_nombre=row.get("categoria"),
+                subcategoria_nombre=row.get("subcategoria"),
+                categoria_codigo=row.get("categoria_global_codigo"),
+                subcategoria_codigo=row.get("subcategoria_global_codigo"),
+            ) if category_headers_present else (False, None)
+            categoria_global_id = (
+                resolved_category_id
+                if category_supplied else (catalog.categoria_global_id if catalog else None)
+            )
+            proveedor_supplied, resolved_proveedor_id = (
+                _resolver_proveedor_global_para_catalogo(db, row.get("proveedor"))
+                if "proveedor" in headers else (False, None)
+            )
+            proveedor_global_id = (
+                resolved_proveedor_id
+                if proveedor_supplied else (catalog.proveedor_global_id if catalog else None)
+            )
             _validate_verified_barcode(db, catalog.id if catalog else None, barcode, state)
             if catalog:
-                catalog.nombre = name; catalog.marca = _clean_optional(str(row.get("marca") or "")); catalog.descripcion = _clean_optional(str(row.get("descripcion") or "")); catalog.codigo_barras_global = barcode; catalog.imagen_url = _clean_optional(str(row.get("imagen_url") or "")); catalog.estado = state; catalog.esta_activo = state != "inactivo"; _sync_legacy_fields(db, catalog); updated += 1
+                catalog.nombre = name
+                catalog.marca = _clean_optional(str(row.get("marca") or ""))
+                catalog.proveedor_global_id = proveedor_global_id
+                catalog.descripcion = _clean_optional(str(row.get("descripcion") or ""))
+                catalog.codigo_barras_global = barcode
+                catalog.imagen_url = _clean_optional(str(row.get("imagen_url") or ""))
+                catalog.estado = state
+                catalog.esta_activo = state != "inactivo"
+                catalog.categoria_global_id = categoria_global_id
+                _sync_legacy_fields(db, catalog)
+                updated += 1
             else:
-                db.add(models.CatalogoProducto(codigo=code, nombre=name, marca=_clean_optional(str(row.get("marca") or "")), descripcion=_clean_optional(str(row.get("descripcion") or "")), codigo_barras_global=barcode, imagen_url=_clean_optional(str(row.get("imagen_url") or "")), estado=state, esta_activo=state != "inactivo", creado_por_usuario_id=current_user.id)); created += 1
+                db.add(models.CatalogoProducto(
+                    codigo=code,
+                    nombre=name,
+                    marca=_clean_optional(str(row.get("marca") or "")),
+                    proveedor_global_id=proveedor_global_id,
+                    descripcion=_clean_optional(str(row.get("descripcion") or "")),
+                    codigo_barras_global=barcode,
+                    imagen_url=_clean_optional(str(row.get("imagen_url") or "")),
+                    estado=state,
+                    esta_activo=state != "inactivo",
+                    categoria_global_id=categoria_global_id,
+                    creado_por_usuario_id=current_user.id,
+                ))
+                created += 1
             db.flush()
         except HTTPException as exc: errors.append(f"Fila {number}: {exc.detail}")
     db.commit()
     return {"success": True, "creados": created, "actualizados": updated, "errores": errors[:50], "total_errores": len(errors)}
+
+
+def _generar_codigo_producto_local(db: Session, cuenta_admin_id: UUID, catalogo: models.CatalogoProducto) -> str:
+    base = (catalogo.codigo or catalogo.nombre or "PROD").strip().upper()
+    base = re.sub(r"[^A-Za-z0-9]+", "-", base).strip("-")[:45] or "PROD"
+    candidate = base
+    suffix = 2
+    while db.query(Producto.id).filter(Producto.cuenta_admin_id == cuenta_admin_id, Producto.codigo == candidate).first():
+        candidate = f"{base[:42]}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+@router.get("/productos/disponibles", response_model=list[schemas.CatalogoProductoResponse])
+def listar_catalogo_disponibles_para_traer(
+    q: Optional[str] = None,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Productos del catálogo común que esta cuenta todavía no vinculó ni descartó."""
+    assert_admin(current_user)
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    vinculados = db.query(Producto.catalogo_producto_id).filter(
+        Producto.cuenta_admin_id == cuenta_admin_id,
+        Producto.catalogo_producto_id.isnot(None),
+    )
+    descartados = db.query(models.CatalogoProductoDescartado.catalogo_producto_id).filter(
+        models.CatalogoProductoDescartado.cuenta_admin_id == cuenta_admin_id,
+    )
+    query = db.query(models.CatalogoProducto).filter(
+        models.CatalogoProducto.esta_activo == True,
+        models.CatalogoProducto.estado != "inactivo",
+        models.CatalogoProducto.id.notin_(vinculados),
+        models.CatalogoProducto.id.notin_(descartados),
+    )
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.outerjoin(
+            models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
+        ).filter(or_(
+            models.CatalogoProducto.codigo.ilike(term),
+            models.CatalogoProducto.nombre.ilike(term),
+            models.CatalogoProducto.marca.ilike(term),
+            models.ProveedorGlobal.nombre.ilike(term),
+        ))
+    rows = query.order_by(models.CatalogoProducto.nombre.asc()).offset(skip).limit(limit).all()
+    return [_serialize(row) for row in rows]
+
+
+@router.post("/productos/traer", response_model=schemas.CatalogoTraerResponse)
+def traer_catalogo_productos(
+    data: schemas.CatalogoTraerRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Crea productos locales desactivados a partir del catálogo común, listos para completar precio/stock."""
+    assert_admin(current_user)
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    ids = list(dict.fromkeys(data.catalogo_producto_ids))
+    catalogos = {
+        row.id: row
+        for row in db.query(models.CatalogoProducto).filter(
+            models.CatalogoProducto.id.in_(ids),
+            models.CatalogoProducto.esta_activo == True,
+            models.CatalogoProducto.estado != "inactivo",
+        ).all()
+    }
+    ya_vinculados = {
+        row[0]
+        for row in db.query(Producto.catalogo_producto_id).filter(
+            Producto.cuenta_admin_id == cuenta_admin_id,
+            Producto.catalogo_producto_id.in_(ids),
+        ).all()
+    }
+    # Mismo criterio que el alta manual: si el proveedor referencial coincide por
+    # nombre con uno propio se preselecciona como principal; si no existe ninguno
+    # con ese nombre, se crea (igual que ya se hace con la categoría local).
+    proveedores_por_nombre = {
+        proveedor.nombre.strip().lower(): proveedor
+        for proveedor in db.query(Proveedor).filter(
+            Proveedor.cuenta_admin_id == cuenta_admin_id,
+            Proveedor.esta_activo == True,
+        ).all()
+    }
+    creados = omitidos = 0
+    errores: list[str] = []
+    for catalogo_id in ids:
+        catalogo = catalogos.get(catalogo_id)
+        if not catalogo or catalogo_id in ya_vinculados:
+            omitidos += 1
+            continue
+        proveedor_nombre = (catalogo.proveedor_global_nombre or "").strip()
+        proveedor_local = proveedores_por_nombre.get(proveedor_nombre.lower()) if proveedor_nombre else None
+        producto = Producto(
+            cuenta_admin_id=cuenta_admin_id,
+            catalogo_producto_id=catalogo.id,
+            codigo=_generar_codigo_producto_local(db, cuenta_admin_id, catalogo),
+            nombre=catalogo.nombre,
+            marca=catalogo.marca,
+            imagen_url=catalogo.imagen_url,
+            precio_compra=Decimal("0"),
+            precio_venta=Decimal("0"),
+            esta_activo=False,
+        )
+        try:
+            with db.begin_nested():
+                if proveedor_nombre and not proveedor_local:
+                    proveedor_local = Proveedor(
+                        cuenta_admin_id=cuenta_admin_id,
+                        nombre=proveedor_nombre,
+                        esta_activo=True,
+                    )
+                    db.add(proveedor_local)
+                    db.flush()
+                    proveedores_por_nombre[proveedor_nombre.lower()] = proveedor_local
+                if proveedor_local:
+                    producto.proveedor_id = proveedor_local.id
+                db.add(producto)
+                db.flush()
+                _asegurar_categoria_local_desde_global(db, producto, catalogo.categoria_global_id)
+                if proveedor_local:
+                    db.add(ProductoProveedor(
+                        cuenta_admin_id=cuenta_admin_id,
+                        producto_id=producto.id,
+                        proveedor_id=proveedor_local.id,
+                        es_principal=True,
+                        esta_activo=True,
+                    ))
+        except IntegrityError:
+            omitidos += 1
+            continue
+        creados += 1
+    db.commit()
+    return schemas.CatalogoTraerResponse(creados=creados, omitidos=omitidos, errores=errores)
+
+
+@router.get("/productos/descartados", response_model=list[schemas.CatalogoDescartadoResponse])
+def listar_catalogo_descartados(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_admin(current_user)
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    rows = db.query(models.CatalogoProductoDescartado, models.CatalogoProducto).join(
+        models.CatalogoProducto, models.CatalogoProducto.id == models.CatalogoProductoDescartado.catalogo_producto_id
+    ).filter(models.CatalogoProductoDescartado.cuenta_admin_id == cuenta_admin_id).order_by(
+        models.CatalogoProductoDescartado.creado_en.desc()
+    ).all()
+    return [
+        schemas.CatalogoDescartadoResponse(
+            catalogo_producto_id=catalogo.id,
+            nombre=catalogo.nombre,
+            marca=catalogo.marca,
+            creado_en=descarte.creado_en,
+        )
+        for descarte, catalogo in rows
+    ]
+
+
+@router.post("/productos/descartar", status_code=status.HTTP_204_NO_CONTENT)
+def descartar_catalogo_productos(
+    data: schemas.CatalogoDescartarRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_admin(current_user)
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    existentes = {
+        row[0]
+        for row in db.query(models.CatalogoProductoDescartado.catalogo_producto_id).filter(
+            models.CatalogoProductoDescartado.cuenta_admin_id == cuenta_admin_id,
+            models.CatalogoProductoDescartado.catalogo_producto_id.in_(data.catalogo_producto_ids),
+        ).all()
+    }
+    for catalogo_id in dict.fromkeys(data.catalogo_producto_ids):
+        if catalogo_id in existentes:
+            continue
+        db.add(models.CatalogoProductoDescartado(cuenta_admin_id=cuenta_admin_id, catalogo_producto_id=catalogo_id))
+    db.commit()
+    return None
+
+
+@router.delete("/productos/descartados/{catalogo_id}", status_code=status.HTTP_204_NO_CONTENT)
+def deshacer_descarte_catalogo_producto(
+    catalogo_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_admin(current_user)
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    row = db.query(models.CatalogoProductoDescartado).filter(
+        models.CatalogoProductoDescartado.cuenta_admin_id == cuenta_admin_id,
+        models.CatalogoProductoDescartado.catalogo_producto_id == catalogo_id,
+    ).first()
+    if row:
+        db.delete(row)
+        db.commit()
+    return None
 
 
 @router.get("/productos/{catalogo_id}", response_model=schemas.CatalogoProductoResponse)
@@ -503,7 +1533,7 @@ def crear_catalogo_producto(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    assert_admin(current_user)
+    assert_superadmin(current_user)
     cuenta_admin_id = None if is_superadmin(current_user) else require_user_cuenta_admin(current_user)
     nombre = data.nombre.strip()
     codigo = _normalize_catalog_code(data.codigo) if is_superadmin(current_user) else _clean_optional(data.codigo)
@@ -513,16 +1543,20 @@ def crear_catalogo_producto(
     marca = _clean_optional(data.marca)
     barcode = _clean_optional(data.codigo_barras_global)
     estado = data.estado if is_superadmin(current_user) else "pendiente"
+    _validar_catalogo_categoria_global(db, data.categoria_global_id)
+    _validar_catalogo_proveedor_global(db, data.proveedor_global_id)
     _validate_verified_barcode(db, None, barcode, estado)
     row = models.CatalogoProducto(
         codigo=codigo,
         nombre=nombre,
         marca=marca,
+        proveedor_global_id=data.proveedor_global_id,
         descripcion=_clean_optional(data.descripcion),
         codigo_barras_global=barcode,
         imagen_url=_clean_optional(data.imagen_url),
         estado=estado,
         esta_activo=estado != "inactivo",
+        categoria_global_id=data.categoria_global_id,
         creado_por_cuenta_id=cuenta_admin_id,
         creado_por_usuario_id=current_user.id,
     )
@@ -556,6 +1590,10 @@ def actualizar_catalogo_producto(
         _validate_catalog_code(db, values["codigo"], row.id)
     if "nombre" in values and not values["nombre"]:
         raise HTTPException(status_code=400, detail="Nombre requerido")
+    if "categoria_global_id" in values:
+        _validar_catalogo_categoria_global(db, values["categoria_global_id"])
+    if "proveedor_global_id" in values:
+        _validar_catalogo_proveedor_global(db, values["proveedor_global_id"])
     next_estado = values.get("estado", row.estado)
     next_barcode = values.get("codigo_barras_global", row.codigo_barras_global)
     _validate_verified_barcode(db, row.id, next_barcode, next_estado)
@@ -603,6 +1641,103 @@ def subir_imagen_catalogo(
     return {"imagen_url": imagen_url}
 
 
+def _asegurar_categoria_local_desde_global(db: Session, producto: Producto, categoria_global_id: UUID | None) -> int:
+    if producto.categoria_id or not categoria_global_id:
+        return 0
+    global_node = db.query(models.CategoriaGlobal).filter(
+        models.CategoriaGlobal.id == categoria_global_id,
+        models.CategoriaGlobal.esta_activa == True,
+    ).first()
+    if not global_node:
+        return 0
+    global_root = global_node.padre or global_node
+    creadas = 0
+    local_root = db.query(Categoria).filter(
+        Categoria.cuenta_admin_id == producto.cuenta_admin_id,
+        Categoria.categoria_global_id == global_root.id,
+    ).first()
+    if not local_root:
+        local_root = Categoria(
+            cuenta_admin_id=producto.cuenta_admin_id,
+            categoria_global_id=global_root.id,
+            nombre=global_root.nombre,
+            controlar_stock_default=True,
+            tipo_uso=None,
+            color_pastel=global_root.color_pastel,
+        )
+        db.add(local_root)
+        db.flush()
+        creadas += 1
+    if global_node.id == global_root.id:
+        producto.categoria_id = local_root.id
+        return creadas
+    local_child = db.query(Categoria).filter(
+        Categoria.cuenta_admin_id == producto.cuenta_admin_id,
+        Categoria.categoria_global_id == global_node.id,
+    ).first()
+    if not local_child:
+        local_child = Categoria(
+            cuenta_admin_id=producto.cuenta_admin_id,
+            categoria_global_id=global_node.id,
+            padre_id=local_root.id,
+            nombre=global_node.nombre,
+            controlar_stock_default=True,
+            tipo_uso=None,
+            color_pastel=global_node.color_pastel,
+        )
+        db.add(local_child)
+        db.flush()
+        creadas += 1
+    producto.categoria_id = local_child.id
+    return creadas
+
+
+@router.post("/categorias-globales/sincronizar", response_model=schemas.CategoriaGlobalSyncResponse)
+def sincronizar_categorias_globales(
+    data: schemas.CategoriaGlobalSyncRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_superadmin(current_user)
+    if data.cuenta_admin_id:
+        assert_cuenta_admin_access(current_user, data.cuenta_admin_id)
+    query = db.query(Producto, models.CatalogoProducto).join(
+        models.CatalogoProducto,
+        Producto.catalogo_producto_id == models.CatalogoProducto.id,
+    ).filter(models.CatalogoProducto.categoria_global_id.isnot(None))
+    if data.cuenta_admin_id:
+        query = query.filter(Producto.cuenta_admin_id == data.cuenta_admin_id)
+    revisados = asignados = creadas = excepciones = sin_clasificacion = 0
+    conflictos: list[str] = []
+    for producto, catalogo in query.all():
+        revisados += 1
+        if producto.categoria_id:
+            categoria_local = db.query(Categoria).filter(Categoria.id == producto.categoria_id).first()
+            if not categoria_local or categoria_local.categoria_global_id != catalogo.categoria_global_id:
+                excepciones += 1
+                conflictos.append(f"producto {producto.codigo}: conserva una clasificación local diferente")
+            if data.solo_sin_clasificar:
+                continue
+        if not data.aplicar:
+            asignados += 1
+            continue
+        creadas += _asegurar_categoria_local_desde_global(db, producto, catalogo.categoria_global_id)
+        if producto.categoria_id:
+            asignados += 1
+        else:
+            sin_clasificacion += 1
+    if data.aplicar:
+        db.commit()
+    return schemas.CategoriaGlobalSyncResponse(
+        revisados=revisados,
+        asignados=asignados,
+        categorias_locales_creadas=creadas,
+        excepciones=excepciones,
+        sin_clasificacion=sin_clasificacion,
+        conflictos=conflictos[:100],
+    )
+
+
 @router.post("/productos/{catalogo_id}/vincular")
 def vincular_catalogo_producto(
     catalogo_id: UUID,
@@ -634,6 +1769,7 @@ def vincular_catalogo_producto(
     producto.nombre = catalogo.nombre
     producto.marca = catalogo.marca
     producto.imagen_url = catalogo.imagen_url
+    _asegurar_categoria_local_desde_global(db, producto, catalogo.categoria_global_id)
     try:
         db.commit()
     except IntegrityError:

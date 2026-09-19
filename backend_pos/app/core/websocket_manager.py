@@ -22,6 +22,7 @@ class WebSocketManager:
         sucursal_id: str = None,
         permisos: list[str] | None = None,
         is_admin: bool = False,
+        is_superadmin: bool = False,
         cuenta_admin_id: str = None,
     ):
         await websocket.accept()
@@ -35,6 +36,7 @@ class WebSocketManager:
                     'sucursal_id': sucursal_id,
                     'permisos': permisos or [],
                     'is_admin': is_admin,
+                    'is_superadmin': is_superadmin,
                     'cuenta_admin_id': cuenta_admin_id,
                     'connected_at': utc_now().isoformat()
                 })
@@ -91,6 +93,23 @@ class WebSocketManager:
                 self.active_connections.discard(ws)
                 if ws in self._cuenta_map.get(cuenta_admin_id, []):
                     self._cuenta_map[cuenta_admin_id] = [w for w in self._cuenta_map[cuenta_admin_id] if w != ws]
+
+    async def broadcast_superadmins(self, event_type: str, data: dict = None):
+        message = json.dumps({"type": event_type, "data": data or {}}, default=str)
+        async with self._lock:
+            dead = set()
+            sent = set()
+            for connections in self._user_map.values():
+                for connection in connections:
+                    ws = connection['websocket']
+                    if not connection.get('is_superadmin') or ws in sent:
+                        continue
+                    sent.add(ws)
+                    try:
+                        await ws.send_text(message)
+                    except Exception:
+                        dead.add(ws)
+            self.active_connections -= dead
 
     async def broadcast_multi_cuentas(self, cuenta_admin_ids: list[str], event_type: str, data: dict = None):
         message = json.dumps({"type": event_type, "data": data or {}}, default=str)

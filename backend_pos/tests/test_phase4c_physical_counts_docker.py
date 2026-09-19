@@ -246,6 +246,39 @@ class Phase4CPhysicalCountsAndAdjustmentsDockerTests(unittest.TestCase):
         self.assertEqual(self.db.query(models.MovimientoStock).filter(models.MovimientoStock.producto_id == self.prod_a.id).count(), 0)
         self.summary["draft_no_effect"] = "conteo en borrador/en_progreso no modifica stock ni crea movimientos"
 
+    def test_manual_lot_is_a_traced_stock_entry(self):
+        res = self.client.post("/inventory/lotes", headers=self.h_admin_a, json={
+            "almacen_id": str(self.principal_a.id),
+            "numero_lote": f"{self.prefix}-MANUAL",
+            "nota": "Regularización documentada",
+            "items": [{
+                "producto_id": str(self.prod_a.id),
+                "cantidad": "3.25",
+                "costo_unitario": "2.50",
+            }],
+        })
+        self.assertEqual(res.status_code, 201, res.text)
+        lote = res.json()
+        self.assertEqual(self._stock(self.principal_a), Decimal("3.25"))
+        movimiento = self.db.query(models.MovimientoStock).filter(
+            models.MovimientoStock.id == UUID(lote["movimiento_id"]),
+        ).one()
+        self.assertEqual(movimiento.tipo, "entrada")
+        self.assertEqual(movimiento.cantidad, Decimal("3.25"))
+        self.assertEqual(movimiento.ref_id, UUID(lote["id"]))
+
+        invalido = self.client.post("/inventory/lotes", headers=self.h_admin_a, json={
+            "almacen_id": str(self.principal_a.id),
+            "items": [{
+                "producto_id": str(self.prod_b.id),
+                "cantidad": "-1",
+                "costo_unitario": "2.50",
+            }],
+        })
+        self.assertEqual(invalido.status_code, 422, invalido.text)
+        self.assertEqual(self._stock(self.principal_a, self.prod_b), Decimal("0"))
+        self.summary["manual_lot_entry"] = "lote manual crea stock, capa FIFO y movimiento de entrada; negativos se rechazan"
+
     def test_phase4c_fifo_negative(self):
         self._seed_lote(self.principal_a, self.prod_a, "20", "10", 1)
         self._seed_lote(self.principal_a, self.prod_a, "100", "12", 2)
@@ -397,7 +430,13 @@ class Phase4CPhysicalCountsAndAdjustmentsDockerTests(unittest.TestCase):
         self.assertEqual(res3.status_code, 200, res3.text)
         self.assertNotIn(str(self.prod_tenant_b.id), {d["producto_id"] for d in res3.json()["detalles"]})
         res4 = self.client.put(f"/inventory/conteos/{cid}/lineas", headers=self.h_admin_a, json={"lineas": [{"producto_id": str(self.prod_tenant_b.id), "cantidad_contada": "5"}]})
-        self.assertEqual(res4.status_code, 200, res4.text)
+        self.assertEqual(res4.status_code, 400, res4.text)
+        lineas_cuenta_a = [
+            {"producto_id": detalle["producto_id"], "cantidad_contada": detalle["stock_sistema"]}
+            for detalle in res3.json()["detalles"]
+        ]
+        guardado = self._guardar_lineas(cid, lineas_cuenta_a)
+        self.assertEqual(guardado.status_code, 200, guardado.text)
         res5 = self._completar(cid)
         self.assertEqual(res5.status_code, 200, res5.text)
         res6 = self.client.post("/inventory/conteos", headers=self.h_vendor_a, json={"almacen_id": str(self.principal_a.id)})

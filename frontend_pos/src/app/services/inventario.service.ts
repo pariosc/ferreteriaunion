@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, shareReplay, tap } from 'rxjs';
+import { EMPTY, Observable, expand, reduce, shareReplay, tap } from 'rxjs';
 import { CacheInvalidationService } from './cache-invalidation.service';
 
 export interface Producto {
@@ -15,6 +15,7 @@ export interface Producto {
   categoria_id?: string;
   proveedor_id?: string;
   proveedor?: string;
+  proveedores?: ProductoProveedorAsignacion[];
   precio_compra: number;
   precio_venta: number;
   precio_venta_minimo?: number;
@@ -35,11 +36,21 @@ export interface Producto {
   presentaciones?: ProductoPresentacion[];
 }
 
+export interface ProductoProveedorAsignacion {
+  proveedor_id: string;
+  proveedor_nombre?: string | null;
+  es_principal: boolean;
+  codigo_proveedor?: string | null;
+  costo_referencial?: number | null;
+  esta_activo: boolean;
+}
+
 export interface CatalogoProductoResumen {
   id: string;
   codigo?: string | null;
   nombre: string;
   marca?: string | null;
+  proveedor_global_nombre?: string | null;
   descripcion?: string | null;
   codigo_barras_global?: string | null;
   imagen_url?: string | null;
@@ -87,8 +98,11 @@ export interface CentroPrecioItem {
   producto_nombre: string;
   categoria_id?: string | null;
   categoria_nombre?: string | null;
+  categoria_padre_id?: string | null;
+  categoria_padre_nombre?: string | null;
   proveedor_id?: string | null;
   proveedor_nombre?: string | null;
+  marca?: string | null;
   presentacion_id: string;
   presentacion_nombre: string;
   presentacion_factor: number;
@@ -258,9 +272,21 @@ export interface HistorialPrecio {
 export interface Categoria {
   id: string;
   nombre: string;
+  padre_id?: string | null;
+  es_raiz?: boolean;
+  nivel?: number;
   controlar_stock_default?: boolean;
   tipo_uso?: 'catalizador' | null;
   color_pastel?: string;
+}
+
+export interface CategoriaGlobal {
+  id: string;
+  codigo: string;
+  nombre: string;
+  padre_id?: string | null;
+  nivel: number;
+  esta_activa: boolean;
 }
 
 export interface Proveedor {
@@ -494,6 +520,9 @@ export interface SugerenciaPedidoItem {
   producto_id: string;
   producto_codigo: string;
   producto_nombre: string;
+  categoria_id?: string | null;
+  categoria_nombre?: string | null;
+  marca?: string | null;
   unidad: string;
   stock_actual: number;
   reservado: number;
@@ -545,12 +574,28 @@ export class InventarioService {
 
   // Productos
   getProductos(): Observable<Producto[]> {
-    return this.productos$ ??= this.http.get<Producto[]>(`${this.apiUrl}/productos`).pipe(shareReplay(1));
+    return this.productos$ ??= this.cargarTodosLosProductos(false).pipe(shareReplay(1));
   }
 
   /** Lista completa incluyendo inactivos (sin caché). Para la gestión de estado en Inventario. */
   getProductosConInactivos(): Observable<Producto[]> {
-    return this.http.get<Producto[]>(`${this.apiUrl}/productos`, { params: { incluir_inactivos: true } });
+    return this.cargarTodosLosProductos(true);
+  }
+
+  private cargarTodosLosProductos(incluirInactivos: boolean): Observable<Producto[]> {
+    const limite = 500;
+    const cargar = (skip: number) => this.http.get<Producto[]>(`${this.apiUrl}/productos`, {
+      params: {
+        skip,
+        limit: limite,
+        ...(incluirInactivos ? { incluir_inactivos: true } : {}),
+      },
+    });
+    let siguiente = limite;
+    return cargar(0).pipe(
+      expand(pagina => pagina.length === limite ? cargar(siguiente).pipe(tap(() => siguiente += limite)) : EMPTY),
+      reduce((todos, pagina) => todos.concat(pagina), [] as Producto[]),
+    );
   }
 
   /** Activa/desactiva varios productos a la vez. */
@@ -597,6 +642,33 @@ export class InventarioService {
     return this.http.get<CatalogoProductoResumen[]>('/catalog/productos', { params });
   }
 
+  getCatalogoDisponiblesParaTraer(q?: string): Observable<CatalogoProductoResumen[]> {
+    let params = new HttpParams().set('limit', '300');
+    if (q?.trim()) params = params.set('q', q.trim());
+    return this.http.get<CatalogoProductoResumen[]>('/catalog/productos/disponibles', { params });
+  }
+
+  traerCatalogoProductos(catalogoProductoIds: string[]): Observable<{ creados: number; omitidos: number; errores: string[] }> {
+    return this.http.post<{ creados: number; omitidos: number; errores: string[] }>(
+      '/catalog/productos/traer',
+      { catalogo_producto_ids: catalogoProductoIds },
+    ).pipe(tap(() => this.invalidateProductos()));
+  }
+
+  getCatalogoDescartados(): Observable<{ catalogo_producto_id: string; nombre: string; marca?: string | null; creado_en: string }[]> {
+    return this.http.get<{ catalogo_producto_id: string; nombre: string; marca?: string | null; creado_en: string }[]>(
+      '/catalog/productos/descartados',
+    );
+  }
+
+  descartarCatalogoProductos(catalogoProductoIds: string[]): Observable<void> {
+    return this.http.post<void>('/catalog/productos/descartar', { catalogo_producto_ids: catalogoProductoIds });
+  }
+
+  deshacerDescarteCatalogoProducto(catalogoProductoId: string): Observable<void> {
+    return this.http.delete<void>(`/catalog/productos/descartados/${catalogoProductoId}`);
+  }
+
   vincularCatalogoProducto(catalogoProductoId: string, productoId: string): Observable<{ producto_id: string; catalogo_producto_id: string; nombre: string }> {
     return this.http.post<{ producto_id: string; catalogo_producto_id: string; nombre: string }>(
       `/catalog/productos/${catalogoProductoId}/vincular`,
@@ -640,10 +712,20 @@ export class InventarioService {
     if (filtros?.search)     p.append('search', filtros.search);
     if (filtros?.fechaDesde) p.append('fecha_desde', filtros.fechaDesde);
     if (filtros?.fechaHasta) p.append('fecha_hasta', filtros.fechaHasta);
-    if (filtros?.limit)      p.append('limit', String(filtros.limit));
-    if (filtros?.offset)     p.append('offset', String(filtros.offset));
-    const qs = p.toString();
-    return this.http.get<Lote[]>(qs ? `${url}?${qs}` : url);
+    if (filtros?.limit) {
+      p.append('limit', String(filtros.limit));
+      if (filtros.offset) p.append('offset', String(filtros.offset));
+      return this.http.get<Lote[]>(url, { params: new HttpParams({ fromString: p.toString() }) });
+    }
+    const limite = 500;
+    let siguiente = limite;
+    const cargar = (offset: number) => this.http.get<Lote[]>(url, {
+      params: new HttpParams({ fromString: `${p.toString()}${p.toString() ? '&' : ''}limit=${limite}&offset=${offset}` }),
+    });
+    return cargar(0).pipe(
+      expand(pagina => pagina.length === limite ? cargar(siguiente).pipe(tap(() => siguiente += limite)) : EMPTY),
+      reduce((todos, pagina) => todos.concat(pagina), [] as Lote[]),
+    );
   }
 
   getLote(loteId: string): Observable<Lote> {
@@ -661,14 +743,19 @@ export class InventarioService {
   createLote(data: {
     almacen_id: string;
     numero_lote?: string;
-    items: { producto_id: string; costo_unitario: number; precio_venta?: number; cantidad: number; fecha_vencimiento?: string }[];
+    nota?: string;
+    items: { producto_id: string; costo_unitario: number; precio_venta?: number; cantidad: number; fecha_vencimiento?: string; ubicacion_id?: string }[];
   }): Observable<Lote> {
-    return this.http.post<Lote>(`${this.apiUrl}/lotes`, data);
+    return this.http.post<Lote>(`${this.apiUrl}/lotes`, data).pipe(tap(() => this.invalidateStock()));
   }
 
   // Categorías
   getCategorias(): Observable<Categoria[]> {
     return this.categorias$ ??= this.http.get<Categoria[]>(`${this.apiUrl}/categorias`).pipe(shareReplay(1));
+  }
+
+  getCategoriasGlobales(): Observable<CategoriaGlobal[]> {
+    return this.http.get<CategoriaGlobal[]>('/catalog/categorias-globales');
   }
 
   createCategoria(categoria: Partial<Categoria>): Observable<Categoria> {
@@ -798,8 +885,18 @@ export class InventarioService {
     if (fecha_hasta) params.append('fecha_hasta', fecha_hasta);
     if (ordenar_por) params.append('ordenar_por', ordenar_por);
     if (orden) params.append('orden', orden);
-    const qs = params.toString();
-    return this.http.get<MovimientoStock[]>(qs ? `${url}?${qs}` : url);
+    const limite = 500;
+    let siguiente = limite;
+    const cargar = (skip: number) => {
+      const paginaParams = new URLSearchParams(params);
+      paginaParams.set('limit', String(limite));
+      paginaParams.set('skip', String(skip));
+      return this.http.get<MovimientoStock[]>(`${url}?${paginaParams.toString()}`);
+    };
+    return cargar(0).pipe(
+      expand(pagina => pagina.length === limite ? cargar(siguiente).pipe(tap(() => siguiente += limite)) : EMPTY),
+      reduce((todos, pagina) => todos.concat(pagina), [] as MovimientoStock[]),
+    );
   }
 
   // Exportar movimientos a Excel
@@ -909,6 +1006,7 @@ export class InventarioService {
     q?: string;
     categoriaId?: string;
     proveedorId?: string;
+    marca?: string;
     estado?: string;
     ordenarPor?: string;
     orden?: 'asc' | 'desc';
@@ -925,6 +1023,7 @@ export class InventarioService {
     if (filtros.q?.trim()) params = params.set('q', filtros.q.trim());
     if (filtros.categoriaId) params = params.set('categoria_id', filtros.categoriaId);
     if (filtros.proveedorId) params = params.set('proveedor_id', filtros.proveedorId);
+    if (filtros.marca?.trim()) params = params.set('marca', filtros.marca.trim());
     return this.http.get<CentroPreciosResponse>(`${this.apiUrl}/precios/centro`, { params });
   }
 
@@ -1196,8 +1295,15 @@ export interface ConteoDetalleItem {
   producto_id: string;
   producto_nombre: string;
   producto_codigo: string;
+  producto_codigo_barras: string;
   producto_unidad: string;
+  producto_marca?: string | null;
+  categoria_id?: string | null;
+  categoria_nombre?: string | null;
+  proveedor_id?: string | null;
+  proveedor_nombre?: string | null;
   ubicacion?: string | null;
+  ubicacion_ids?: string[];
   presentacion_id: string | null;
   presentacion_nombre_snapshot: string | null;
   factor_unidad_base_snapshot: number | null;

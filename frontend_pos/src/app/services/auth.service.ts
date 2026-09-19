@@ -314,6 +314,8 @@ export class AuthService {
     if (!userId) {
       throw new Error('No se pudo determinar el usuario actual');
     }
-    return this.http.post(`${this.apiUrl}/usuarios/${userId}/cambiar-password`, { new_password: newPassword });
+    return this.http.post(`${this.apiUrl}/usuarios/${userId}/cambiar-password`, { new_password: newPassword }).pipe(
+      tap(() => sessionStorage.setItem('debe_cambiar_password', 'false'))
+    );
   }
 }

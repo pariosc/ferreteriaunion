@@ -460,6 +460,17 @@ app-venta-rapida {
   overflow: hidden;
 }
 
+.product-brand {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--fu-primary, var(--red));
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .product-cat {
   font-size: 0.8rem;
   color: var(--muted);
@@ -2920,6 +2931,38 @@ app-venta-rapida {
   font-size: 0.85rem;
   color: #aaa;
   background: #111;
+}
+
+.scanner-zoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 10px;
+  color: #ddd;
+  background: #111;
+  font-size: .75rem;
+
+  input { width: 100%; accent-color: #fd7b41; }
+}
+
+.mobile-scanner-zoom {
+  width: clamp(70px, 18vw, 130px);
+  accent-color: #fd7b41;
+}
+
+.remote-scanner-pair {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 14px 14px;
+  background: var(--fu-bg-deep, #111827);
+  color: var(--fu-text-secondary, #cbd5e1);
+  font-size: .78rem;
+
+  mat-icon { color: #fd7b41; }
+  .pairing-code { font-size: 1.15rem; letter-spacing: .14em; color: #fff; }
+  small { grid-column: 2 / 4; color: #86efac; }
 }
 
 }

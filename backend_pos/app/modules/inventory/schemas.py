@@ -80,6 +80,8 @@ class AlmacenConSucursal(Almacen):
 
 class CategoriaBase(BaseModel):
     nombre: str
+    padre_id: Optional[UUID] = None
+    categoria_global_id: Optional[UUID] = None
     controlar_stock_default: bool = True
     tipo_uso: Optional[Literal['catalizador']] = None
     color_pastel: Optional[str] = None
@@ -92,11 +94,14 @@ class Categoria(CategoriaBase):
     id: UUID
     controlar_stock_default: bool
     tipo_uso: Optional[Literal['catalizador']] = None
+    es_raiz: bool = True
+    nivel: int = 0
     class Config:
         from_attributes = True
 
 class CategoriaUpdate(BaseModel):
     nombre: Optional[str] = None
+    padre_id: Optional[UUID] = None
     controlar_stock_default: Optional[bool] = None
     tipo_uso: Optional[Literal['catalizador']] = None
     color_pastel: Optional[str] = None
@@ -168,7 +173,7 @@ class ProductoBase(BaseModel):
     unidad_venta: str = "unidad"
     factor_conversion: float = 1.0
     imagen_url: Optional[str] = None
-    codigo_barras: Optional[str] = None
+    codigo_barras: Optional[str] = Field(default=None, max_length=50)
 
 
 class ProductoComponenteVentaBase(BaseModel):
@@ -191,13 +196,25 @@ class ProductoComponenteVenta(ProductoComponenteVentaBase):
         from_attributes = True
 
 
+class ProductoProveedorAsignacion(BaseModel):
+    proveedor_id: UUID
+    proveedor_nombre: Optional[str] = None
+    es_principal: bool = False
+    codigo_proveedor: Optional[str] = Field(default=None, max_length=80)
+    costo_referencial: Optional[Decimal] = Field(default=None, ge=0)
+    esta_activo: bool = True
+
+    class Config:
+        from_attributes = True
+
+
 class ProductoPresentacionBase(BaseModel):
     producto_id: UUID
     cuenta_admin_id: Optional[UUID] = None
     nombre: str
     abreviatura: Optional[str] = None
     factor_unidad_base: Decimal
-    codigo_barras: Optional[str] = None
+    codigo_barras: Optional[str] = Field(default=None, max_length=50)
     permite_compra: bool = True
     permite_venta: bool = True
     es_base: bool = False
@@ -213,7 +230,7 @@ class ProductoPresentacionUpdate(BaseModel):
     nombre: Optional[str] = None
     abreviatura: Optional[str] = None
     factor_unidad_base: Optional[Decimal] = None
-    codigo_barras: Optional[str] = None
+    codigo_barras: Optional[str] = Field(default=None, max_length=50)
     permite_compra: Optional[bool] = None
     permite_venta: Optional[bool] = None
     es_base: Optional[bool] = None
@@ -273,11 +290,12 @@ class SucursalPresentacionPrecio(SucursalPresentacionPrecioBase):
 
 class ProductoCreate(ProductoBase):
     componentes_venta: list[ProductoComponenteVentaCreate] = []
+    proveedores: list[ProductoProveedorAsignacion] = []
 
 class ProductoUpdate(BaseModel):
     cuenta_admin_id: Optional[UUID] = None
     codigo: Optional[str] = None
-    codigo_barras: Optional[str] = None
+    codigo_barras: Optional[str] = Field(default=None, max_length=50)
     nombre: Optional[str] = None
     marca: Optional[str] = None
     categoria_id: Optional[UUID] = None
@@ -296,6 +314,7 @@ class ProductoUpdate(BaseModel):
     esta_activo: Optional[bool] = None
     imagen_url: Optional[str] = None
     componentes_venta: Optional[list[ProductoComponenteVentaCreate]] = None
+    proveedores: Optional[list[ProductoProveedorAsignacion]] = None
 
 
 class ProductoImagenExistenteRequest(BaseModel):
@@ -306,6 +325,7 @@ class CatalogoProductoResumen(BaseModel):
     id: UUID
     nombre: str
     marca: Optional[str] = None
+    proveedor_global_nombre: Optional[str] = None
     descripcion: Optional[str] = None
     codigo_barras_global: Optional[str] = None
     imagen_url: Optional[str] = None
@@ -318,6 +338,11 @@ class SugerenciaPedidoItem(BaseModel):
     producto_id: UUID
     producto_codigo: str
     producto_nombre: str
+    categoria_id: Optional[UUID] = None
+    categoria_nombre: Optional[str] = None
+    categoria_padre_id: Optional[UUID] = None
+    categoria_padre_nombre: Optional[str] = None
+    marca: Optional[str] = None
     unidad: str
     stock_actual: float
     reservado: float
@@ -371,6 +396,7 @@ class Producto(ProductoBase):
     imagen_url: Optional[str] = None
     categoria: Optional[Categoria] = None
     componentes_venta: list[ProductoComponenteVenta] = []
+    proveedores: list[ProductoProveedorAsignacion] = []
     presentaciones: list[ProductoPresentacion] = []
     catalogo_producto: Optional[CatalogoProductoResumen] = None
     creado_en: datetime
@@ -394,18 +420,20 @@ class HistorialPrecio(HistorialPrecioBase):
 
 class LoteItemCreate(BaseModel):
     producto_id: UUID
-    costo_unitario: Decimal
-    precio_venta: Optional[Decimal] = None
-    cantidad: Decimal
+    costo_unitario: Decimal = Field(gt=0)
+    precio_venta: Optional[Decimal] = Field(default=None, ge=0)
+    cantidad: Decimal = Field(gt=0)
     fecha_vencimiento: Optional[datetime] = None
+    ubicacion_id: Optional[UUID] = None
 
 class LoteCreate(BaseModel):
     almacen_id: UUID
-    numero_lote: Optional[str] = None
-    items: list[LoteItemCreate]
+    numero_lote: Optional[str] = Field(default=None, max_length=50)
+    nota: Optional[str] = Field(default=None, max_length=500)
+    items: list[LoteItemCreate] = Field(min_length=1, max_length=500)
 
 class LoteUpdate(BaseModel):
-    precio_venta: Optional[Decimal] = None
+    precio_venta: Optional[Decimal] = Field(default=None, ge=0)
 
 class LoteItem(BaseModel):
     id: UUID
@@ -538,8 +566,14 @@ class TransferenciaBase(BaseModel):
     almacen_destino_id: UUID
     nota: Optional[str] = None
 
+class TransferenciaDetalleCreate(BaseModel):
+    producto_id: UUID
+    cantidad: Decimal = Field(gt=0)
+    presentacion_id: Optional[UUID] = None
+    cantidad_presentacion: Optional[Decimal] = Field(default=None, gt=0)
+
 class TransferenciaCreate(TransferenciaBase):
-    detalles: list
+    detalles: list[TransferenciaDetalleCreate] = Field(min_length=1, max_length=500)
 
 class Transferencia(TransferenciaBase):
     id: UUID
@@ -582,11 +616,11 @@ class MovimientoStockBase(BaseModel):
 class MovimientoStockCreate(BaseModel):
     producto_id: UUID
     almacen_id: UUID
-    cantidad: Decimal
+    cantidad: Decimal = Field(gt=0)
     presentacion_id: Optional[UUID] = None
-    cantidad_presentacion: Optional[Decimal] = None
-    precio_compra: Optional[Decimal] = None
-    precio_venta: Optional[Decimal] = None
+    cantidad_presentacion: Optional[Decimal] = Field(default=None, gt=0)
+    precio_compra: Optional[Decimal] = Field(default=None, ge=0)
+    precio_venta: Optional[Decimal] = Field(default=None, ge=0)
     nota: Optional[str] = None
     actualizar_precios_producto: bool = False
     crear_lote: bool = False
@@ -664,10 +698,10 @@ class EditarItemOperacion(BaseModel):
 class EntradaBulkItem(BaseModel):
     producto_id: UUID
     presentacion_id: Optional[UUID] = None
-    cantidad: Decimal
-    cantidad_presentacion: Optional[Decimal] = None
-    precio_compra: Optional[Decimal] = None
-    precio_venta: Optional[Decimal] = None
+    cantidad: Decimal = Field(gt=0)
+    cantidad_presentacion: Optional[Decimal] = Field(default=None, gt=0)
+    precio_compra: Optional[Decimal] = Field(default=None, ge=0)
+    precio_venta: Optional[Decimal] = Field(default=None, ge=0)
     nota: Optional[str] = None
     actualizar_precios: bool = False
     crear_lote: bool = False
@@ -678,12 +712,12 @@ class EntradaBulkCreate(BaseModel):
     proveedor_id: Optional[UUID] = None
     numero_factura: Optional[str] = None
     fecha: Optional[datetime] = None
-    items: list[EntradaBulkItem]
+    items: list[EntradaBulkItem] = Field(min_length=1, max_length=500)
 
 class SalidaBulkItem(BaseModel):
     producto_id: UUID
-    cantidad: Decimal
-    razon: str
+    cantidad: Decimal = Field(gt=0)
+    razon: str = Field(min_length=1, max_length=200)
     ubicacion_id: Optional[UUID] = None
 
 class SalidaBulkCreate(BaseModel):
@@ -691,7 +725,7 @@ class SalidaBulkCreate(BaseModel):
     motivo: str
     observaciones: Optional[str] = None
     proveedor_id: Optional[UUID] = None
-    items: list[SalidaBulkItem]
+    items: list[SalidaBulkItem] = Field(min_length=1, max_length=500)
 
 class OperacionBulkResponse(BaseModel):
     operacion_id: Optional[UUID] = None
@@ -795,10 +829,10 @@ class ConteoFisicoCreate(BaseModel):
 
 class ConteoFisicoDetalleUpdate(BaseModel):
     producto_id: UUID
-    cantidad_contada: Optional[Decimal] = None
+    cantidad_contada: Optional[Decimal] = Field(default=None, ge=0)
     presentacion_id: Optional[UUID] = None
-    cantidad_presentacion: Optional[Decimal] = None
-    costo_unitario: Optional[Decimal] = None
+    cantidad_presentacion: Optional[Decimal] = Field(default=None, ge=0)
+    costo_unitario: Optional[Decimal] = Field(default=None, ge=0)
     desglose_ubicaciones: Optional[dict[UUID, Decimal]] = None
 
 class ConteoFisicoGuardarLineas(BaseModel):
@@ -814,8 +848,17 @@ class ConteoFisicoDetalleItem(BaseModel):
     producto_id: UUID
     producto_nombre: str = ""
     producto_codigo: str = ""
+    producto_codigo_barras: str = ""
     producto_unidad: str = ""
+    producto_marca: Optional[str] = None
+    categoria_id: Optional[UUID] = None
+    categoria_nombre: Optional[str] = None
+    categoria_padre_id: Optional[UUID] = None
+    categoria_padre_nombre: Optional[str] = None
+    proveedor_id: Optional[UUID] = None
+    proveedor_nombre: Optional[str] = None
     ubicacion: Optional[str] = None
+    ubicacion_ids: list[UUID] = Field(default_factory=list)
     presentacion_id: Optional[UUID] = None
     presentacion_nombre_snapshot: Optional[str] = None
     factor_unidad_base_snapshot: Optional[Decimal] = None
@@ -883,7 +926,7 @@ class AjusteInventarioCreate(BaseModel):
     almacen_id: UUID
     motivo: str
     observacion: Optional[str] = None
-    items: list[AjusteInventarioItemInput]
+    items: list[AjusteInventarioItemInput] = Field(min_length=1, max_length=500)
 
 class AjusteInventarioLoteItem(BaseModel):
     lote_item_id: UUID

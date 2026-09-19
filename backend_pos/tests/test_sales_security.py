@@ -2,13 +2,20 @@ import os
 import unittest
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 os.environ.setdefault("DATABASE_URL", "postgresql://user:pass@localhost:5432/test")
 os.environ.setdefault("SECRET_KEY", "test-secret")
 
 from app.modules.sales import schemas
-from app.modules.sales.crud import _calcular_total_autoritativo
+from fastapi import HTTPException
+
+from app.modules.sales.crud import (
+    _calcular_total_autoritativo,
+    _preparar_detalles_autoritativos,
+    _resolver_precio_negociado,
+)
 from app.modules.sales import models as sales_models
 from app.modules.config.models import ConfiguracionSistema
 
@@ -41,6 +48,62 @@ class FakeDb:
 
 
 class SalesSecurityTests(unittest.TestCase):
+    def test_negotiated_price_accepts_value_above_minimum(self):
+        self.assertEqual(
+            _resolver_precio_negociado("85", "70", "Producto"),
+            Decimal("85.00"),
+        )
+
+    def test_negotiated_price_rejects_value_below_minimum(self):
+        for price in ("69.99", "-1"):
+            with self.subTest(price=price), self.assertRaises(HTTPException) as raised:
+                _resolver_precio_negociado(price, "70", "Producto")
+            self.assertEqual(raised.exception.status_code, 400)
+
+    def test_price_can_exceed_reference_sale_price(self):
+        self.assertEqual(
+            _resolver_precio_negociado("130", "70", "Producto"),
+            Decimal("130.00"),
+        )
+
+    def test_admin_can_sell_below_minimum(self):
+        self.assertEqual(
+            _resolver_precio_negociado("60", "70", "Producto", validar_minimo=False),
+            Decimal("60.00"),
+        )
+
+    def test_authoritative_sale_detail_preserves_negotiated_price(self):
+        product_id = uuid4()
+        presentation_id = uuid4()
+        detail = schemas.DetalleVentaCreate(
+            producto_id=product_id,
+            presentacion_id=presentation_id,
+            cantidad=Decimal("2"),
+            precio_unitario=Decimal("85"),
+            subtotal=Decimal("1"),
+        )
+        product = SimpleNamespace(
+            id=product_id,
+            nombre="Producto",
+            codigo="PROD-1",
+            unidad="unidad",
+        )
+        presentation = SimpleNamespace(
+            id=presentation_id,
+            nombre="Unidad",
+            factor_unidad_base=Decimal("1"),
+        )
+
+        with patch(
+            "app.modules.sales.crud._resolver_item_comercial",
+            return_value=(product, presentation, Decimal("100"), Decimal("70")),
+        ):
+            details, total = _preparar_detalles_autoritativos(None, [detail], uuid4())
+
+        self.assertEqual(details[0].precio_unitario, Decimal("85.00"))
+        self.assertEqual(details[0].subtotal, Decimal("170.00"))
+        self.assertEqual(total, Decimal("170.00"))
+
     def test_sale_total_is_recalculated_from_database_price(self):
         producto_id = uuid4()
         detalle = schemas.DetalleVentaCreate(

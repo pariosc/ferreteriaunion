@@ -36,6 +36,23 @@ class CatalogoMaestroTests(unittest.TestCase):
         self.assertNotIn('"costo"', pos_block)
         self.assertIn('"precio_venta"', pos_block)
 
+    def test_inventory_movements_and_barcode_are_tenant_scoped(self):
+        text = (ROOT / "app" / "modules" / "inventory" / "router.py").read_text(encoding="utf-8")
+        movements = text.split('@router.get("/movimientos",', 1)[1].split('# === REGISTRAR ENTRADA', 1)[0]
+        barcode = text.split('def generar_codigo_barras', 1)[1].split('@router.get("/productos/exportar")', 1)[0]
+        self.assertNotIn("elif not is_admin(current_user):", movements)
+        self.assertIn("elif not is_superadmin(current_user):", movements)
+        self.assertIn('_require_module_action(current_user, ["inventario"], "editar"', barcode)
+        self.assertIn("_assert_producto_access(current_user, producto)", barcode)
+
+    def test_private_catalog_import_validates_tenant_relations(self):
+        text = (ROOT / "app" / "modules" / "catalog" / "router.py").read_text(encoding="utf-8")
+        block = text.split('def importar_configuracion_cuenta', 1)[1].split('@router.get("/productos/plantilla")', 1)[0]
+        self.assertIn("model.cuenta_admin_id == cuenta_id", block)
+        self.assertIn("no pertenece a esta cuenta", block)
+        self.assertNotIn("'precio_venta': 'precio_venta'", block)
+        self.assertNotIn("'precio_venta_minimo': 'precio_venta_minimo'", block)
+
 
 if __name__ == "__main__":
     unittest.main()

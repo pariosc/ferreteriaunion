@@ -18,6 +18,7 @@
 }
 
 .sp-page { padding: 4px 2px 24px; }
+.sp-page.embedded .sp-head { display: none; }
 
 .sp-head { margin-bottom: 14px; }
 .sp-title {
@@ -50,6 +51,15 @@
   display: flex; align-items: center; gap: 8px;
   input { width: 80px; text-align: center; }
   em { font-style: normal; font-size: 12px; color: var(--sp-muted); }
+}
+
+.sp-clear {
+  display: inline-flex; align-items: center; gap: 5px; height: 38px; padding: 0 10px;
+  border: 1px solid var(--sp-border); border-radius: 8px; background: var(--sp-raised);
+  color: var(--sp-text2); font: inherit; font-size: 12px; font-weight: 700;
+  mat-icon { width: 16px; height: 16px; font-size: 16px; }
+  &:hover:not(:disabled) { border-color: var(--sp-primary); color: var(--sp-primary); }
+  &:disabled { opacity: .45; cursor: default; }
 }
 
 .sp-summary {
@@ -124,6 +134,7 @@
 }
 .sp-prod-name { font-weight: 600; color: var(--sp-text); }
 .sp-prod-code { font-size: 11px; color: var(--sp-muted); }
+.sp-prod-meta { margin-top: 2px; font-size: 11px; color: var(--sp-muted); }
 .sp-falt { color: var(--sp-danger); font-weight: 600; }
 .sp-strong { font-weight: 700; color: var(--sp-text); }
 .sp-qty {

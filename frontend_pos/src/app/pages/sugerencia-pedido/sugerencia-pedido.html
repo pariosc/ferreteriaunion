@@ -1,4 +1,4 @@
-<div class="sp-page">
+<div class="sp-page" [class.embedded]="embedded">
 
   <div class="sp-head">
     <div>
@@ -35,6 +35,27 @@
       </select>
     </label>
 
+    <label class="sp-field" *ngIf="yaGenerado() && grupos().length">
+      <span>Categoría</span>
+      <select [ngModel]="categoriaSel()" (ngModelChange)="categoriaSel.set($event)">
+        <option value="__todas__">Todas las categorías</option>
+        <option *ngFor="let categoria of categoriasDisponibles()" [value]="categoria.key">{{ categoria.nombre }}</option>
+      </select>
+    </label>
+
+    <label class="sp-field" *ngIf="yaGenerado() && grupos().length">
+      <span>Marca</span>
+      <select [ngModel]="marcaSel()" (ngModelChange)="marcaSel.set($event)">
+        <option value="__todas__">Todas las marcas</option>
+        <option *ngFor="let marca of marcasDisponibles()" [value]="marca">{{ marca === '__sin__' ? 'Sin marca' : marca }}</option>
+      </select>
+    </label>
+
+    <button type="button" class="sp-clear" *ngIf="yaGenerado() && grupos().length" (click)="limpiarFiltrosResultado()"
+      [disabled]="proveedorSel()==='__todos__' && categoriaSel()==='__todas__' && marcaSel()==='__todas__'">
+      <mat-icon>filter_alt_off</mat-icon> Limpiar
+    </button>
+
     <button class="btn-primary" (click)="generar()" [disabled]="loading()">
       <mat-icon>{{ loading() ? 'hourglass_empty' : 'auto_awesome' }}</mat-icon>
       {{ loading() ? 'Generando…' : 'Generar sugerencia' }}
@@ -52,6 +73,11 @@
   <div class="sp-empty" *ngIf="yaGenerado() && !grupos().length">
     <mat-icon>check_circle</mat-icon>
     <p>No hay productos en o bajo el mínimo con estos filtros.</p>
+  </div>
+
+  <div class="sp-empty" *ngIf="yaGenerado() && grupos().length && !gruposVisibles().length">
+    <mat-icon>filter_alt_off</mat-icon>
+    <p>No hay productos que coincidan con los filtros seleccionados.</p>
   </div>
 
   <div class="sp-empty sp-empty-idle" *ngIf="!yaGenerado() && !loading()">
@@ -109,10 +135,11 @@
           </tr>
         </thead>
         <tbody>
-          <tr *ngFor="let i of g.items" [class.cero]="(i.cantidad || 0) <= 0">
+          <tr *ngFor="let i of itemsVisibles(g)" [class.cero]="(i.cantidad || 0) <= 0">
             <td>
               <div class="sp-prod-name">{{ i.producto_nombre }}</div>
               <div class="sp-prod-code">{{ i.producto_codigo }}</div>
+              <div class="sp-prod-meta">{{ i.marca || 'Sin marca' }} · {{ i.categoria_nombre || 'Sin categoría' }}</div>
             </td>
             <td class="num">{{ i.stock_actual | number:'1.0-2' }} {{ i.unidad }}</td>
             <td class="num">{{ i.disponible | number:'1.0-2' }}</td>

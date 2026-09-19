@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func
 from uuid import UUID, uuid4
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fastapi import HTTPException
 
 from app.modules.sales import models, schemas
@@ -9,6 +9,7 @@ from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucurs
 from app.modules.inventory import crud as inventory_crud
 from app.modules.config.models import ConfiguracionSistema
 from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado
+from app.core.scope import is_admin
 from app.core.timezone import utc_now
 
 
@@ -104,6 +105,30 @@ def _resolver_item_comercial(db: Session, detalle: schemas.DetalleVentaCreate, s
     if not precio:
         raise HTTPException(status_code=400, detail=f"La presentación '{presentacion.nombre}' no tiene precio para esta tienda")
     return producto, presentacion, Decimal(str(precio.precio_venta)), precio.precio_minimo
+
+
+def _resolver_precio_negociado(
+    precio_solicitado,
+    precio_minimo,
+    etiqueta: str,
+    *,
+    validar_minimo: bool = True,
+) -> Decimal:
+    """Valida un precio del POS contra los límites comerciales vigentes."""
+    try:
+        solicitado = Decimal(str(precio_solicitado)).quantize(Decimal("0.01"))
+        minimo = Decimal(str(precio_minimo)).quantize(Decimal("0.01")) if precio_minimo is not None else None
+    except (InvalidOperation, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"El precio de '{etiqueta}' es inválido")
+
+    if not solicitado.is_finite() or solicitado < 0:
+        raise HTTPException(status_code=400, detail=f"El precio de '{etiqueta}' debe ser un valor válido mayor o igual a cero")
+    if validar_minimo and minimo is not None and solicitado < minimo:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El precio de '{etiqueta}' no puede ser menor a Bs {float(minimo):,.2f}",
+        )
+    return solicitado
 
 def get_cliente(db: Session, cliente_id: UUID) -> models.Cliente | None:
     return db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
@@ -347,17 +372,28 @@ def _calcular_total_autoritativo(db: Session, detalles: list[schemas.DetalleVent
     return total_bruto.quantize(Decimal("0.01")), total.quantize(Decimal("0.01"))
 
 
-def _preparar_detalles_autoritativos(db: Session, detalles: list[schemas.DetalleVentaCreate], sucursal_id: UUID) -> tuple[list[schemas.DetalleVentaCreate], Decimal]:
+def _preparar_detalles_autoritativos(
+    db: Session,
+    detalles: list[schemas.DetalleVentaCreate],
+    sucursal_id: UUID,
+    *,
+    validar_minimo: bool = True,
+) -> tuple[list[schemas.DetalleVentaCreate], Decimal]:
     detalles_autoritativos: list[schemas.DetalleVentaCreate] = []
     total_bruto = Decimal("0")
     for detalle in detalles:
-        producto, presentacion, precio_venta, _precio_minimo = _resolver_item_comercial(db, detalle, sucursal_id)
+        producto, presentacion, _precio_venta, precio_minimo = _resolver_item_comercial(db, detalle, sucursal_id)
         cantidad_presentacion = Decimal(str(detalle.cantidad_presentacion or detalle.cantidad))
         if cantidad_presentacion <= 0:
             raise HTTPException(status_code=400, detail=f"La cantidad de '{producto.nombre}' debe ser mayor a cero")
         factor = Decimal(str(presentacion.factor_unidad_base))
         cantidad_base = (cantidad_presentacion * factor).quantize(Decimal("0.000001"))
-        precio_unitario = Decimal("0") if detalle.es_componente_auto else precio_venta.quantize(Decimal("0.01"))
+        precio_unitario = Decimal("0") if detalle.es_componente_auto else _resolver_precio_negociado(
+            detalle.precio_unitario,
+            precio_minimo,
+            f"{producto.nombre} · {presentacion.nombre}",
+            validar_minimo=validar_minimo,
+        )
         subtotal = (cantidad_presentacion * precio_unitario).quantize(Decimal("0.01"))
         if not detalle.es_componente_auto:
             total_bruto += subtotal
@@ -438,7 +474,12 @@ def crear_venta(
         )
 
     detalles_autoritativos = _expandir_componentes_venta(db, venta.detalles)
-    detalles_autoritativos, total_bruto = _preparar_detalles_autoritativos(db, detalles_autoritativos, venta.sucursal_id)
+    detalles_autoritativos, total_bruto = _preparar_detalles_autoritativos(
+        db,
+        detalles_autoritativos,
+        venta.sucursal_id,
+        validar_minimo=not is_admin(sesion.usuario),
+    )
     descuento = Decimal(str(venta.descuento or 0)).quantize(Decimal("0.01"))
     if descuento < 0:
         raise HTTPException(status_code=400, detail="El descuento no puede ser negativo")

@@ -12,6 +12,37 @@ export interface CuentaAdminResumen {
   usuarios: number;
   sucursales: number;
   almacenes: number;
+  dueno?: DuenoCuenta | null;
+}
+
+export interface DuenoCuenta {
+  id: string;
+  nombre_usuario: string;
+  nombre_completo?: string | null;
+  correo: string;
+  telefono?: string | null;
+  esta_activo: boolean;
+  debe_cambiar_password: boolean;
+}
+
+export interface DuenoCuentaCreate {
+  nombre_usuario: string;
+  nombre_completo: string;
+  correo: string;
+  telefono?: string;
+}
+
+export interface CuentaAdminConDuenoCreate {
+  nombre: string;
+  codigo: string;
+  esta_activo: boolean;
+  dueno: DuenoCuentaCreate;
+}
+
+export interface CuentaAdminConDuenoResponse {
+  cuenta: CuentaAdminResumen;
+  dueno: DuenoCuenta;
+  temp_password: string;
 }
 
 export interface SesionUsuario {
@@ -52,6 +83,8 @@ export interface CatalogoProductoGlobal {
   codigo?: string | null;
   nombre: string;
   marca?: string | null;
+  proveedor_global_id?: string | null;
+  proveedor_global_nombre?: string | null;
   descripcion?: string | null;
   codigo_barras_global?: string | null;
   imagen_url?: string | null;
@@ -59,6 +92,28 @@ export interface CatalogoProductoGlobal {
   esta_activo: boolean;
   total_vinculos: number;
   fusionado_en_id?: string | null;
+  categoria_global_id?: string | null;
+  categoria_global_nombre?: string | null;
+  categoria_global_padre_id?: string | null;
+  categoria_global_padre_nombre?: string | null;
+}
+
+export interface CategoriaGlobal {
+  id: string;
+  codigo: string;
+  nombre: string;
+  padre_id?: string | null;
+  nivel: number;
+  esta_activa: boolean;
+  orden_visual: number;
+  color_pastel?: string | null;
+}
+
+export interface ProveedorGlobal {
+  id: string;
+  codigo: string;
+  nombre: string;
+  esta_activo: boolean;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -90,6 +145,24 @@ export class SuperadminService {
     return this.http.post<CuentaAdminResumen>(`${this.apiUrl}/cuentas-admin`, data).pipe(tap(() => this.clearOverviewCache()));
   }
 
+  createCuentaAdminConDueno(data: CuentaAdminConDuenoCreate): Observable<CuentaAdminConDuenoResponse> {
+    return this.http.post<CuentaAdminConDuenoResponse>(`${this.apiUrl}/cuentas-admin/con-dueno`, data).pipe(
+      tap(() => this.clearOverviewCache())
+    );
+  }
+
+  createDuenoCuenta(cuentaId: string, data: DuenoCuentaCreate): Observable<{ cuenta_id: string; dueno: DuenoCuenta; temp_password: string }> {
+    return this.http.post<{ cuenta_id: string; dueno: DuenoCuenta; temp_password: string }>(`${this.apiUrl}/cuentas-admin/${cuentaId}/dueno`, data).pipe(
+      tap(() => this.clearOverviewCache())
+    );
+  }
+
+  updateDuenoCuenta(cuentaId: string, data: Partial<DuenoCuentaCreate>): Observable<DuenoCuenta> {
+    return this.http.put<DuenoCuenta>(`${this.apiUrl}/cuentas-admin/${cuentaId}/dueno`, data).pipe(
+      tap(() => this.clearOverviewCache())
+    );
+  }
+
   updateCuentaAdmin(id: string, data: Partial<{ nombre: string; codigo: string; esta_activo: boolean }>): Observable<CuentaAdminResumen> {
     return this.http.put<CuentaAdminResumen>(`${this.apiUrl}/cuentas-admin/${id}`, data).pipe(tap(() => this.clearOverviewCache()));
   }
@@ -116,6 +189,64 @@ export class SuperadminService {
   importarCatalogo(file: File): Observable<{ creados: number; actualizados: number; total_errores: number; errores: string[] }> {
     const form = new FormData(); form.append('file', file);
     return this.http.post<any>('/catalog/productos/importar', form);
+  }
+
+  getCategoriasGlobales(incluirInactivas = false): Observable<CategoriaGlobal[]> {
+    return this.http.get<CategoriaGlobal[]>('/catalog/categorias-globales', { params: { incluir_inactivas: incluirInactivas } });
+  }
+
+  createCategoriaGlobal(data: Partial<CategoriaGlobal>): Observable<CategoriaGlobal> {
+    return this.http.post<CategoriaGlobal>('/catalog/categorias-globales', data);
+  }
+
+  updateCategoriaGlobal(id: string, data: Partial<CategoriaGlobal>): Observable<CategoriaGlobal> {
+    return this.http.put<CategoriaGlobal>(`/catalog/categorias-globales/${id}`, data);
+  }
+
+  descargarPlantillaCategoriasGlobales(): Observable<Blob> {
+    return this.http.get('/catalog/categorias-globales/plantilla', { responseType: 'blob' });
+  }
+
+  exportarCategoriasGlobales(): Observable<Blob> {
+    return this.http.get('/catalog/categorias-globales/exportar', { responseType: 'blob' });
+  }
+
+  exportarCatalogoProductos(): Observable<Blob> {
+    return this.http.get('/catalog/productos/exportar', { responseType: 'blob' });
+  }
+
+  importarCategoriasGlobales(file: File): Observable<{ creadas: number; actualizadas: number; total_errores: number; errores: string[] }> {
+    const form = new FormData(); form.append('file', file);
+    return this.http.post<any>('/catalog/categorias-globales/importar', form);
+  }
+
+  sincronizarCategoriasGlobales(data: { cuenta_admin_id?: string | null; solo_sin_clasificar?: boolean; aplicar?: boolean } = {}): Observable<{ revisados: number; asignados: number; categorias_locales_creadas: number; excepciones: number; sin_clasificacion: number; conflictos: string[] }> {
+    return this.http.post<any>('/catalog/categorias-globales/sincronizar', { solo_sin_clasificar: true, aplicar: true, ...data });
+  }
+
+  getProveedoresGlobales(incluirInactivos = false): Observable<ProveedorGlobal[]> {
+    return this.http.get<ProveedorGlobal[]>('/catalog/proveedores-globales', { params: { incluir_inactivos: incluirInactivos } });
+  }
+
+  createProveedorGlobal(data: Partial<ProveedorGlobal>): Observable<ProveedorGlobal> {
+    return this.http.post<ProveedorGlobal>('/catalog/proveedores-globales', data);
+  }
+
+  updateProveedorGlobal(id: string, data: Partial<ProveedorGlobal>): Observable<ProveedorGlobal> {
+    return this.http.put<ProveedorGlobal>(`/catalog/proveedores-globales/${id}`, data);
+  }
+
+  descargarPlantillaProveedoresGlobales(): Observable<Blob> {
+    return this.http.get('/catalog/proveedores-globales/plantilla', { responseType: 'blob' });
+  }
+
+  exportarProveedoresGlobales(): Observable<Blob> {
+    return this.http.get('/catalog/proveedores-globales/exportar', { responseType: 'blob' });
+  }
+
+  importarProveedoresGlobales(file: File): Observable<{ creados: number; actualizados: number; total_errores: number; errores: string[] }> {
+    const form = new FormData(); form.append('file', file);
+    return this.http.post<any>('/catalog/proveedores-globales/importar', form);
   }
 
   fusionarCatalogoProductos(origenId: string, destinoId: string): Observable<{ fusionados: number }> {
@@ -172,8 +303,11 @@ export class SuperadminService {
     return this.http.put<ConfiguracionSeguridad>(`${this.apiUrl}/seguridad/config`, data);
   }
 
-  recuperarAcceso(username: string): Observable<{ username: string; temp_password: string; mensaje: string }> {
-    return this.http.post<{ username: string; temp_password: string; mensaje: string }>(`${this.apiUrl}/seguridad/recovery`, { username });
+  recuperarAcceso(username: string, confirmarDueno = false): Observable<{ username: string; temp_password: string; mensaje: string }> {
+    return this.http.post<{ username: string; temp_password: string; mensaje: string }>(`${this.apiUrl}/seguridad/recovery`, {
+      username,
+      confirmar_dueno: confirmarDueno,
+    });
   }
 
   obtenerEstado2FA(): Observable<{ habilitado: boolean }> {

@@ -1,27 +1,29 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 import io
 import json
 import secrets
 from collections import defaultdict
 from typing import Optional, List, Dict, Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pyotp
 import qrcode
 import qrcode.image.svg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.audit import LogAuditoria, get_current_ip
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_superadmin, is_superadmin
-from app.core.security import get_password_hash, reset_password_temporarily, verify_totp_or_backup_code
+from app.core.security import generate_temporary_password, get_password_hash, reset_password_temporarily, verify_totp_or_backup_code
 from app.core.security_policy import invalidar_sesiones_usuario, normalizar_whitelist
 from app.core.timezone import local_day_to_utc_range, utc_to_local_iso
-from app.modules.auth.models import CuentaAdmin, Usuario
+from app.modules.auth.models import CuentaAdmin, Rol, Usuario
 from app.modules.config.models import ConfiguracionSistema
 from app.modules.interadmin.models import TransferenciaInteradmin
 from app.modules.inventory.models import Almacen, Sucursal
@@ -88,6 +90,59 @@ class CuentaAdminUpdate(BaseModel):
     esta_activo: Optional[bool] = None
 
 
+class DuenoCuentaRequest(BaseModel):
+    nombre_usuario: str = Field(min_length=3, max_length=50)
+    nombre_completo: str = Field(min_length=2, max_length=150)
+    correo: str = Field(min_length=5, max_length=120)
+    telefono: Optional[str] = Field(default=None, max_length=20)
+
+    @field_validator("nombre_usuario", "nombre_completo", "correo", "telefono")
+    @classmethod
+    def limpiar_texto(cls, value: Optional[str]):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("nombre_usuario", "nombre_completo")
+    @classmethod
+    def validar_obligatorio(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Campo obligatorio")
+        return value
+
+    @field_validator("correo")
+    @classmethod
+    def validar_correo(cls, value: str) -> str:
+        value = value.lower()
+        if "@" not in value or value.startswith("@") or value.endswith("@"):
+            raise ValueError("Correo inválido")
+        return value
+
+
+class DuenoCuentaUpdate(BaseModel):
+    nombre_usuario: Optional[str] = Field(default=None, min_length=3, max_length=50)
+    nombre_completo: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    correo: Optional[str] = Field(default=None, min_length=5, max_length=120)
+    telefono: Optional[str] = Field(default=None, max_length=20)
+
+    @field_validator("nombre_usuario", "nombre_completo", "correo", "telefono")
+    @classmethod
+    def limpiar_texto(cls, value: Optional[str]):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("correo")
+    @classmethod
+    def validar_correo(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        value = value.lower()
+        if "@" not in value or value.startswith("@") or value.endswith("@"):
+            raise ValueError("Correo inválido")
+        return value
+
+
+class CuentaAdminConDuenoRequest(CuentaAdminRequest):
+    dueno: DuenoCuentaRequest
+
+
 def _backup_config(db: Session) -> dict[str, str]:
     keys = [
         "BACKUP_AUTOMATICO_ENABLED",
@@ -137,7 +192,21 @@ def _security_config_response(data: dict, client_host: str | None = None) -> dic
     return response
 
 
-def _cuenta_response(cuenta: CuentaAdmin, counts: dict[str, dict[UUID, int]] | None = None) -> dict:
+def _dueno_response(usuario: Usuario | None) -> dict | None:
+    if not usuario:
+        return None
+    return {
+        "id": str(usuario.id),
+        "nombre_usuario": usuario.nombre_usuario,
+        "nombre_completo": usuario.nombre_completo,
+        "correo": usuario.correo,
+        "telefono": usuario.telefono,
+        "esta_activo": usuario.esta_activo,
+        "debe_cambiar_password": usuario.debe_cambiar_password,
+    }
+
+
+def _cuenta_response(cuenta: CuentaAdmin, counts: dict[str, Any] | None = None) -> dict:
     counts = counts or {}
     usuarios = counts.get("usuarios", {}).get(cuenta.id, 0)
     sucursales = counts.get("sucursales", {}).get(cuenta.id, 0)
@@ -151,12 +220,13 @@ def _cuenta_response(cuenta: CuentaAdmin, counts: dict[str, dict[UUID, int]] | N
         "usuarios": usuarios,
         "sucursales": sucursales,
         "almacenes": almacenes,
+        "dueno": _dueno_response(counts.get("duenos", {}).get(cuenta.id)),
     }
 
 
-def _cuenta_counts(db: Session, cuenta_ids: list[UUID]) -> dict[str, dict[UUID, int]]:
+def _cuenta_counts(db: Session, cuenta_ids: list[UUID]) -> dict[str, Any]:
     if not cuenta_ids:
-        return {"usuarios": {}, "sucursales": {}, "almacenes": {}}
+        return {"usuarios": {}, "sucursales": {}, "almacenes": {}, "duenos": {}}
     usuarios = dict(
         db.query(Usuario.cuenta_admin_id, func.count(Usuario.id))
         .filter(Usuario.cuenta_admin_id.in_(cuenta_ids))
@@ -175,7 +245,54 @@ def _cuenta_counts(db: Session, cuenta_ids: list[UUID]) -> dict[str, dict[UUID, 
         .group_by(Almacen.cuenta_admin_id)
         .all()
     )
-    return {"usuarios": usuarios, "sucursales": sucursales, "almacenes": almacenes}
+    duenos = {
+        usuario.cuenta_admin_id: usuario
+        for usuario in db.query(Usuario).filter(
+            Usuario.cuenta_admin_id.in_(cuenta_ids),
+            Usuario.es_dueno == True,
+        ).all()
+    }
+    return {"usuarios": usuarios, "sucursales": sucursales, "almacenes": almacenes, "duenos": duenos}
+
+
+def _crear_dueno_cuenta(db: Session, cuenta: CuentaAdmin, data: DuenoCuentaRequest) -> tuple[Usuario, str]:
+    dueno_existente = db.query(Usuario).filter(
+        Usuario.cuenta_admin_id == cuenta.id,
+        Usuario.es_dueno == True,
+    ).first()
+    if dueno_existente:
+        raise HTTPException(status_code=400, detail="La cuenta administradora ya tiene un admin dueño")
+
+    nombre_usuario = data.nombre_usuario.strip()
+    correo = data.correo.strip().lower()
+    duplicado = db.query(Usuario).filter(or_(
+        func.lower(Usuario.nombre_usuario) == nombre_usuario.lower(),
+        func.lower(Usuario.correo) == correo,
+    )).first()
+    if duplicado:
+        raise HTTPException(status_code=400, detail="El usuario o correo del dueño ya existe")
+
+    rol_admin = db.query(Rol).filter(func.lower(Rol.nombre) == "admin").first()
+    if not rol_admin:
+        raise HTTPException(status_code=500, detail="No existe el rol administrador")
+
+    temp_password = generate_temporary_password()
+    usuario = Usuario(
+        nombre_usuario=nombre_usuario,
+        nombre_completo=data.nombre_completo.strip(),
+        correo=correo,
+        telefono=data.telefono or None,
+        password_hash=get_password_hash(temp_password),
+        rol_id=rol_admin.id,
+        cuenta_admin_id=cuenta.id,
+        sucursal_id=None,
+        esta_activo=True,
+        es_dueno=True,
+        debe_cambiar_password=True,
+    )
+    db.add(usuario)
+    db.flush()
+    return usuario, temp_password
 
 
 @router.get("/inicio")
@@ -191,12 +308,28 @@ def inicio_superadmin(
     ).scalar() or 0
     backup = _backup_config(db)
     last_status = backup.get("BACKUP_AUTOMATICO_LAST_STATUS") or None
+    backup_enabled = backup.get("BACKUP_AUTOMATICO_ENABLED", "false").lower() == "true"
+    last_run_at = backup.get("BACKUP_AUTOMATICO_LAST_RUN_AT") or None
+    backup_stale = backup_enabled and not last_run_at
+    if backup_enabled and last_run_at:
+        try:
+            parsed = datetime.fromisoformat(last_run_at)
+            bolivia_tz = ZoneInfo("America/La_Paz")
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=bolivia_tz)
+            backup_stale = datetime.now(bolivia_tz) - parsed.astimezone(bolivia_tz) > timedelta(hours=26)
+        except ValueError:
+            backup_stale = True
     alertas = []
     if transferencias_pendientes:
         alertas.append({"tipo": "transferencias", "nivel": "warning", "mensaje": f"{transferencias_pendientes} transferencias requieren revisión"})
     if last_status == "error":
         alertas.append({"tipo": "backup", "nivel": "critical", "mensaje": backup.get("BACKUP_AUTOMATICO_LAST_ERROR") or "Último backup con error"})
-    if not (backup.get("BACKUP_AUTOMATICO_ENABLED", "false").lower() == "true"):
+    elif last_status == "partial":
+        alertas.append({"tipo": "backup", "nivel": "warning", "mensaje": backup.get("BACKUP_AUTOMATICO_LAST_ERROR") or "Backup local correcto; falló la copia externa"})
+    if backup_stale:
+        alertas.append({"tipo": "backup", "nivel": "critical", "mensaje": "No existe un backup reciente dentro de las últimas 26 horas"})
+    if not backup_enabled:
         alertas.append({"tipo": "backup", "nivel": "warning", "mensaje": "Backup automático desactivado"})
     return {
         "admins_activos": admins_activos,
@@ -205,9 +338,9 @@ def inicio_superadmin(
         "alertas_criticas": len([a for a in alertas if a["nivel"] == "critical"]),
         "alertas": alertas,
         "ultimo_backup": {
-            "enabled": backup.get("BACKUP_AUTOMATICO_ENABLED", "false").lower() == "true",
+            "enabled": backup_enabled,
             "directory": backup.get("BACKUP_AUTOMATICO_DIRECTORY") or None,
-            "last_run_at": backup.get("BACKUP_AUTOMATICO_LAST_RUN_AT") or None,
+            "last_run_at": last_run_at,
             "last_status": last_status,
             "last_error": backup.get("BACKUP_AUTOMATICO_LAST_ERROR") or None,
         },
@@ -238,6 +371,169 @@ def crear_cuenta_admin(data: CuentaAdminRequest, db: Session = Depends(get_db), 
     db.refresh(cuenta)
     counts = _cuenta_counts(db, [cuenta.id])
     return _cuenta_response(cuenta, counts)
+
+
+@router.post("/cuentas-admin/con-dueno", status_code=status.HTTP_201_CREATED)
+def crear_cuenta_admin_con_dueno(
+    data: CuentaAdminConDuenoRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Crea la cuenta y su primer administrador en una sola transacción."""
+    assert_superadmin(current_user)
+    nombre = data.nombre.strip()
+    codigo = data.codigo.strip().lower()
+    if not nombre or not codigo:
+        raise HTTPException(status_code=400, detail="Nombre y código son obligatorios")
+    if db.query(CuentaAdmin).filter(func.lower(CuentaAdmin.codigo) == codigo).first():
+        raise HTTPException(status_code=400, detail="El código ya existe")
+
+    try:
+        cuenta = CuentaAdmin(nombre=nombre, codigo=codigo, esta_activo=data.esta_activo)
+        db.add(cuenta)
+        db.flush()
+        dueno, temp_password = _crear_dueno_cuenta(db, cuenta, data.dueno)
+        db.add(LogAuditoria(
+            usuario_id=str(current_user.id),
+            accion="CREATE",
+            tabla_afectada="cuentas_admin",
+            registro_id=str(cuenta.id),
+            datos_nuevos={
+                "evento": "cuenta_admin_con_dueno_creada",
+                "codigo": cuenta.codigo,
+                "dueno_id": str(dueno.id),
+                "dueno_usuario": dueno.nombre_usuario,
+            },
+            ip_origen=(request.client.host if request.client else None) or get_current_ip(),
+        ))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="El código, usuario o correo ya existe")
+
+    db.refresh(cuenta)
+    db.refresh(dueno)
+    counts = _cuenta_counts(db, [cuenta.id])
+    return {
+        "cuenta": _cuenta_response(cuenta, counts),
+        "dueno": _dueno_response(dueno),
+        "temp_password": temp_password,
+    }
+
+
+@router.post("/cuentas-admin/{cuenta_id}/dueno", status_code=status.HTTP_201_CREATED)
+def crear_dueno_cuenta_existente(
+    cuenta_id: UUID,
+    data: DuenoCuentaRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Repara una cuenta existente que todavía no tiene administrador dueño."""
+    assert_superadmin(current_user)
+    cuenta = db.query(CuentaAdmin).filter(CuentaAdmin.id == cuenta_id).first()
+    if not cuenta:
+        raise HTTPException(status_code=404, detail="Cuenta admin no encontrada")
+
+    try:
+        dueno, temp_password = _crear_dueno_cuenta(db, cuenta, data)
+        db.add(LogAuditoria(
+            usuario_id=str(current_user.id),
+            accion="CREATE",
+            tabla_afectada="usuarios",
+            registro_id=str(dueno.id),
+            datos_nuevos={
+                "evento": "admin_dueno_creado",
+                "cuenta_admin_id": str(cuenta.id),
+                "dueno_usuario": dueno.nombre_usuario,
+            },
+            ip_origen=(request.client.host if request.client else None) or get_current_ip(),
+        ))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="El usuario o correo del dueño ya existe")
+
+    db.refresh(dueno)
+    return {
+        "cuenta_id": str(cuenta.id),
+        "dueno": _dueno_response(dueno),
+        "temp_password": temp_password,
+    }
+
+
+@router.put("/cuentas-admin/{cuenta_id}/dueno")
+def actualizar_dueno_cuenta(
+    cuenta_id: UUID,
+    data: DuenoCuentaUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Edita usuario/correo/nombre/teléfono del admin dueño; no toca contraseña ni estado."""
+    assert_superadmin(current_user)
+    cuenta = db.query(CuentaAdmin).filter(CuentaAdmin.id == cuenta_id).first()
+    if not cuenta:
+        raise HTTPException(status_code=404, detail="Cuenta admin no encontrada")
+    dueno = db.query(Usuario).filter(
+        Usuario.cuenta_admin_id == cuenta_id,
+        Usuario.es_dueno == True,
+    ).first()
+    if not dueno:
+        raise HTTPException(status_code=404, detail="La cuenta todavía no tiene un administrador dueño")
+
+    values = data.model_dump(exclude_unset=True)
+    for key in ("nombre_usuario", "nombre_completo", "correo"):
+        if key in values and not values[key]:
+            raise HTTPException(status_code=400, detail="Campo obligatorio")
+
+    nombre_usuario = values.get("nombre_usuario", dueno.nombre_usuario)
+    correo = values.get("correo", dueno.correo)
+    duplicado = db.query(Usuario.id).filter(
+        Usuario.id != dueno.id,
+        or_(
+            func.lower(Usuario.nombre_usuario) == nombre_usuario.lower(),
+            func.lower(Usuario.correo) == correo.lower(),
+        ),
+    ).first()
+    if duplicado:
+        raise HTTPException(status_code=400, detail="El usuario o correo ya está en uso por otra cuenta")
+
+    if "nombre_usuario" in values:
+        dueno.nombre_usuario = nombre_usuario
+    if "correo" in values:
+        dueno.correo = correo
+    if "nombre_completo" in values:
+        dueno.nombre_completo = values["nombre_completo"]
+    if "telefono" in values:
+        dueno.telefono = values["telefono"] or None
+
+    db.add(LogAuditoria(
+        usuario_id=str(current_user.id),
+        accion="UPDATE",
+        tabla_afectada="usuarios",
+        registro_id=str(dueno.id),
+        datos_nuevos={
+            "evento": "admin_dueno_actualizado",
+            "cuenta_admin_id": str(cuenta.id),
+            "campos": list(values.keys()),
+        },
+        ip_origen=(request.client.host if request.client else None) or get_current_ip(),
+    ))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="El usuario o correo ya está en uso por otra cuenta")
+    db.refresh(dueno)
+    return _dueno_response(dueno)
 
 
 @router.put("/cuentas-admin/{cuenta_id}")

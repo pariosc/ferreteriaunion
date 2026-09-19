@@ -30,7 +30,7 @@ from app.core.database import SessionLocal
 from app.core.security import create_access_token, get_password_hash
 from app.core.seed import seed_permisos
 from app.modules.auth.models import CuentaAdmin, Permiso, Rol, Usuario
-from app.modules.catalog.models import CatalogoProducto
+from app.modules.catalog.models import CatalogoProducto, ProveedorGlobal
 from app.modules.inventory import models as inv_models
 from app.modules.inventory.image_storage import cleanup_unreferenced_images
 
@@ -671,12 +671,164 @@ class CatalogoMaestroE2ETests(unittest.TestCase):
         self.assertEqual(self._list(headers=self.h_noperm).status_code, 403)
         self.summary["guardas"] = "sin token 401/403; no-admin 403 (assert_admin)"
 
+    def test_18_disponibles_excluye_vinculados_y_descartados(self):
+        libre = self._mk_catalogo(nombre=f"{self.prefix} Libre", creado_por_cuenta_id=self.cuenta_a.id)
+        vinculado = self._mk_catalogo(nombre=f"{self.prefix} YaVinculado", creado_por_cuenta_id=self.cuenta_a.id)
+        self._mk_producto(self.cuenta_a, "VINC", catalogo_id=vinculado.id)
+        self.db.commit()
+
+        body_a = self.client.get(f"/catalog/productos/disponibles?q={self.prefix}&limit=500", headers=self.h_a).json()
+        self.assertIsNotNone(self._find(body_a, libre.id))
+        self.assertIsNone(self._find(body_a, vinculado.id), "un catálogo ya vinculado en esta cuenta no debe ofrecerse de nuevo")
+
+        # Descartar oculta del listado de disponibles, pero no afecta a otras cuentas.
+        res = self.client.post("/catalog/productos/descartar", headers=self.h_a,
+                                json={"catalogo_producto_ids": [str(libre.id)]})
+        self.assertEqual(res.status_code, 204, res.text)
+        body_a2 = self.client.get(f"/catalog/productos/disponibles?q={self.prefix}&limit=500", headers=self.h_a).json()
+        self.assertIsNone(self._find(body_a2, libre.id))
+        body_b = self.client.get(f"/catalog/productos/disponibles?q={self.prefix}&limit=500", headers=self.h_b).json()
+        self.assertIsNotNone(self._find(body_b, libre.id), "el descarte es por cuenta, no global")
+
+        descartados = self.client.get("/catalog/productos/descartados", headers=self.h_a).json()
+        self.assertTrue(any(d["catalogo_producto_id"] == str(libre.id) for d in descartados))
+
+        # Deshacer el descarte lo vuelve a ofrecer.
+        undo = self.client.request("DELETE", f"/catalog/productos/descartados/{libre.id}", headers=self.h_a)
+        self.assertEqual(undo.status_code, 204, undo.text)
+        body_a3 = self.client.get(f"/catalog/productos/disponibles?q={self.prefix}&limit=500", headers=self.h_a).json()
+        self.assertIsNotNone(self._find(body_a3, libre.id))
+        self.summary["disponibles"] = "excluye vinculados; descarte es por cuenta y se puede deshacer"
+
+    def test_19_traer_crea_producto_local_desactivado(self):
+        cat = self._mk_catalogo(nombre=f"{self.prefix} ParaTraer", marca="ACME",
+                                creado_por_cuenta_id=self.cuenta_a.id)
+        self.db.commit()
+
+        res = self.client.post("/catalog/productos/traer", headers=self.h_a,
+                                json={"catalogo_producto_ids": [str(cat.id)]})
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["creados"], 1)
+        self.assertEqual(body["omitidos"], 0)
+
+        self.db.expire_all()
+        nuevo = self.db.query(inv_models.Producto).filter(
+            inv_models.Producto.cuenta_admin_id == self.cuenta_a.id,
+            inv_models.Producto.catalogo_producto_id == cat.id,
+        ).first()
+        self.assertIsNotNone(nuevo, "traer debe crear el producto local")
+        self.created["productos"].append(nuevo.id)
+        self.assertFalse(nuevo.esta_activo, "debe nacer desactivado para completarlo antes de vender")
+        self.assertEqual(nuevo.nombre, cat.nombre)
+        self.assertEqual(nuevo.marca, "ACME")
+        self.assertEqual(float(nuevo.precio_compra), 0.0)
+        self.assertEqual(float(nuevo.precio_venta), 0.0)
+
+        # Repetir el mismo catálogo no duplica: se cuenta como omitido.
+        res2 = self.client.post("/catalog/productos/traer", headers=self.h_a,
+                                json={"catalogo_producto_ids": [str(cat.id)]})
+        self.assertEqual(res2.status_code, 200, res2.text)
+        self.assertEqual(res2.json()["creados"], 0)
+        self.assertEqual(res2.json()["omitidos"], 1)
+        self.summary["traer"] = "crea producto local desactivado; repetir el mismo catálogo se omite"
+
+    def test_20_traer_preselecciona_proveedor_por_nombre(self):
+        proveedor_global = ProveedorGlobal(codigo=f"{self.prefix}-PG", nombre=f"{self.prefix} Distribuidora", esta_activo=True)
+        self.db.add(proveedor_global)
+        self.db.flush()
+        proveedor_local = inv_models.Proveedor(
+            cuenta_admin_id=self.cuenta_a.id, nombre=f"{self.prefix} Distribuidora", esta_activo=True,
+        )
+        self.db.add(proveedor_local)
+        self.db.flush()
+        cat = self._mk_catalogo(nombre=f"{self.prefix} ConProveedor", creado_por_cuenta_id=self.cuenta_a.id)
+        cat.proveedor_global_id = proveedor_global.id
+        self.db.commit()
+
+        res = self.client.post("/catalog/productos/traer", headers=self.h_a,
+                                json={"catalogo_producto_ids": [str(cat.id)]})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["creados"], 1)
+
+        self.db.expire_all()
+        nuevo = self.db.query(inv_models.Producto).filter(
+            inv_models.Producto.cuenta_admin_id == self.cuenta_a.id,
+            inv_models.Producto.catalogo_producto_id == cat.id,
+        ).first()
+        self.assertIsNotNone(nuevo)
+        self.created["productos"].append(nuevo.id)
+        self.assertEqual(nuevo.proveedor_id, proveedor_local.id, "coincide por nombre -> se preselecciona sin click extra")
+        relacion = self.db.query(inv_models.ProductoProveedor).filter_by(
+            producto_id=nuevo.id, proveedor_id=proveedor_local.id,
+        ).first()
+        self.assertIsNotNone(relacion)
+        self.assertTrue(relacion.es_principal)
+        self.summary["traer_proveedor"] = "proveedor local con mismo nombre queda preseleccionado como principal"
+
+    def test_21_traer_crea_proveedor_local_si_no_existe(self):
+        proveedor_global = ProveedorGlobal(codigo=f"{self.prefix}-PG2", nombre=f"{self.prefix} Mayorista Nuevo", esta_activo=True)
+        self.db.add(proveedor_global)
+        self.db.flush()
+        cat = self._mk_catalogo(nombre=f"{self.prefix} SinProveedorLocal", creado_por_cuenta_id=self.cuenta_a.id)
+        cat.proveedor_global_id = proveedor_global.id
+        self.db.commit()
+
+        self.assertIsNone(
+            self.db.query(inv_models.Proveedor).filter(
+                inv_models.Proveedor.cuenta_admin_id == self.cuenta_a.id,
+                inv_models.Proveedor.nombre == proveedor_global.nombre,
+            ).first(),
+            "precondición: todavía no existe ese proveedor en la cuenta",
+        )
+
+        res = self.client.post("/catalog/productos/traer", headers=self.h_a,
+                                json={"catalogo_producto_ids": [str(cat.id)]})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["creados"], 1)
+
+        self.db.expire_all()
+        proveedor_creado = self.db.query(inv_models.Proveedor).filter(
+            inv_models.Proveedor.cuenta_admin_id == self.cuenta_a.id,
+            inv_models.Proveedor.nombre == proveedor_global.nombre,
+        ).first()
+        self.assertIsNotNone(proveedor_creado, "debe autocrearse el proveedor local, igual que la categoría")
+        self.assertTrue(proveedor_creado.esta_activo)
+
+        nuevo = self.db.query(inv_models.Producto).filter(
+            inv_models.Producto.cuenta_admin_id == self.cuenta_a.id,
+            inv_models.Producto.catalogo_producto_id == cat.id,
+        ).first()
+        self.created["productos"].append(nuevo.id)
+        self.assertEqual(nuevo.proveedor_id, proveedor_creado.id)
+
+        # Traer un segundo producto con el mismo proveedor referencial no duplica el proveedor.
+        cat2 = self._mk_catalogo(nombre=f"{self.prefix} SinProveedorLocal2", creado_por_cuenta_id=self.cuenta_a.id)
+        cat2.proveedor_global_id = proveedor_global.id
+        self.db.commit()
+        res2 = self.client.post("/catalog/productos/traer", headers=self.h_a,
+                                json={"catalogo_producto_ids": [str(cat2.id)]})
+        self.assertEqual(res2.status_code, 200, res2.text)
+        nuevo2 = self.db.query(inv_models.Producto).filter(
+            inv_models.Producto.cuenta_admin_id == self.cuenta_a.id,
+            inv_models.Producto.catalogo_producto_id == cat2.id,
+        ).first()
+        self.created["productos"].append(nuevo2.id)
+        self.assertEqual(nuevo2.proveedor_id, proveedor_creado.id, "reutiliza el proveedor recién creado, no duplica")
+        total = self.db.query(inv_models.Proveedor).filter(
+            inv_models.Proveedor.cuenta_admin_id == self.cuenta_a.id,
+            inv_models.Proveedor.nombre == proveedor_global.nombre,
+        ).count()
+        self.assertEqual(total, 1)
+        self.summary["traer_proveedor_autocreado"] = "proveedor local se autocrea y se reutiliza sin duplicar"
+
     # ---------- cleanup ----------
 
     def _cleanup(self):
         self.db.rollback()
         prod_ids = self.created["productos"] or ["00000000-0000-0000-0000-000000000000"]
         cat_ids = self.created["catalogos"] or ["00000000-0000-0000-0000-000000000000"]
+        cuenta_ids = self.created["cuentas"] or ["00000000-0000-0000-0000-000000000000"]
 
         self.db.query(inv_models.ProductoPresentacion).filter(
             inv_models.ProductoPresentacion.producto_id.in_(prod_ids)).delete(synchronize_session=False)
@@ -684,6 +836,10 @@ class CatalogoMaestroE2ETests(unittest.TestCase):
             inv_models.Producto.id.in_(prod_ids)).delete(synchronize_session=False)
         # también cualquier producto huérfano creado por el import (por prefijo de código)
         self.db.execute(text("DELETE FROM productos WHERE codigo LIKE :p"), {"p": f"{self.prefix}%"})
+
+        # Proveedores locales creados por test_20 (recién ahora que ningún producto los referencia).
+        self.db.execute(text("DELETE FROM proveedores WHERE cuenta_admin_id IN :cu"), {"cu": tuple(cuenta_ids)})
+        self.db.execute(text("DELETE FROM proveedores_globales WHERE nombre LIKE :p"), {"p": f"{self.prefix}%"})
 
         # catálogos: primero soltar la auto-referencia de fusión, luego borrar por id + prefijo
         self.db.execute(text(

@@ -17,9 +17,14 @@ Politica aplicada:
 - No se suben archivos repetidos para cada periodo. Una copia puede cubrir
   simultaneamente el respaldo diario, semanal y mensual.
 
+La subida a Drive usa rclone (no una app OAuth propia): no hace falta crear
+ningun proyecto en Google Cloud Console ni publicar una pantalla de
+consentimiento. rclone ya tiene su propia app registrada, asi que el login de
+Google nunca pasa por Google Cloud Console.
 
-PASO 1. CREAR LA CUENTA GRATUITA
---------------------------------
+
+PASO 1. CREAR LA CUENTA GRATUITA (OPCIONAL PERO RECOMENDADO)
+-------------------------------------------------------------
 
 1. Crear una cuenta Gmail dedicada, por ejemplo:
    backups.ferreteria@gmail.com
@@ -27,67 +32,36 @@ PASO 1. CREAR LA CUENTA GRATUITA
 3. Activar la verificacion en dos pasos de Google.
 4. Guardar la cuenta y su recuperacion en el gestor de contraseñas de la empresa.
 
-No usar una cuenta de servicio de Google Cloud. Para el plan gratuito se conecta
-una cuenta Gmail normal mediante OAuth.
+Puede usarse tambien una cuenta Gmail existente, pero una cuenta dedicada
+evita mezclar los backups con archivos personales.
 
 
-PASO 2. CREAR EL PROYECTO EN GOOGLE CLOUD
------------------------------------------
+PASO 2. INSTALAR RCLONE EN TU PROPIA COMPUTADORA
+--------------------------------------------------
 
-1. Entrar a https://console.cloud.google.com/ con la cuenta responsable.
-2. Crear un proyecto, por ejemplo: Ferreteria Union Backups.
-3. Abrir APIs y servicios > Biblioteca.
-4. Buscar Google Drive API y pulsar Habilitar.
-5. Abrir APIs y servicios > Pantalla de consentimiento OAuth.
-6. Elegir aplicacion Externa y completar nombre, correo de soporte y contacto.
-7. Agregar los permisos:
-      openid
-      email
-      https://www.googleapis.com/auth/drive.file
-8. Publicar la aplicacion en modo Produccion. Si queda en modo Prueba, Google
-   puede hacer vencer la autorizacion a los 7 dias.
+La autorizacion (login de Google) requiere un navegador real, y el VPS no
+tiene uno -- por eso este paso se hace en tu computadora, no en el servidor.
 
-El permiso drive.file permite que el sistema administre solamente la carpeta y
-los archivos creados por esta aplicacion.
+1. Descargar rclone desde https://rclone.org/downloads/ e instalarlo.
+2. Abrir una terminal y correr:
+
+   rclone authorize "drive"
+
+3. Se abre el navegador pidiendo iniciar sesion con la cuenta Gmail dedicada.
+4. Aceptar los permisos solicitados (rclone pide acceso de tipo "administrar
+   solo los archivos que crea", equivalente al alcance drive.file).
+5. Al terminar, la terminal imprime un bloque de texto (JSON) que empieza con
+   algo como {"access_token":"...". Copiar ese bloque completo.
 
 
-PASO 3. CREAR LAS CREDENCIALES OAUTH
-------------------------------------
+PASO 3. CONFIGURAR BACKUP_ENCRYPTION_KEY
+-------------------------------------------
 
-1. Abrir APIs y servicios > Credenciales.
-2. Crear credenciales > ID de cliente OAuth.
-3. Elegir Aplicacion web.
-4. Asignar un nombre, por ejemplo: POS Ferreteria Union.
-5. Registrar una URI de redireccion EXACTA.
+Editar backend_pos/.env y agregar:
 
-Produccion con dominio:
-   https://TU-DOMINIO/config/backup/google-drive/callback
-
-Instalacion local por IP y puerto HTTPS 4443:
-   https://IP-DEL-SERVIDOR:4443/config/backup/google-drive/callback
-
-Ejemplo:
-   https://192.168.0.24:4443/config/backup/google-drive/callback
-
-La misma direccion debe escribirse despues en GOOGLE_DRIVE_REDIRECT_URI.
-Copiar el ID de cliente y el secreto de cliente. No enviarlos por WhatsApp ni
-guardarlos en documentos publicos.
-
-
-PASO 4. CONFIGURAR EL ARCHIVO .env
-----------------------------------
-
-Editar backend_pos/.env y agregar estas variables:
-
-GOOGLE_DRIVE_CLIENT_ID=PEGAR_AQUI_EL_ID_DE_CLIENTE
-GOOGLE_DRIVE_CLIENT_SECRET=PEGAR_AQUI_EL_SECRETO
-GOOGLE_DRIVE_REDIRECT_URI=https://TU-DOMINIO/config/backup/google-drive/callback
 BACKUP_ENCRYPTION_KEY=PEGAR_AQUI_UNA_CLAVE_DE_RECUPERACION
 
-Para una instalacion local, sustituir GOOGLE_DRIVE_REDIRECT_URI por la URL con
-IP y puerto 4443 registrada en el paso anterior.
-
-Generar BACKUP_ENCRYPTION_KEY desde una terminal:
+Generarla desde una terminal:
 
 python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 
@@ -100,7 +74,7 @@ IMPORTANTE:
 - Conservar tambien SECRET_KEY y una copia segura del archivo .env.
 
 
-PASO 5. RECONSTRUIR Y ARRANCAR EL SISTEMA
+PASO 4. RECONSTRUIR Y ARRANCAR EL SISTEMA
 -----------------------------------------
 
 Desde la carpeta backend_pos ejecutar:
@@ -114,23 +88,24 @@ docker compose ps
 El servicio backend debe aparecer como healthy.
 
 
-PASO 6. CONECTAR GOOGLE DRIVE
------------------------------
+PASO 5. AUTORIZAR GOOGLE DRIVE DESDE EL PANEL
+------------------------------------------------
 
 1. Entrar al sistema como superadmin.
 2. Abrir Superadmin > Backups.
-3. Pulsar Conectar Google Drive.
-4. Iniciar sesion con la cuenta Gmail dedicada.
-5. Aceptar los permisos solicitados.
-6. Cerrar la ventana de confirmacion si no se cierra automaticamente.
-7. Activar:
-      - Activo diariamente
-      - Subir backups automaticos
-8. Mantener la hora 22:00 o elegir otra hora de Bolivia.
-9. Pulsar Guardar.
+3. En la tarjeta "Google Drive", completar el campo "Nombre del remote" (por
+   ejemplo: gdrive) y opcionalmente "Carpeta".
+4. Pegar en "Token de rclone authorize" el bloque JSON copiado en el Paso 2.
+5. Pulsar "Autorizar".
+6. Pulsar "Guardar remote/carpeta".
+7. Pulsar "Probar conexión" para confirmar que rclone puede listar/crear la
+   carpeta en Drive.
+8. Activar el interruptor "Subir backups automaticos".
+9. En la tarjeta "Respaldo automático", activar "Activo diariamente" y
+   mantener la hora 22:00 (o elegir otra hora de Bolivia). Pulsar Guardar.
 
 
-PASO 7. HACER LA PRUEBA OBLIGATORIA
+PASO 6. HACER LA PRUEBA OBLIGATORIA
 -----------------------------------
 
 1. Escribir la contraseña del superadmin en Acciones manuales.
@@ -140,7 +115,7 @@ PASO 7. HACER LA PRUEBA OBLIGATORIA
       Estado general: ok
       Estado Google Drive: ok
 5. Entrar a Google Drive con la cuenta dedicada.
-6. Confirmar que existe la carpeta Ferreteria Union Backups.
+6. Confirmar que existe la carpeta configurada.
 7. Confirmar que contiene un archivo con extension .fubackup.
 8. Confirmar la copia local desde la carpeta backend_pos con:
 
@@ -166,24 +141,27 @@ RESTAURACION
 PROBLEMAS FRECUENTES
 --------------------
 
-Error redirect_uri_mismatch:
-La URI registrada en Google Cloud no coincide exactamente con
-GOOGLE_DRIVE_REDIRECT_URI. Revisar protocolo https, dominio/IP, puerto y ruta.
+"rclone no esta instalado en el servidor":
+El Dockerfile del backend debe incluir rclone (apt-get install rclone). Si se
+ve este error, reconstruir la imagen con docker compose up -d --build.
 
-La autorizacion vence despues de 7 dias:
-La pantalla OAuth sigue en modo Prueba. Publicarla en modo Produccion y volver a
-conectar la cuenta.
-
-La pantalla indica que falta configuracion:
-Revisar las cuatro variables del paso 4 y reconstruir/reiniciar el backend.
+"Falta el token de autorización" o token invalido:
+Volver a correr rclone authorize "drive" en tu computadora y pegar el bloque
+JSON completo, sin recortar.
 
 El backup queda local pero falla Drive:
-Revisar conexion a Internet, estado de OAuth, espacio disponible de la cuenta y
-el detalle de error mostrado en Superadmin > Backups.
+Revisar conexion a Internet, que el remote este autorizado ("Probar conexión"),
+espacio disponible de la cuenta, y el detalle de error mostrado en
+Superadmin > Backups.
 
 No se puede restaurar un .fubackup:
 Confirmar que BACKUP_ENCRYPTION_KEY es exactamente la misma usada al crear la
 copia y que ENABLE_DB_RESTORE esta habilitado temporalmente.
+
+Se perdio la autorizacion de rclone (ej. se borro el volumen del contenedor):
+Volver a correr rclone authorize "drive" y pegarlo de nuevo en el panel -- el
+remote se guarda en un volumen Docker persistente para sobrevivir a un rebuild
+normal, pero no a un `docker compose down -v`.
 
 
 ARCHIVO TECNICO COMPLEMENTARIO

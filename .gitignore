@@ -31,6 +31,10 @@ venv/
 # Generated delivery packages
 entrega-cliente-docker-desktop/
 entrega-cliente-docker-desktop.zip
+entrega-vps-produccion/
+entrega-vps-produccion.zip
+entrega-vps-proxy-central/
+entrega-vps-proxy-central.zip
 saavedra-pos-images.tar
 
 # System files

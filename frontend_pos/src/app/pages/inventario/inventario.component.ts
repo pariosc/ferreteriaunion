@@ -5,14 +5,11 @@ import JsBarcode from 'jsbarcode';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { MatFormFieldModule } from '@angular/material/form-field';
-import { MatInputModule } from '@angular/material/input';
-import { MatSelectModule } from '@angular/material/select';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
-import { MatCheckboxModule } from '@angular/material/checkbox';
-import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial, ConteoFisico, ConteoDetalleItem, ProductoComercialConfig, ProductoPresentacion, AjusteInventario, CatalogoProductoResumen, Ubicacion, StockUbicacionOut } from '../../services/inventario.service';
+import { InventarioService, Producto, MovimientoStock, Transferencia, Lote, LoteItem, LoteHistorial, ConteoFisico, ConteoDetalleItem, ProductoComercialConfig, ProductoPresentacion, AjusteInventario, CatalogoProductoResumen, Ubicacion, StockUbicacionOut, CategoriaGlobal } from '../../services/inventario.service';
 import { UbicacionesManagerDialog } from './ubicaciones-manager-dialog';
+import { TraerCatalogoDialog } from './traer-catalogo-dialog';
 import { ReportingService, DocHeader } from '../../services/reporting.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AuthService } from '../../services/auth.service';
@@ -54,6 +51,9 @@ interface AjusteFormularioItem {
   codigo_barras?: string;
   categoria_id?: string;
   categoria?: string;
+  proveedor_id?: string;
+  proveedor?: string;
+  marca?: string | null;
   unidad: string;
   esta_activo: boolean;
   stock_actual: number;
@@ -64,7 +64,7 @@ interface AjusteFormularioItem {
   costo_unitario: number | null;
 }
 
-export interface Categoria { id: string; nombre: string; controlar_stock_default?: boolean; tipo_uso?: 'catalizador' | null; color_pastel?: string; }
+export interface Categoria { id: string; nombre: string; padre_id?: string | null; categoria_global_id?: string | null; es_raiz?: boolean; nivel?: number; controlar_stock_default?: boolean; tipo_uso?: 'catalizador' | null; color_pastel?: string; }
 export interface Proveedor  { id: string; nombre: string; }
 export interface Almacen    { id: string; nombre: string; sucursal_id: string; sucursal?: { id: string; nombre: string } | null; }
 
@@ -106,8 +106,7 @@ export interface FormTransferencia {
   imports: [
     CommonModule, FormsModule,
     MatIconModule, MatButtonModule, MatTooltipModule,
-    MatFormFieldModule, MatInputModule, MatSelectModule, MatSnackBarModule,
-    MatCheckboxModule,
+    MatSnackBarModule,
     ActualizarPrecios,
     SugerenciaPedido,
     AutoSelectDirective,
@@ -132,6 +131,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   busqueda        = signal('');
   filtroCategoria = signal('todas');
   filtroProveedorAlerta = signal('todos'); // 'todos' | <proveedor_id> | 'sin'
+  busquedaAlertas = signal('');
   filtroAlmacen   = signal('todos');
   filtroCategoriaStock = signal('todas');
   filtroEstadoStock = signal<'todos' | 'agotado' | 'bajo' | 'ok'>('todos');
@@ -164,7 +164,12 @@ export class InventarioComponent implements OnInit, OnDestroy {
   ajusteObservacion = '';
   ajusteBusqueda = signal('');
   ajusteFiltroCat = signal('todas');
+  ajusteFiltroProveedor = signal('todos');
+  ajusteFiltroMarca = signal('todas');
   ajusteItems = signal<AjusteFormularioItem[]>([]);
+  ajusteMarcasDisponibles = computed(() => Array.from(new Set(
+    this.ajusteItems().map(item => item.marca?.trim()).filter((marca): marca is string => !!marca)
+  )).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })));
   cargandoCatalogoAjuste = signal(false);
   loadingAjustes = signal(false);
   ajustesHistorial = signal<AjusteInventario[]>([]);
@@ -204,33 +209,60 @@ export class InventarioComponent implements OnInit, OnDestroy {
   conteoIncluirSinStock = false;
   conteoGuardando = false;
   conteoBusqueda = signal('');
+  conteoFiltroCategoria = signal('todas');
+  conteoFiltroProveedor = signal('todos');
+  conteoFiltroMarca = signal('todas');
+  conteoFiltroUbicacion = signal('todas');
   conteoProductoResaltado = signal<string | null>(null);
   conteoLotesAbiertos = signal<Set<string>>(new Set<string>());
   conteoLotesPorProducto = signal<Record<string, Lote[]>>({});
   conteoLotesCargando = signal<Set<string>>(new Set<string>());
   conteoLotesError = signal<Record<string, string>>({});
+  conteoMarcasDisponibles = computed(() => Array.from(new Set(
+    (this.conteoActivo()?.detalles || []).map(item => item.producto_marca?.trim()).filter((marca): marca is string => !!marca)
+  )).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })));
   conteoDetallesFiltrados = computed(() => {
     const q = this.conteoBusqueda().toLowerCase().trim();
+    const categoria = this.conteoFiltroCategoria();
+    const proveedor = this.conteoFiltroProveedor();
+    const marca = this.conteoFiltroMarca();
+    const ubicacion = this.conteoFiltroUbicacion();
     const conteo = this.conteoActivo();
     if (!conteo) return [];
-    if (!q) return conteo.detalles;
-    return conteo.detalles.filter(d =>
-      d.producto_nombre.toLowerCase().includes(q) ||
-      d.producto_codigo.toLowerCase().includes(q) ||
-      false
-    );
+    const ubicacionSeleccionada = ubicacion !== 'todas' && ubicacion !== '__sin__'
+      ? this.ubicacionesDe(conteo.almacen_id).find(item => item.id === ubicacion)
+      : undefined;
+    return conteo.detalles.filter(d => {
+      const coincideTexto = !q || [
+        d.producto_nombre,
+        d.producto_codigo,
+        d.producto_marca,
+        d.categoria_nombre,
+        d.proveedor_nombre,
+        d.ubicacion,
+      ].some(value => (value || '').toLowerCase().includes(q));
+      const coincideCategoria = categoria === 'todas'
+        || (categoria === '__sin__' ? !d.categoria_id : d.categoria_id === categoria);
+      const coincideProveedor = proveedor === 'todos'
+        || (proveedor === '__sin__' ? !d.proveedor_id : d.proveedor_id === proveedor);
+      const coincideMarca = marca === 'todas'
+        || (marca === '__sin__' ? !d.producto_marca : d.producto_marca === marca);
+      const ubicacionIds = d.ubicacion_ids || [];
+      const coincideUbicacion = ubicacion === 'todas'
+        || (ubicacion === '__sin__'
+          ? ubicacionIds.length === 0 && !d.ubicacion
+          : ubicacionIds.includes(ubicacion) || (!!ubicacionSeleccionada && d.ubicacion === ubicacionSeleccionada.nombre));
+      return coincideTexto && coincideCategoria && coincideProveedor && coincideMarca && coincideUbicacion;
+    });
   });
 
   filtroMovTipo    = signal('');
   filtroMovAlmacen = signal('todos');
-  filtroMovTipoValue = '';
-  filtroMovAlmacenValue = 'todos';
   filtroFechaDesde = '';
   filtroFechaHasta = '';
   ordenarPor = signal('fecha');
   ordenDir = signal('desc');
 
-  tipoImport = signal<'productos'>('productos');
 
   // Gestión de estado activo/inactivo de productos
   filtroEstadoProducto = signal<'activos' | 'inactivos' | 'todos'>('activos');
@@ -242,12 +274,15 @@ export class InventarioComponent implements OnInit, OnDestroy {
   productosTodos = signal<(Producto & { color?: string; categoria?: string; proveedor?: string })[]>([]);
   stock         = signal<StockItem[]>([]);
   categorias    = signal<Categoria[]>([]);
+  categoriasGlobales = signal<CategoriaGlobal[]>([]);
   proveedores   = signal<Proveedor[]>([]);
   catalogoProductos = signal<CatalogoProductoResumen[]>([]);
   almacenes     = signal<Almacen[]>([]);
   movimientos   = signal<MovimientoStock[]>([]);
 
   productoForm: Partial<Producto> = {};
+  etiquetasCantidad = 1;
+  etiquetaFormato: 'a4' | 'termica' = 'a4';
   comercialConfig = signal<ProductoComercialConfig | null>(null);
   preciosPresentacionPendientes = signal<Set<string>>(new Set<string>());
   guardandoPreciosPresentacion = signal(false);
@@ -268,6 +303,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   };
 
   newCatNombre   = '';
+  newCatPadreId = '';
   newCatControlarStock = true;
   newCatTipoUso: 'catalizador' | '' = '';
   newCatColorPastel = '';
@@ -293,10 +329,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
   alertasSituacion = computed(() => this.stock().filter(s => {
     if ((s.stock_minimo ?? 0) <= 0) return false;
     if (s.alerta_oculta_efectiva) return false;
-    return s.cantidad <= s.stock_minimo;
+    return this.disponibleItem(s) <= s.stock_minimo;
   }));
-  kpiCritico    = computed(() => this.alertasSituacion().filter(s => s.cantidad > 0).length);
-  kpiAgotado    = computed(() => this.alertasSituacion().filter(s => s.cantidad === 0).length);
+  kpiCritico    = computed(() => this.alertasSituacion().filter(s => this.disponibleItem(s) > 0).length);
+  kpiAgotado    = computed(() => this.alertasSituacion().filter(s => this.disponibleItem(s) <= 0).length);
   kpiAlertas    = computed(() => this.kpiCritico() + this.kpiAgotado());
   kpiValorCosto = computed(() =>
     this.stock().reduce((sum, s) => {
@@ -323,8 +359,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
         (p.codigo  || '').toLowerCase().includes(q) ||
         (p.codigo_barras || '').toLowerCase().includes(q) ||
         (p.marca || p.catalogo_producto?.marca || '').toLowerCase().includes(q) ||
-        (p.proveedor || '').toLowerCase().includes(q);
-      return ok && (cat === 'todas' || p.categoria_id === cat);
+        (p.proveedor || '').toLowerCase().includes(q) ||
+        (p.proveedores || []).some(item =>
+          (item.proveedor_nombre || this.getProveedorNombre(item.proveedor_id)).toLowerCase().includes(q)
+        );
+      return ok && this.categoriaCoincide(p.categoria_id, cat);
     });
   });
 
@@ -356,14 +395,19 @@ export class InventarioComponent implements OnInit, OnDestroy {
         s.producto.toLowerCase().includes(q) ||
         s.codigo.toLowerCase().includes(q) ||
         (s.codigo_barras || p?.codigo_barras || '').toLowerCase().includes(q);
-      const okCat = cat === 'todas' || p?.categoria_id === cat;
+      const okCat = this.categoriaCoincide(p?.categoria_id, cat);
       const okEstado = estado === 'todos' || this.estadoItem(s) === estado;
       return ok && okCat && okEstado && (alm === 'todos' || s.almacen_id === alm);
     });
 
-    if (!this.incluirSinStock() || alm !== 'todos') return base;
+    if (!this.incluirSinStock()) return base;
 
-    const conStockIds = new Set(this.stock().map(s => s.producto_id));
+    const almacenSeleccionado = alm === 'todos' ? null : this.almacenes().find(a => a.id === alm);
+    const conStockIds = new Set(
+      this.stock()
+        .filter(s => alm === 'todos' || s.almacen_id === alm)
+        .map(s => s.producto_id)
+    );
     const sinteticos = this.productos()
       .filter(p => {
         if (p.controlar_stock === false) return false;
@@ -373,7 +417,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
           p.nombre.toLowerCase().includes(q) ||
           (p.codigo || '').toLowerCase().includes(q) ||
           (p.codigo_barras || '').toLowerCase().includes(q);
-        const okCat = cat === 'todas' || p.categoria_id === cat;
+        const okCat = this.categoriaCoincide(p.categoria_id, cat);
         const okEstado = estado === 'todos' || estado === 'agotado';
         return ok && okCat && okEstado;
       })
@@ -385,9 +429,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
         codigo_barras: p.codigo_barras,
         categoria: this.getCategoriaNombre(p.categoria_id),
         categoria_id: p.categoria_id || null,
-        almacen_id: '',
-        almacen: '—',
-        sucursal: '—',
+        almacen_id: almacenSeleccionado?.id || '',
+        almacen: almacenSeleccionado?.nombre || '—',
+        sucursal: almacenSeleccionado?.sucursal?.nombre || '—',
         cantidad: 0,
         stock_minimo: Number(p.stock_minimo || 0),
         unidad: p.unidad || 'unidad',
@@ -405,7 +449,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   alertas = computed(() =>
     this.alertasSituacion()
       .slice()
-      .sort((a, b) => a.cantidad - b.cantidad)
+      .sort((a, b) => this.disponibleItem(a) - this.disponibleItem(b))
   );
 
   alertasOcultas = computed(() =>
@@ -415,8 +459,14 @@ export class InventarioComponent implements OnInit, OnDestroy {
   verAlertasOcultas = signal(false);
 
   // ─── Filtro de proveedor en Alertas ───
-  private proveedorIdDeProducto(productoId: string): string | null {
-    return this.productos().find(p => p.id === productoId)?.proveedor_id ?? null;
+  private proveedorIdsDeProducto(productoId: string): string[] {
+    const producto = this.productos().find(p => p.id === productoId);
+    if (!producto) return [];
+    const ids = (producto.proveedores || [])
+      .filter(item => item.esta_activo !== false)
+      .map(item => item.proveedor_id);
+    if (!ids.length && producto.proveedor_id) ids.push(producto.proveedor_id);
+    return [...new Set(ids)];
   }
 
   /** Proveedores que tienen al menos un producto en alerta (para el desplegable). */
@@ -424,8 +474,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
     const ids = new Set<string>();
     let haySin = false;
     for (const s of this.alertasSituacion()) {
-      const pid = this.proveedorIdDeProducto(s.producto_id);
-      if (pid) ids.add(pid); else haySin = true;
+      const productoProveedores = this.proveedorIdsDeProducto(s.producto_id);
+      if (productoProveedores.length) productoProveedores.forEach(id => ids.add(id)); else haySin = true;
     }
     const lista = this.proveedores()
       .filter(p => ids.has(p.id))
@@ -437,12 +487,28 @@ export class InventarioComponent implements OnInit, OnDestroy {
   private pasaFiltroProveedor(s: StockItem): boolean {
     const f = this.filtroProveedorAlerta();
     if (f === 'todos') return true;
-    const pid = this.proveedorIdDeProducto(s.producto_id);
-    return f === 'sin' ? !pid : pid === f;
+    const ids = this.proveedorIdsDeProducto(s.producto_id);
+    return f === 'sin' ? ids.length === 0 : ids.includes(f);
   }
 
-  alertasFiltradas = computed(() => this.alertas().filter(s => this.pasaFiltroProveedor(s)));
-  alertasOcultasFiltradas = computed(() => this.alertasOcultas().filter(s => this.pasaFiltroProveedor(s)));
+  alertasFiltradas = computed(() => {
+    const q = this.busquedaAlertas().toLowerCase().trim();
+    return this.alertas().filter(s => this.pasaFiltroProveedor(s) && (!q || [
+      s.producto,
+      s.codigo,
+      s.codigo_barras,
+      s.almacen,
+    ].some(value => (value || '').toLowerCase().includes(q))));
+  });
+  alertasOcultasFiltradas = computed(() => {
+    const q = this.busquedaAlertas().toLowerCase().trim();
+    return this.alertasOcultas().filter(s => this.pasaFiltroProveedor(s) && (!q || [
+      s.producto,
+      s.codigo,
+      s.codigo_barras,
+      s.almacen,
+    ].some(value => (value || '').toLowerCase().includes(q))));
+  });
 
   ignorarAlerta(s: StockItem) {
     this.dialog.open(ConfirmDialog, {
@@ -478,7 +544,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   restaurarAlertasOcultas() {
     this.inventarioService.restaurarAlertasTodas().subscribe({
       next: () => {
-        this.toast('Alertas restaurdas', 'success');
+        this.toast('Alertas restauradas', 'success');
         this.verAlertasOcultas.set(false);
         this.recargarStock();
       },
@@ -639,7 +705,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
       s.producto_id === this.salida.producto_id &&
       s.almacen_id  === this.salida.almacen_id
     );
-    return item ? item.cantidad : 0;
+    return item ? this.disponibleItem(item) : 0;
   });
 
   constructor(
@@ -655,6 +721,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
       this.filterPersistence.save('inventario', {
         tabActivo: this.tabActivo(),
         busqueda: this.busqueda(),
+        busquedaAlertas: this.busquedaAlertas(),
         filtroCategoria: this.filtroCategoria(),
         filtroProveedorAlerta: this.filtroProveedorAlerta(),
         filtroEstadoProducto: this.filtroEstadoProducto(),
@@ -685,6 +752,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     const tab = saved['tabActivo'] as TabId | undefined;
     if (tab && this.tabPermitido(tab)) this.tabActivo.set(tab);
     if (saved['busqueda']) this.busqueda.set(saved['busqueda']);
+    if (saved['busquedaAlertas']) this.busquedaAlertas.set(saved['busquedaAlertas']);
     if (saved['filtroCategoria']) this.filtroCategoria.set(saved['filtroCategoria']);
     if (saved['filtroProveedorAlerta']) this.filtroProveedorAlerta.set(saved['filtroProveedorAlerta']);
     if (saved['filtroEstadoProducto']) this.filtroEstadoProducto.set(saved['filtroEstadoProducto']);
@@ -708,6 +776,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   canProductosEditar(): boolean { return this.authService.canModuleAction('inventario', 'editar'); }
+  canProductosEliminar(): boolean { return this.authService.canModuleAction('inventario', 'eliminar'); }
   canStockAjustar(): boolean { return this.authService.canModuleAction(['inventario', 'operaciones'], 'stock_ajustar'); }
   canVerProductos(): boolean { return this.authService.canAccess(['inventario']); }
   canVerStock(): boolean { return this.authService.canAccess(['inventario']); }
@@ -729,8 +798,6 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit() {
-    this.filtroFechaDesde = '';
-    this.filtroFechaHasta = '';
     if (!this.tabPermitido(this.tabActivo())) {
       if (this.canVerProductos()) this.tabActivo.set('productos');
       else if (this.canVerStock()) this.tabActivo.set('stock');
@@ -807,6 +874,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.inventarioService.getCategorias().subscribe({
       next: d => { this.categorias.set(d); },
       error: () => console.error('[inventario] Error al cargar categorías'),
+    });
+    this.inventarioService.getCategoriasGlobales().subscribe({
+      next: d => this.categoriasGlobales.set(d || []),
+      error: () => this.categoriasGlobales.set([]),
     });
     this.inventarioService.getAlmacenes().subscribe({
       next: d => { this.almacenes.set(d); this.cargarUbicacionesAlmacenes(d); },
@@ -1038,6 +1109,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   abrirCrearLote() {
+    if (!this.canStockAjustar()) return;
     const pid = this.loteFiltroProducto();
     this.loteForm = {
       almacen_id: '',
@@ -1048,9 +1120,20 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   crearLote() {
+    if (!this.canStockAjustar()) return;
     const f = this.loteForm;
-    if (!f.almacen_id || f.items.length === 0) return;
-    if (f.items.some(i => !i.cantidad || !i.costo_unitario)) return;
+    if (!f.almacen_id || f.items.length === 0) {
+      this.snackBar.open('Seleccione un almacén y agregue al menos un producto.', 'Cerrar', { duration: 3500 });
+      return;
+    }
+    if (f.items.some(i => !i.producto_id || !Number.isFinite(i.cantidad) || i.cantidad <= 0 || !Number.isFinite(i.costo_unitario) || i.costo_unitario <= 0)) {
+      this.snackBar.open('Cada producto debe tener cantidad y costo mayores a cero.', 'Cerrar', { duration: 4000 });
+      return;
+    }
+    if (new Set(f.items.map(i => i.producto_id)).size !== f.items.length) {
+      this.snackBar.open('No repita productos dentro del mismo lote.', 'Cerrar', { duration: 4000 });
+      return;
+    }
     this.inventarioService.createLote({
       almacen_id: f.almacen_id,
       numero_lote: f.numero_lote || undefined,
@@ -1063,9 +1146,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }).subscribe({
       next: () => {
         this.showModalCrearLote.set(false);
+        this.snackBar.open('Lote registrado como entrada de inventario.', 'Cerrar', { duration: 3500 });
+        this.recargarStock();
         this.cargarLotes();
       },
-      error: () => this.cargarLotes(),
+      error: error => this.snackBar.open(getErrorMessage(error, 'No se pudo registrar el lote.'), 'Cerrar', { duration: 5000 }),
     });
   }
 
@@ -1098,6 +1183,52 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.paginaStock.set(1);
   }
 
+  setCategoriaProductos(v: string) {
+    this.filtroCategoria.set(v);
+    this.paginaProductos.set(1);
+  }
+
+  limpiarFiltrosProductos() {
+    this.busqueda.set('');
+    this.filtroCategoria.set('todas');
+    this.setFiltroEstadoProducto('activos');
+    this.paginaProductos.set(1);
+  }
+
+  limpiarFiltrosStock() {
+    this.busqueda.set('');
+    this.filtroAlmacen.set('todos');
+    this.filtroCategoriaStock.set('todas');
+    this.filtroEstadoStock.set('todos');
+    this.incluirSinStock.set(false);
+    this.paginaStock.set(1);
+  }
+
+  limpiarFiltrosAlertas() {
+    this.busquedaAlertas.set('');
+    this.filtroProveedorAlerta.set('todos');
+  }
+
+  limpiarFiltrosConteo() {
+    this.conteoBusqueda.set('');
+    this.conteoFiltroCategoria.set('todas');
+    this.conteoFiltroProveedor.set('todos');
+    this.conteoFiltroMarca.set('todas');
+    this.conteoFiltroUbicacion.set('todas');
+  }
+
+  limpiarFiltrosAjustesHistorial() {
+    this.ajusteHistorialBusqueda.set('');
+    this.ajusteHistorialAlmacen.set('todos');
+  }
+
+  limpiarFiltrosProductosAjuste() {
+    this.ajusteBusqueda.set('');
+    this.ajusteFiltroCat.set('todas');
+    this.ajusteFiltroProveedor.set('todos');
+    this.ajusteFiltroMarca.set('todas');
+  }
+
   setBusquedaMov(v: string) {
     this.busquedaMov.set(v);
     this.paginaMovimientos.set(1);
@@ -1123,17 +1254,27 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return this.stock().filter(s => s.producto_id === id).reduce((s, x) => s + x.cantidad, 0);
   }
 
+  stockDisponibleTotal(id: string): number {
+    return this.stock().filter(s => s.producto_id === id).reduce((total, item) => total + this.disponibleItem(item), 0);
+  }
+
+  disponibleItem(s: StockItem): number {
+    const disponible = Number(s.disponible ?? (Number(s.cantidad || 0) - Number(s.reservado || 0)));
+    return Math.max(0, Number.isFinite(disponible) ? disponible : 0);
+  }
+
   estadoProducto(p: Producto): 'ok' | 'bajo' | 'agotado' {
-    const t   = this.stockTotal(p.id);
+    const filas = this.stock().filter(s => s.producto_id === p.id);
     const min = p.stock_minimo ? Number(p.stock_minimo) : 0;
-    if (t === 0)   return 'agotado';
-    if (t <= min)  return 'bajo';
+    if (!filas.length || filas.some(s => this.disponibleItem(s) <= 0)) return 'agotado';
+    if (filas.some(s => this.disponibleItem(s) <= min)) return 'bajo';
     return 'ok';
   }
 
   estadoItem(s: StockItem): 'ok' | 'bajo' | 'agotado' {
-    if (s.cantidad === 0)             return 'agotado';
-    if (s.cantidad <= s.stock_minimo) return 'bajo';
+    const disponible = this.disponibleItem(s);
+    if (disponible <= 0) return 'agotado';
+    if (disponible <= s.stock_minimo) return 'bajo';
     return 'ok';
   }
 
@@ -1145,7 +1286,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   pct(s: StockItem): number {
     return s.stock_minimo
-      ? Math.min(100, Math.round((s.cantidad / (s.stock_minimo * 2)) * 100))
+      ? Math.min(100, Math.round((this.disponibleItem(s) / (s.stock_minimo * 2)) * 100))
       : 100;
   }
 
@@ -1156,9 +1297,69 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return this.categorias().find(c => c.id === catId)?.nombre ?? 'Sin categoría';
   }
 
+  getCategoriaGlobalNombre(catId?: string | null): string {
+    if (!catId) return 'Sin clasificación global';
+    const cat = this.categoriasGlobales().find(item => item.id === catId);
+    if (!cat) return 'Clasificación pendiente';
+    const padre = cat.padre_id ? this.categoriasGlobales().find(item => item.id === cat.padre_id) : null;
+    return padre ? `${padre.nombre} / ${cat.nombre}` : cat.nombre;
+  }
+
+  getProductoCategoriaGlobalNombre(producto: Producto): string {
+    const local = this.categorias().find(cat => cat.id === producto.categoria_id);
+    return this.getCategoriaGlobalNombre(local?.categoria_global_id);
+  }
+
   getProveedorNombre(provId?: string): string {
     if (!provId) return '—';
     return this.proveedores().find(p => p.id === provId)?.nombre ?? '—';
+  }
+
+  proveedorProductoSeleccionado(proveedorId: string): boolean {
+    return (this.productoForm.proveedores || []).some(
+      item => item.proveedor_id === proveedorId && item.esta_activo !== false,
+    );
+  }
+
+  toggleProveedorProducto(proveedorId: string, checked: boolean) {
+    const actuales = [...(this.productoForm.proveedores || [])];
+    if (checked) {
+      if (!actuales.some(item => item.proveedor_id === proveedorId)) {
+        actuales.push({
+          proveedor_id: proveedorId,
+          proveedor_nombre: this.getProveedorNombre(proveedorId),
+          es_principal: actuales.length === 0,
+          esta_activo: true,
+        });
+      }
+    } else {
+      const removidoEraPrincipal = actuales.some(item => item.proveedor_id === proveedorId && item.es_principal);
+      const restantes = actuales.filter(item => item.proveedor_id !== proveedorId);
+      if (removidoEraPrincipal && restantes.length) restantes[0] = { ...restantes[0], es_principal: true };
+      this.productoForm.proveedores = restantes;
+      this.productoForm.proveedor_id = restantes.find(item => item.es_principal)?.proveedor_id || restantes[0]?.proveedor_id;
+      return;
+    }
+    this.productoForm.proveedores = actuales;
+    const principal = actuales.find(item => item.es_principal) || actuales[0];
+    this.productoForm.proveedor_id = principal?.proveedor_id;
+  }
+
+  seleccionarProveedorPrincipal(proveedorId: string) {
+    if (!this.proveedorProductoSeleccionado(proveedorId)) return;
+    this.productoForm.proveedores = (this.productoForm.proveedores || []).map(item => ({
+      ...item,
+      es_principal: item.proveedor_id === proveedorId,
+    }));
+    this.productoForm.proveedor_id = proveedorId;
+  }
+
+  getProductoProveedoresLabel(producto: Producto): string {
+    const activos = (producto.proveedores || []).filter(item => item.esta_activo !== false);
+    if (!activos.length) return this.getProveedorNombre(producto.proveedor_id);
+    return activos
+      .map(item => `${item.proveedor_nombre || this.getProveedorNombre(item.proveedor_id)}${item.es_principal ? ' (principal)' : ''}`)
+      .join(', ');
   }
 
   getAlmacenNombre(id: string): string {
@@ -1272,8 +1473,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (!conteo?.detalles) return conteo;
     return { ...conteo, detalles: conteo.detalles.map(d => ({
       ...d,
-      cantidad_contada: d.cantidad_contada !== null ? Math.round(d.cantidad_contada * 100) / 100 : null,
-      diferencia: d.diferencia !== null ? Math.round(d.diferencia * 100) / 100 : null
+      cantidad_contada: d.cantidad_contada !== null ? Math.round(d.cantidad_contada * 1_000_000) / 1_000_000 : null,
+      diferencia: d.diferencia !== null ? Math.round(d.diferencia * 1_000_000) / 1_000_000 : null
     })) };
   }
 
@@ -1288,6 +1489,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
   cerrarConteoActivo() {
     this.conteoActivo.set(null);
     this.conteoBusqueda.set('');
+    this.conteoFiltroCategoria.set('todas');
+    this.conteoFiltroProveedor.set('todos');
+    this.conteoFiltroMarca.set('todas');
+    this.conteoFiltroUbicacion.set('todas');
     this.conteoProductoResaltado.set(null);
     this.resetDetalleLotesConteo();
   }
@@ -1311,9 +1516,18 @@ export class InventarioComponent implements OnInit, OnDestroy {
       const conteo = this.conteoActivo();
       if (!conteo) return;
 
-      const found = conteo.detalles.find(d =>
-        (d.producto_codigo && d.producto_codigo.toLowerCase() === value.toLowerCase())
+      let found = conteo.detalles.find(d =>
+        (d.producto_codigo && d.producto_codigo.toLowerCase() === value.toLowerCase()) ||
+        (d.producto_codigo_barras && d.producto_codigo_barras.toLowerCase() === value.toLowerCase())
       );
+      if (!found) {
+        const product = this.productos().find(p =>
+          (p.presentaciones || []).some(presentation =>
+            (presentation.codigo_barras || '').trim().toLowerCase() === value.toLowerCase()
+          )
+        );
+        if (product) found = conteo.detalles.find(d => d.producto_id === product.id);
+      }
       if (found) {
         this.buscarYResaltarProducto(found.producto_id);
         return;
@@ -1326,6 +1540,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
   buscarYResaltarProducto(productoId: string) {
     this.conteoProductoResaltado.set(productoId);
     this.conteoBusqueda.set('');
+    this.conteoFiltroCategoria.set('todas');
+    this.conteoFiltroProveedor.set('todos');
+    this.conteoFiltroMarca.set('todas');
+    this.conteoFiltroUbicacion.set('todas');
     setTimeout(() => {
       const row = document.getElementById(`conteo-fila-${productoId}`);
       if (row) {
@@ -1337,9 +1555,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   actualizarLineaConteo(detalle: ConteoDetalleItem, valor: any) {
     const raw = (valor === null || valor === undefined || valor === '' || isNaN(Number(valor))) ? null : Number(valor);
-    const val = raw !== null ? Math.round(raw * 100) / 100 : null;
+    const val = raw !== null && raw >= 0 ? Math.round(raw * 1_000_000) / 1_000_000 : null;
     detalle.cantidad_contada = val;
-    detalle.diferencia = val !== null ? Math.round((val - detalle.stock_sistema) * 100) / 100 : null;
+    detalle.diferencia = val !== null ? Math.round((val - detalle.stock_sistema) * 1_000_000) / 1_000_000 : null;
   }
 
   actualizarCostoLineaConteo(detalle: ConteoDetalleItem, valor: any) {
@@ -1430,7 +1648,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   actualizarDesgloseLineaConteo(detalle: ConteoDetalleItem, ubicacionId: string, valor: any) {
     const raw = (valor === null || valor === undefined || valor === '' || isNaN(Number(valor))) ? 0 : Number(valor);
     const desglose = { ...(detalle.desglose_ubicaciones || {}) };
-    desglose[ubicacionId] = Math.round(raw * 100) / 100;
+    desglose[ubicacionId] = Math.max(0, Math.round(raw * 1_000_000) / 1_000_000);
     detalle.desglose_ubicaciones = desglose;
     const total = Object.values(desglose).reduce((acc, v) => acc + (v || 0), 0);
     this.actualizarLineaConteo(detalle, Object.keys(desglose).length ? total : null);
@@ -1463,8 +1681,12 @@ export class InventarioComponent implements OnInit, OnDestroy {
     const sobrantes = conteo.detalles.filter(d => d.diferencia !== null && d.diferencia > 0);
     const sobrantesSinCosto = sobrantes.filter(d => !d.costo_unitario);
 
+    if (sinContar > 0) {
+      this.toast(`Faltan ${sinContar} producto(s) por contar antes de finalizar`, 'warning');
+      return;
+    }
+
     let mensaje = `Productos contados: ${contados} de ${total}`;
-    if (sinContar > 0) mensaje += `\nSin contar: ${sinContar} (no se ajustarán)`;
     if (conDiferencia > 0) mensaje += `\n\nSe aplicarán ${conDiferencia} ajustes de stock.`;
     else if (conDiferencia === 0 && contados > 0) mensaje += `\n\nNo hay diferencias. El stock no cambiará.`;
     if (conteo.total_inconsistencias_lotes > 0) {
@@ -1554,7 +1776,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.productoForm = {
       codigo: '', nombre: '', marca: '',
       catalogo_producto_id: null,
-      categoria_id: undefined, proveedor_id: undefined,
+      categoria_id: undefined, proveedor_id: undefined, proveedores: [],
       precio_compra: undefined, precio_venta: undefined, stock_minimo: undefined,
       precio_venta_minimo: undefined, margen_minimo_porcentaje: 0,
       unidad: 'unidad', controlar_stock: true, equivalencia_litros: null,
@@ -1590,6 +1812,12 @@ export class InventarioComponent implements OnInit, OnDestroy {
       marca:        p.marca || p.catalogo_producto?.marca || '',
       categoria_id: p.categoria_id,
       proveedor_id: p.proveedor_id,
+      proveedores: (p.proveedores?.length
+        ? p.proveedores
+        : (p.proveedor_id
+          ? [{ proveedor_id: p.proveedor_id, proveedor_nombre: this.getProveedorNombre(p.proveedor_id), es_principal: true, esta_activo: true }]
+          : [])
+      ).map(item => ({ ...item })),
       precio_compra: Number(p.precio_compra),
       precio_venta:  Number(p.precio_venta),
       stock_minimo:  Number(p.stock_minimo),
@@ -1645,13 +1873,27 @@ export class InventarioComponent implements OnInit, OnDestroy {
   seleccionarCatalogoProducto(catalogoId: string | null | undefined) {
     const id = catalogoId || null;
     const catalogo = this.catalogoProductos().find(item => item.id === id);
-      this.productoForm = {
-        ...this.productoForm,
-        catalogo_producto_id: id,
-        nombre: catalogo?.nombre || this.productoForm.nombre || '',
-        marca: catalogo?.marca || this.productoForm.marca || '',
-        imagen_url: catalogo?.imagen_url || this.productoForm.imagen_url || '',
-      };
+    this.productoForm = {
+      ...this.productoForm,
+      catalogo_producto_id: id,
+      nombre: catalogo?.nombre || this.productoForm.nombre || '',
+      marca: catalogo?.marca || this.productoForm.marca || '',
+      imagen_url: catalogo?.imagen_url || this.productoForm.imagen_url || '',
+    };
+    if (catalogo?.proveedor_global_nombre && !(this.productoForm.proveedores || []).length) {
+      const nombre = catalogo.proveedor_global_nombre.trim().toLowerCase();
+      const proveedorLocal = this.proveedores().find(item => item.nombre.trim().toLowerCase() === nombre);
+      if (proveedorLocal) {
+        this.toggleProveedorProducto(proveedorLocal.id, true);
+        this.seleccionarProveedorPrincipal(proveedorLocal.id);
+      }
+    }
+  }
+
+  catalogoProveedorReferencialSeleccionado(): string | null {
+    const catalogoId = this.productoForm.catalogo_producto_id;
+    if (!catalogoId) return null;
+    return this.catalogoProductos().find(item => item.id === catalogoId)?.proveedor_global_nombre || null;
   }
 
   guardarNuevaPresentacion() {
@@ -1879,6 +2121,13 @@ export class InventarioComponent implements OnInit, OnDestroy {
       marca:        this.productoForm.marca || null,
       categoria_id: this.productoForm.categoria_id || null,
       proveedor_id: this.productoForm.proveedor_id || null,
+      proveedores: (this.productoForm.proveedores || []).map(item => ({
+        proveedor_id: item.proveedor_id,
+        es_principal: item.proveedor_id === this.productoForm.proveedor_id,
+        codigo_proveedor: item.codigo_proveedor || null,
+        costo_referencial: item.costo_referencial ?? null,
+        esta_activo: item.esta_activo !== false,
+      })),
       unidad:        this.productoForm.unidad || 'unidad',
       stock_minimo:  this.productoForm.stock_minimo || 0,
       equivalencia_litros: equivalenciaLitros,
@@ -2153,6 +2402,14 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return this.categoriaProductoSeleccionada()?.controlar_stock_default ?? true;
   }
 
+  categoriaCoincide(categoriaId: string | null | undefined, filtro: string): boolean {
+    if (filtro === 'todas') return true;
+    if (filtro === '__sin__') return !categoriaId;
+    if (!categoriaId) return false;
+    if (categoriaId === filtro) return true;
+    return this.categorias().some(cat => cat.id === categoriaId && cat.padre_id === filtro);
+  }
+
   generarCodigoBarras() {
     const id = this.productoForm.id;
     const codigo = this.productoForm.codigo;
@@ -2212,9 +2469,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
       .replace(/'/g, '&#39;');
   }
 
-  imprimirEtiqueta(codigoEntrada?: string | null, nombreEntrada?: string | null) {
+  imprimirEtiqueta(codigoEntrada?: string | null, nombreEntrada?: string | null, formato?: 'a4' | 'termica') {
     const codigo = codigoEntrada || this.productoForm.codigo_barras;
     if (!codigo) return;
+    formato = formato || this.etiquetaFormato;
 
     const nombre = nombreEntrada || this.productoForm.nombre || this.productoForm.codigo || '';
     const nombreCorto = nombre.length > 30 ? nombre.substring(0, 28) + '…' : nombre;
@@ -2236,7 +2494,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }
     const barcodeSvg = new XMLSerializer().serializeToString(tempSvg);
 
-    const w = window.open('', '_blank', 'width=400,height=300');
+    const cantidad = Math.max(1, Math.min(200, Math.floor(Number(this.etiquetasCantidad) || 1)));
+    const w = window.open('', '_blank', 'width=600,height=500');
     if (!w) {
       this.toast('Permite ventanas emergentes para imprimir', 'error');
       return;
@@ -2248,27 +2507,30 @@ export class InventarioComponent implements OnInit, OnDestroy {
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
           font-family: Arial, sans-serif;
-          padding: 6mm;
+          padding: ${formato === 'termica' ? '0' : '6mm'};
         }
         .page {
-          display: grid;
+          display: ${formato === 'termica' ? 'block' : 'grid'};
           grid-template-columns: repeat(3, 1fr);
           gap: 4mm;
         }
         .etiqueta {
+          width: ${formato === 'termica' ? '50mm' : 'auto'};
+          min-height: ${formato === 'termica' ? '30mm' : 'auto'};
           border: 1px dashed #ccc;
           padding: 3mm 2mm 1mm 2mm;
           text-align: center;
           break-inside: avoid;
+          ${formato === 'termica' ? 'page-break-after: always; margin: 0 auto;' : ''}
         }
         .nombre {
-          font-size: 8px;
+          font-size: ${formato === 'termica' ? '9px' : '8px'};
           font-weight: bold;
           margin-bottom: 1mm;
           line-height: 1.1;
         }
         .codigo {
-          font-size: 6px;
+          font-size: 7px;
           color: #999;
           margin-top: 1mm;
         }
@@ -2278,13 +2540,13 @@ export class InventarioComponent implements OnInit, OnDestroy {
           height: auto;
         }
         @media print {
-          body { padding: 3mm; }
+          body { padding: ${formato === 'termica' ? '0' : '3mm'}; }
           .etiqueta { border-color: transparent; }
-          @page { margin: 2mm; size: A4; }
+          @page { margin: ${formato === 'termica' ? '0' : '2mm'}; size: ${formato === 'termica' ? '50mm 30mm' : 'A4'}; }
         }
       </style></head><body>
       <div class="page">
-        ${Array(18).fill(null).map(() => `
+        ${Array(cantidad).fill(null).map(() => `
           <div class="etiqueta">
             <div class="nombre">${nombreCortoSeguro}</div>
             ${barcodeSvg}
@@ -2384,6 +2646,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.newCatControlarStock = true;
     this.newCatTipoUso = '';
     this.newCatColorPastel = '';
+    this.newCatPadreId = '';
     this.editandoCategoria.set(null);
     this.showModalCat.set(true);
   }
@@ -2393,6 +2656,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.newCatControlarStock = cat.controlar_stock_default ?? true;
     this.newCatTipoUso = cat.tipo_uso || '';
     this.newCatColorPastel = cat.color_pastel || '';
+    this.newCatPadreId = cat.padre_id || '';
     this.editandoCategoria.set(cat);
     this.showModalCat.set(true);
   }
@@ -2433,6 +2697,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
       controlar_stock_default: this.getCategoriaControlarStockDefault(this.newCatTipoUso),
       tipo_uso: this.newCatTipoUso || null,
       color_pastel: this.newCatColorPastel || null,
+      padre_id: this.newCatPadreId || null,
     };
 
     if (this.editandoCategoria()) {
@@ -2457,6 +2722,15 @@ export class InventarioComponent implements OnInit, OnDestroy {
         error: (err) => this.toast(getErrorMessage(err, 'Error al crear categoría'), 'error'),
       });
     }
+  }
+
+  categoriasRaiz(excluirId?: string): Categoria[] {
+    return this.categorias().filter(cat => !cat.padre_id && cat.id !== excluirId);
+  }
+
+  categoriaLabel(cat: Categoria): string {
+    const padre = cat.padre_id ? this.categorias().find(item => item.id === cat.padre_id) : null;
+    return padre ? `${padre.nombre} / ${cat.nombre}` : cat.nombre;
   }
 
   eliminarCategoria(cat: Categoria) {
@@ -2497,7 +2771,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }).subscribe({
       next: (nuevo) => {
         this.proveedores.update(p => [...p, nuevo]);
-        this.productoForm.proveedor_id = nuevo.id;
+        this.toggleProveedorProducto(nuevo.id, true);
+        this.seleccionarProveedorPrincipal(nuevo.id);
         this.showModalProv.set(false);
         this.toast('Proveedor creado');
       },
@@ -2597,8 +2872,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
         s.producto_id === pid &&
         s.almacen_id  === this.transferencia.almacen_origen_id
       );
-      if (!stockOrigen || cant > stockOrigen.cantidad) {
-        this.toast(`Stock insuficiente en origen (${stockOrigen?.cantidad ?? 0} disponibles)`, 'error');
+      const yaAgregado = this.transferencia.detalles.find(d => d.producto_id === pid)?.cantidad || 0;
+      const disponible = stockOrigen ? this.disponibleItem(stockOrigen) : 0;
+      if (!stockOrigen || cant + yaAgregado > disponible) {
+        this.toast(`Stock insuficiente en origen (${disponible} disponibles)`, 'error');
         return;
       }
     }
@@ -2643,11 +2920,6 @@ export class InventarioComponent implements OnInit, OnDestroy {
       },
       error: (err) => this.toast(getErrorMessage(err, 'Error al crear transferencia'), 'error'),
     });
-  }
-
-  onTipoImportChange(event: Event) {
-    const v = (event.target as HTMLSelectElement).value as 'productos';
-    this.tipoImport.set(v);
   }
 
   importarClicked() {
@@ -2733,6 +3005,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
     });
   }
 
+  abrirTraerCatalogo() {
+    const ref = this.dialog.open(TraerCatalogoDialog, { width: '640px', maxWidth: '96vw', autoFocus: false });
+    ref.afterClosed().subscribe(() => this.loadData());
+  }
+
   descargarConfiguracionCatalogo() {
     this.inventarioService.descargarConfiguracionCatalogoCuenta().subscribe({
       next: blob => { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'configuracion_catalogo_mi_cuenta.xlsx'; a.click(); URL.revokeObjectURL(url); this.toast('Configuración del catálogo descargada'); },
@@ -2786,6 +3063,15 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.filtroFechaDesde = '';
     this.filtroFechaHasta = '';
     this.aplicarFechas();
+  }
+
+  limpiarFiltrosMovimientos() {
+    this.busquedaMov.set('');
+    this.filtroMovTipo.set('');
+    this.filtroMovAlmacen.set('todos');
+    this.filtroFechaDesde = '';
+    this.filtroFechaHasta = '';
+    this.aplicarFiltroMovimientos();
   }
 
   exportarExcel() {
@@ -3010,6 +3296,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.ajusteObservacion = '';
     this.ajusteBusqueda.set('');
     this.ajusteFiltroCat.set('todas');
+    this.ajusteFiltroProveedor.set('todos');
+    this.ajusteFiltroMarca.set('todas');
     this.ajusteItems.set([]);
     this.showModalAjustes.set(true);
     this.cargandoCatalogoAjuste.set(true);
@@ -3047,6 +3335,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
         codigo_barras: p.codigo_barras || '',
         categoria_id: p.categoria_id,
         categoria: this.getCategoriaNombre(p.categoria_id),
+        proveedor_id: p.proveedor_id,
+        proveedor: p.proveedor || this.getProveedorNombre(p.proveedor_id),
+        marca: p.catalogo_producto?.marca || p.marca || null,
         unidad: p.unidad || 'unidad',
         esta_activo: p.esta_activo !== false,
         stock_actual: stockActual,
@@ -3070,6 +3361,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
         codigo_barras: s.codigo_barras || '',
         categoria_id: s.categoria_id,
         categoria: s.categoria || '(Sin categoría)',
+        proveedor_id: undefined,
+        proveedor: undefined,
+        marca: null,
         unidad: s.unidad || 'unidad',
         esta_activo: s.producto_esta_activo !== false,
         stock_actual: stockActual,
@@ -3087,12 +3381,19 @@ export class InventarioComponent implements OnInit, OnDestroy {
   ajusteItemsFiltrados = computed(() => {
     const q = this.ajusteBusqueda().toLowerCase().trim();
     const cat = this.ajusteFiltroCat();
+    const proveedor = this.ajusteFiltroProveedor();
+    const marca = this.ajusteFiltroMarca();
     return this.ajusteItems().filter(item => {
       const ok = !q ||
         item.nombre.toLowerCase().includes(q) ||
         item.codigo.toLowerCase().includes(q) ||
-        (item.codigo_barras || '').toLowerCase().includes(q);
-      return ok && (cat === 'todas' || item.categoria_id === cat);
+        (item.codigo_barras || '').toLowerCase().includes(q) ||
+        (item.marca || '').toLowerCase().includes(q) ||
+        (item.proveedor || '').toLowerCase().includes(q);
+      const coincideCategoria = this.categoriaCoincide(item.categoria_id, cat);
+      const coincideProveedor = proveedor === 'todos' || (proveedor === '__sin__' ? !item.proveedor_id : item.proveedor_id === proveedor);
+      const coincideMarca = marca === 'todas' || (marca === '__sin__' ? !item.marca : item.marca === marca);
+      return ok && coincideCategoria && coincideProveedor && coincideMarca;
     });
   });
 

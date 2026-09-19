@@ -138,8 +138,45 @@
             </button>
           </div>
         </div>
+        <div class="entry-import-actions">
+          <button type="button" class="btn-secondary btn-sm" (click)="descargarPlantillaEntradas()" [disabled]="loading() || importandoEntrada()">
+            <mat-icon>download</mat-icon>
+            <span>Plantilla Excel</span>
+          </button>
+          <button type="button" class="btn-secondary btn-sm" (click)="entradaExcelInput.click()" [disabled]="loading() || importandoEntrada()">
+            <mat-icon>{{ importandoEntrada() ? 'hourglass_top' : 'upload_file' }}</mat-icon>
+            <span>{{ importandoEntrada() ? 'Importando...' : 'Importar Excel' }}</span>
+          </button>
+          <input #entradaExcelInput type="file" accept=".xlsx" hidden (change)="importarEntradasExcel($event)">
+        </div>
         <div class="add-product-warning" *ngIf="mensajeAgregarProducto()">{{ mensajeAgregarProducto() }}</div>
       </div>
+
+      <section class="entry-import-result" *ngIf="entradaImportacionResultado() as resultado" aria-live="polite">
+        <div class="entry-import-result-head">
+          <div>
+            <strong>{{ resultado.archivo }}</strong>
+            <span>{{ resultado.agregados }} de {{ resultado.filas }} fila(s) cargadas al carrito</span>
+          </div>
+          <button type="button" class="action-btn" (click)="entradaImportacionResultado.set(null)" matTooltip="Cerrar resumen">
+            <mat-icon>close</mat-icon>
+          </button>
+        </div>
+        <div class="entry-import-success" *ngIf="resultado.agregados > 0">
+          <mat-icon>check_circle</mat-icon>
+          Puedes editar presentación, cantidad y costos antes de procesar la entrada.
+        </div>
+        <div class="entry-import-errors" *ngIf="resultado.errores.length > 0">
+          <strong>{{ resultado.errores.length }} fila(s) no fueron cargadas:</strong>
+          <ul>
+            <li *ngFor="let error of resultado.errores | slice:0:20">
+              <span>Fila {{ error.rowNumber }}</span>
+              {{ error.message }}
+            </li>
+          </ul>
+          <small *ngIf="resultado.errores.length > 20">Se muestran los primeros 20 errores.</small>
+        </div>
+      </section>
 
       <!-- Tabla -->
       <div class="table-wrap" *ngIf="entradaItems().length > 0">
@@ -181,7 +218,7 @@
                 <input type="number" class="table-input" 
                   [ngModel]="item.precio_compra"
                   (ngModelChange)="actualizarPrecio(0, item.id, 'compra', $event)"
-                  min="0" step="0.5">
+                  min="0.01" step="0.01">
               </td>
               <td>
                 <input type="number" class="table-input" 
@@ -203,7 +240,7 @@
       <div class="empty-state" *ngIf="entradaItems().length === 0">
         <div class="empty-icon"><mat-icon>inventory</mat-icon></div>
         <p class="empty-title">Sin productos</p>
-        <p class="empty-sub">Escanee o escriba un código de producto</p>
+        <p class="empty-sub">Escanee, escriba un código o importe la plantilla Excel</p>
       </div>
 
       <!-- Resumen -->

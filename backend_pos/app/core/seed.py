@@ -112,7 +112,9 @@ def seed_usuarios(db: Session):
     superadmin_username = os.getenv("SUPERADMIN_USERNAME") or "superadmin"
     superadmin_email = os.getenv("SUPERADMIN_EMAIL") or "superadmin@ferreteriaunion.local"
     superadmin_password = os.getenv("SUPERADMIN_PASSWORD") or "superadmin"
-    debe_cambiar_password = not os.getenv("SUPERADMIN_PASSWORD")
+    # Incluso cuando el instalador inyecta una clave aleatoria, esa clave es de
+    # bootstrap: el superadmin debe reemplazarla en su primer acceso.
+    debe_cambiar_password = True
 
     superadmin_rol = get_rol_by_nombre(db, "superadmin")
     usuario_existente = get_usuario_by_username(db, superadmin_username)

@@ -9,6 +9,7 @@ En cada paso verifica el invariante: SUM(stock_ubicacion.cantidad) == stock.cant
 para el producto+almacen (cuando el almacen tiene ubicaciones definidas).
 """
 import json
+import os
 import unittest
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -78,7 +79,7 @@ class UbicacionesStockDockerTests(unittest.TestCase):
         seed_permisos(self.db)
         self.db.commit()
         self.prefix = f"QAUB_{uuid4().hex[:8]}"
-        self.client = RealHttpClient()
+        self.client = RealHttpClient(os.getenv("INVENTORY_E2E_BASE_URL", "http://127.0.0.1:8000"))
         self.summary = {}
         self._setup_base_data()
 
@@ -135,6 +136,7 @@ class UbicacionesStockDockerTests(unittest.TestCase):
 
         self.prod = inv_models.Producto(
             cuenta_admin_id=self.cuenta.id, codigo=f"{p}_P", nombre=f"{p} Producto P",
+            marca=f"{p} Marca",
             proveedor_id=self.prov.id, precio_compra=Decimal("4.00"), precio_venta=Decimal("10.00"),
             unidad="unidad", stock_minimo=Decimal("8"), controlar_stock=True, esta_activo=True,
             equivalencia_litros=Decimal("1"),
@@ -374,6 +376,18 @@ class UbicacionesStockDockerTests(unittest.TestCase):
             "almacen_id": str(self.alm_a.id), "incluir_sin_stock": False,
         })
         self.assertEqual(iniciar.status_code, 200, iniciar.text)
+        detalle_conteo = next(item for item in iniciar.json()["detalles"] if item["producto_id"] == str(self.prod.id))
+        desglose_antes_conteo = self._desglose(self.alm_a)
+        ubicaciones_esperadas = set()
+        if desglose_antes_conteo.get("Mostrador", D("0")) > 0:
+            ubicaciones_esperadas.add(str(mostrador_id))
+        if desglose_antes_conteo.get("Deposito", D("0")) > 0:
+            ubicaciones_esperadas.add(str(deposito_id))
+        self.assertEqual(set(detalle_conteo["ubicacion_ids"]), ubicaciones_esperadas)
+        self.assertEqual(detalle_conteo["producto_marca"], self.prod.marca)
+        self.assertEqual(detalle_conteo["proveedor_id"], str(self.prov.id))
+        self.assertEqual(detalle_conteo["proveedor_nombre"], self.prov.nombre)
+        self.assertIsNone(detalle_conteo["categoria_id"])
         stock_actual = self._stock(self.alm_a)
         # Recontamos el mismo total pero redistribuido distinto al que tiene el sistema
         # (todo a Mostrador), para verificar que el conteo hace un SET autoritativo.

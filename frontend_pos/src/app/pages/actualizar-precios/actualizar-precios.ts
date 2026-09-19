@@ -73,9 +73,11 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
   sucursales = signal<Sucursal[]>([]);
   categorias = signal<CategoriaPrecio[]>([]);
   proveedores = signal<Proveedor[]>([]);
+  marcas = signal<string[]>([]);
   sucursalId = signal('');
   categoriaId = signal('');
   proveedorId = signal('');
+  marca = signal('');
   searchTerm = signal('');
   estado = signal<EstadoFiltro>('todos');
   ordenarPor = signal<OrdenCampo>('producto');
@@ -148,11 +150,15 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
       sucursales: this.sucursalesService.getSucursales(false),
       categorias: this.inventario.getCategorias(),
       proveedores: this.inventario.getProveedores(),
+      productos: this.inventario.getProductos(),
     }).subscribe({
-      next: ({ sucursales, categorias, proveedores }) => {
+      next: ({ sucursales, categorias, proveedores, productos }) => {
         this.sucursales.set(sucursales.filter(s => s.esta_activo !== false));
         this.categorias.set(categorias);
         this.proveedores.set(proveedores.filter(item => item.esta_activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre)));
+        this.marcas.set(Array.from(new Set(
+          productos.map(item => (item.catalogo_producto?.marca || item.marca || '').trim()).filter(Boolean)
+        )).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })));
         const actual = this.sucursalContext.ensureSucursal(this.sucursales());
         this.sucursalId.set(actual?.id || this.sucursales()[0]?.id || '');
         if (this.sucursalId()) this.cargarPrecios();
@@ -173,6 +179,7 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
       q: this.searchTerm(),
       categoriaId: this.categoriaId(),
       proveedorId: this.proveedorId(),
+      marca: this.marca(),
       estado: this.estado(),
       ordenarPor: this.ordenarPor(),
       orden: this.orden(),
@@ -235,6 +242,16 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
     this.pagina.set(1);
     this.limpiarSeleccion();
     this.cargarPrecios();
+  }
+
+  limpiarFiltros(): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTerm.set('');
+    this.categoriaId.set('');
+    this.proveedorId.set('');
+    this.marca.set('');
+    this.estado.set('todos');
+    this.aplicarFiltro();
   }
 
   setEstado(value: EstadoFiltro): void {
@@ -567,6 +584,7 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
     this.estado.set('todos');
     this.categoriaId.set('');
     this.proveedorId.set('');
+    this.marca.set('');
     this.searchTerm.set('');
     this.limpiarSeleccion();
   }

@@ -14,9 +14,7 @@ class Settings(BaseSettings):
     BACKUP_PRODUCT_IMAGES_DIR: str = "/app/app/static/productos"
     BACKUP_ENCRYPTION_KEY: str = ""
     BACKUP_RESTORE_MAX_BYTES: int = 2 * 1024 * 1024 * 1024
-    GOOGLE_DRIVE_CLIENT_ID: str = ""
-    GOOGLE_DRIVE_CLIENT_SECRET: str = ""
-    GOOGLE_DRIVE_REDIRECT_URI: str = ""
+    BACKUP_SCHEDULER_ENABLED: bool = True
 
     @property
     def docs_enabled(self) -> bool:

@@ -324,6 +324,62 @@ textarea.form-input {
   font-weight: 600;
 }
 
+.entry-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.entry-import-result {
+  margin: 12px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--fu-primary);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text2);
+}
+
+.entry-import-result-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+
+  > div {
+    display: grid;
+    gap: 3px;
+  }
+
+  strong { color: var(--text); }
+  span { color: var(--muted); font-size: 0.82rem; }
+}
+
+.entry-import-success {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  color: var(--success);
+  font-size: 0.84rem;
+
+  mat-icon { width: 18px; height: 18px; font-size: 18px; }
+}
+
+.entry-import-errors {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--danger);
+  font-size: 0.82rem;
+
+  ul { margin: 7px 0 0; padding-left: 20px; }
+  li { margin: 4px 0; }
+  li span { font-weight: 700; margin-right: 6px; }
+  small { display: block; margin-top: 7px; color: var(--muted); }
+}
+
 // table
 .table-wrap {
   overflow-x: auto;
@@ -1483,6 +1539,9 @@ textarea.form-input {
   .search-input, .form-input, textarea.form-input, .table-input { font-size: 16px; }
   .scanner-btn, .search-box .btn-sm, .toolbar .btn-primary, .toolbar .btn-secondary, .toolbar .btn-success, .toolbar .btn-danger { min-height: 42px; }
   .toolbar .btn-primary, .toolbar .btn-secondary, .toolbar .btn-success, .toolbar .btn-danger { width: 100%; justify-content: center; }
+  .entry-import-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+  .entry-import-actions .btn-secondary { width: 100%; justify-content: center; }
+  .entry-import-result { margin: 10px 12px; }
   .chip, .chip-green, .chip-red, .chip-blue { width: 100%; min-height: 38px; justify-content: center; }
   .data-table { min-width: 820px; }
   .data-table th, .data-table td { padding: 10px 12px; }
@@ -1500,6 +1559,8 @@ textarea.form-input {
   .tabs-bar .tab-btn mat-icon { width: 18px; height: 18px; }
   .main-card, .solicitudes-panel { margin-left: 8px; margin-right: 8px; }
   .form-card, .toolbar { padding: 10px; }
+  .entry-import-actions { grid-template-columns: 1fr; }
+  .entry-import-result { margin: 8px; }
   .data-table, .historial-table-header, .historial-header { min-width: 760px; }
   .solicitud-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

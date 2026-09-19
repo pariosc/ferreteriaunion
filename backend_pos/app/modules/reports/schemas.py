@@ -119,6 +119,8 @@ class ProductoSinRotacionRow(BaseModel):
     producto_codigo: Optional[str] = None
     producto_nombre: str
     categoria_nombre: Optional[str] = None
+    categoria_padre_id: Optional[UUID] = None
+    categoria_padre_nombre: Optional[str] = None
     proveedor_nombre: Optional[str] = None
     stock_total: float
     precio_venta: float
@@ -185,6 +187,8 @@ class ReporteDescuentosResponse(BaseModel):
 class RentabilidadCategoriaRow(BaseModel):
     categoria_id: Optional[UUID] = None
     categoria_nombre: str
+    categoria_padre_id: Optional[UUID] = None
+    categoria_padre_nombre: Optional[str] = None
     unidades_total: float
     ventas_bs: float
     costo_bs: float
@@ -203,6 +207,8 @@ class StockCriticoRow(BaseModel):
     producto_codigo: Optional[str] = None
     producto_nombre: str
     categoria_nombre: Optional[str] = None
+    categoria_padre_id: Optional[UUID] = None
+    categoria_padre_nombre: Optional[str] = None
     almacen_nombre: str
     sucursal_nombre: str
     stock: float

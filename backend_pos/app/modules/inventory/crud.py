@@ -91,7 +91,10 @@ def get_productos(db: Session, skip: int = 0, limit: int = 100, activos_only: bo
 def crear_producto(db: Session, producto: schemas.ProductoCreate) -> models.Producto:
     from app.modules.catalog.models import CatalogoProducto
 
-    db_producto = models.Producto(**producto.model_dump())
+    data = producto.model_dump()
+    data.pop("componentes_venta", None)
+    data.pop("proveedores", None)
+    db_producto = models.Producto(**data)
     db.add(db_producto)
     db.flush()
     if not db_producto.catalogo_producto_id:
@@ -115,7 +118,10 @@ def actualizar_producto(db: Session, producto_id: UUID, producto: schemas.Produc
     db_producto = get_producto(db, producto_id)
     if not db_producto:
         return None
-    for key, value in producto.model_dump(exclude_unset=True).items():
+    data = producto.model_dump(exclude_unset=True)
+    data.pop("componentes_venta", None)
+    data.pop("proveedores", None)
+    for key, value in data.items():
         setattr(db_producto, key, value)
     db.commit()
     db.refresh(db_producto)

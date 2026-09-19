@@ -43,7 +43,7 @@ import { getErrorMessage } from '../../utils/http-error';
                 La contraseña es requerida
               </mat-error>
               <mat-error *ngIf="form.get('password')?.hasError('minlength')">
-                Mínimo 4 caracteres
+                Mínimo 8 caracteres
               </mat-error>
             </mat-form-field>
 
@@ -137,7 +137,7 @@ export class CambiarPassword {
     private snackBar: MatSnackBar
   ) {
     this.form = this.fb.group({
-      password: ['', [Validators.required, Validators.minLength(4)]],
+      password: ['', [Validators.required, Validators.minLength(8)]],
       confirmPassword: ['', [Validators.required]]
     }, { validators: this.passwordMatchValidator });
   }

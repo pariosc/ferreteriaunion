@@ -12,18 +12,42 @@
 .brand-mark { width: 42px; height: 42px; border-radius: 14px; background: var(--fu-primary); color: #111827; display: grid; place-items: center; font-weight: 900; }
 .brand strong, .brand span { display: block; }
 .brand span { color: #9ca3af; font-size: .8rem; }
+.sidebar-close { margin-left: auto; color: white; flex: none; }
 nav { display: grid; gap: 6px; }
 nav a { color: #d1d5db; text-decoration: none; display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-radius: 12px; font-weight: 700; }
 nav a.active, nav a:hover { background: rgba(253, 123, 65, .16); color: white; }
 .super-shell { min-width: 0; }
-.super-topbar { height: 64px; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: color-mix(in srgb, var(--fu-surface-3) 88%, transparent); border-bottom: 1px solid var(--fu-border); }
+.super-topbar { min-height: 64px; padding: 10px 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: color-mix(in srgb, var(--fu-surface-3) 88%, transparent); border-bottom: 1px solid var(--fu-border); }
+.topbar-title { min-width: 0; flex: 1; }
 .super-topbar strong, .super-topbar span { display: block; }
+.super-topbar strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .super-topbar span { color: var(--fu-text-muted); font-size: .8rem; }
+.super-topbar button { flex: none; }
+.menu-toggle { margin-right: 4px; }
 main { min-width: 0; }
+.sidebar-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); z-index: 150; }
 
 @media (max-width: 860px) {
   .super-layout { grid-template-columns: 1fr; }
-  .super-sidebar { position: static; padding: 12px; }
-  nav { display: flex; overflow-x: auto; }
-  nav a { white-space: nowrap; }
+  .super-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(280px, 84vw);
+    padding: 16px;
+    transform: translateX(-100%);
+    transition: transform .25s ease;
+    z-index: 200;
+    overflow-y: auto;
+  }
+  .super-sidebar.mobile-open { transform: translateX(0); }
+  nav a { white-space: normal; }
+  .super-topbar { padding: 8px 12px; gap: 8px; }
+  .super-topbar .topbar-title span { display: none; }
+}
+
+@media (max-width: 480px) {
+  .super-topbar strong { font-size: .92rem; }
+  .super-topbar .user-name { display: none; }
 }

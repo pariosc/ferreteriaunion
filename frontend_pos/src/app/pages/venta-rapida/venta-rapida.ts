@@ -21,7 +21,8 @@ import { SucursalContextService } from '../../services/sucursal-context.service'
 import { PosSession, PosSessionService } from '../../services/pos-session.service';
 import { SyncStatusService } from '../../services/sync-status.service';
 import { WebSocketService } from '../../services/websocket.service';
-import { createBarcodeReader, optimizeScannerCamera, refocusScannerCamera, SCANNER_NATIVE_FORMATS, SCANNER_VIDEO_CONSTRAINTS } from '../../utils/barcode-camera';
+import { BarcodeScannerSession, listScannerCameras, refocusScannerCamera, startBarcodeScanner } from '../../utils/barcode-camera';
+import { ScannerWedgeService } from '../../services/scanner-wedge.service';
 import { getErrorMessage } from '../../utils/http-error';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
@@ -32,6 +33,7 @@ interface Producto {
   id: string;
   codigo: string;
   nombre: string;
+  marca?: string | null;
   color: string;
   precio: number;
   stock: number;
@@ -56,6 +58,13 @@ interface Producto {
   presentacionSeleccionadaId?: string | null;
   unidad_base?: string;
   ubicacion?: string | null;
+}
+
+interface RemoteScannerEvent {
+  id: string;
+  session_id: string;
+  barcode: string;
+  formato?: string | null;
 }
 
 interface ProductoComponenteVenta {
@@ -88,6 +97,9 @@ interface CarritoItem {
 interface Categoria {
   id: string;
   nombre: string;
+  padre_id?: string | null;
+  es_raiz?: boolean;
+  nivel?: number;
   color: string;
   cantidad: number;
 }
@@ -214,6 +226,13 @@ export interface OrdenEnEspera {
       <div class="mobile-scanner-status" [class.error]="mobileScannerError">
         <mat-icon>{{ mobileScannerError ? 'error_outline' : 'qr_code_scanner' }}</mat-icon>
         <span>{{ mobileScannerMessage }}</span>
+        <input *ngIf="mobileScannerControls?.zoomSupported" class="mobile-scanner-zoom" type="range" [min]="mobileScannerControls?.zoomMin || 1" [max]="mobileScannerControls?.zoomMax || 1" step="0.1" [value]="mobileZoomValue" (input)="ajustarZoomMovil($event)" aria-label="Zoom de cámara">
+        <button *ngIf="mobileScannerCameras.length > 1" class="scanner-collapse-btn" (click)="cambiarCamaraMovil()" matTooltip="Cambiar cámara">
+          <mat-icon>cameraswitch</mat-icon>
+        </button>
+        <button *ngIf="mobileScannerControls?.torchSupported" class="scanner-collapse-btn" (click)="alternarLinternaMovil()" [matTooltip]="mobileTorchOn ? 'Apagar linterna' : 'Encender linterna'">
+          <mat-icon>{{ mobileTorchOn ? 'flashlight_off' : 'flashlight_on' }}</mat-icon>
+        </button>
         <button class="scanner-collapse-btn" (click)="toggleMobileScanner()" matTooltip="Cerrar cámara">
           <mat-icon>close</mat-icon>
         </button>
@@ -253,7 +272,7 @@ export interface OrdenEnEspera {
 
     <!-- Categorías -->
     <div class="categories-bar" *ngIf="!isMobileView || !mobileScannerEnabled">
-      <button *ngFor="let cat of categorias()"
+      <button *ngFor="let cat of categoriasVisibles"
         class="cat-chip"
         [class.active]="categoriaSeleccionada === cat.id"
         [style.--cat-bg]="cat.color"
@@ -265,8 +284,8 @@ export interface OrdenEnEspera {
 
     <!-- Breadcrumb -->
     <div class="breadcrumb" *ngIf="(!isMobileView || !mobileScannerEnabled) && categoriaSeleccionada !== 'todos'">
-      <button class="bc-link" (click)="selectCategoria('todos')">
-        <mat-icon>grid_view</mat-icon> Todos
+      <button class="bc-link" (click)="volverCategoria()">
+        <mat-icon>grid_view</mat-icon> {{ esSubcategoriaSeleccionada() ? 'Volver' : 'Todos' }}
       </button>
       <mat-icon class="bc-sep">chevron_right</mat-icon>
       <span class="bc-current">{{ categoriaActualNombre }}</span>
@@ -306,6 +325,7 @@ export interface OrdenEnEspera {
 
           <!-- Nombre -->
           <span class="product-name">{{ p.nombre }}</span>
+          <span class="product-brand" *ngIf="p.marca">Marca: {{ p.marca }}</span>
           <span class="product-cat">{{ p.categoria }}</span>
           <select class="presentation-select" *ngIf="(p.presentaciones?.length || 0) > 1"
             [ngModel]="p.presentacionSeleccionadaId"
@@ -384,6 +404,15 @@ export interface OrdenEnEspera {
         <mat-icon style="font-size:16px;width:16px;height:16px;color:var(--fu-primary,#FD7B41);">swap_horiz</mat-icon>
         <span>Intercambio · Crédito Bs {{ intercambioCreditoTotal | number:'1.2-2' }}</span>
         <button type="button" (click)="resetVenta()" matTooltip="Cancelar intercambio" style="margin-left:auto;line-height:0;color:inherit;">
+          <mat-icon style="font-size:16px;width:16px;height:16px;">close</mat-icon>
+        </button>
+      </div>
+      <div class="correction-chip" *ngIf="correccionVentaId"
+        style="display:flex;align-items:center;gap:6px;padding:6px 10px;margin:0 0 8px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.32);border-radius:12px;font-size:12.5px;color:var(--fu-text-primary,#F7F7F6);">
+        <mat-icon style="font-size:17px;width:17px;height:17px;color:#60a5fa;">edit_note</mat-icon>
+        <span><strong>Corrección de nota</strong> · la original sigue intacta hasta cobrar</span>
+        <button type="button" (click)="resetVenta()" matTooltip="Cancelar corrección"
+          style="margin-left:auto;line-height:0;color:inherit;">
           <mat-icon style="font-size:16px;width:16px;height:16px;">close</mat-icon>
         </button>
       </div>
@@ -499,9 +528,10 @@ export interface OrdenEnEspera {
             <span class="price-label">Bs</span>
             <input type="number"
               class="price-input"
-              [ngModel]="item.precioUnitario"
-              (ngModelChange)="actualizarPrecio(item, $event)"
-              min="0"
+              [value]="item.precioUnitario"
+              (change)="actualizarPrecioDesdeInput(item, $event)"
+              [min]="precioMinimoPermitidoItem(item)"
+              step="0.01"
               placeholder="0"
               [readonly]="isMobileView"
               (click)="openNumericPad('price', item)"
@@ -717,7 +747,24 @@ export interface OrdenEnEspera {
       <div class="scanner-frame" [class.refocusing]="scannerRefocusing"><span></span></div>
       <div class="scanner-focus-tip"><mat-icon>center_focus_strong</mat-icon>Toca para reenfocar</div>
     </div>
-    <p class="scanner-hint">{{ scannerFocusMessage }}</p>
+    <p class="scanner-hint">
+      {{ scannerFocusMessage }}
+      <button *ngIf="scannerControls?.torchSupported" class="scanner-collapse-btn" (click)="alternarLinternaModal()" [matTooltip]="modalTorchOn ? 'Apagar linterna' : 'Encender linterna'">
+        <mat-icon>{{ modalTorchOn ? 'flashlight_off' : 'flashlight_on' }}</mat-icon>
+      </button>
+      <button *ngIf="modalScannerCameras.length > 1" class="scanner-collapse-btn" (click)="cambiarCamaraModal()" matTooltip="Cambiar cámara">
+        <mat-icon>cameraswitch</mat-icon>
+      </button>
+    </p>
+    <label class="scanner-zoom" *ngIf="scannerControls?.zoomSupported">Zoom
+      <input type="range" [min]="scannerControls?.zoomMin || 1" [max]="scannerControls?.zoomMax || 1" step="0.1" [value]="modalZoomValue" (input)="ajustarZoomModal($event)">
+    </label>
+    <div class="remote-scanner-pair" *ngIf="remoteScannerPairingCode">
+      <mat-icon>smartphone</mat-icon>
+      <span>Para usar otro celular abre <strong>/escanner</strong> e ingresa:</span>
+      <strong class="pairing-code">{{ remoteScannerPairingCode }}</strong>
+      <small>{{ remoteScannerPaired ? 'Celular vinculado' : 'Esperando vinculación' }}</small>
+    </div>
   </div>
 </div>
 
@@ -1090,11 +1137,13 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private filterPersistence = inject(FilterPersistenceService);
   private sucursalContext = inject(SucursalContextService);
   private ws = inject(WebSocketService);
+  private scannerWedge = inject(ScannerWedgeService);
+  private scannerWedgeSub?: Subscription;
   private posSession: PosSession | null = null;
   private posSessionSyncing = false;
   private restoredLocalCartWithItems = false;
   private correccionPrecargada = false;
-  private correccionVentaId: string | null = null;
+  correccionVentaId: string | null = null;
   private correccionMotivo: string | null = null;
   private correccionSolicitudId: string | null = null;
   intercambioVentaId: string | null = null;
@@ -1527,17 +1576,25 @@ cambio = 0;  // solo para el recibo impreso que se genera en string template
 
   private scannerRunning = false;
   private mobileScannerRunning = false;
-  private scannerControls: any = null;
-  private mobileScannerControls: any = null;
-  private mobileBarcodeDetectorTimer: ReturnType<typeof setInterval> | null = null;
+  scannerControls: BarcodeScannerSession | null = null;
+  mobileScannerControls: BarcodeScannerSession | null = null;
+  mobileTorchOn = false;
+  modalTorchOn = false;
+  mobileZoomValue = 1;
+  modalZoomValue = 1;
+  mobileScannerCameras: MediaDeviceInfo[] = [];
+  modalScannerCameras: MediaDeviceInfo[] = [];
+  private mobileScannerDeviceId: string | undefined;
+  private modalScannerDeviceId: string | undefined;
   private mobileScannerLastCode = '';
   private mobileScannerLastAt = 0;
-  private nativeDetectorBusy = false;
-  private codeReader = createBarcodeReader();
 
   private http = inject(HttpClient);
-  private _scannerRemoteLast = 0;
-  private _scannerRemoteTimer: any = null;
+  remoteScannerPairingCode = '';
+  remoteScannerPaired = false;
+  private remoteScannerSessionId = '';
+  private remoteScannerSeen = new Set<string>();
+  private _scannerRemoteTimer: ReturnType<typeof setInterval> | null = null;
 
   selectedAlmacen = '';
   ubicacionesAlmacen: Ubicacion[] = [];
@@ -1569,6 +1626,12 @@ productos = signal<Producto[]>([]);
       this.resetVenta();
       this.filterPersistence.clear(this.carritoStorageKey());
       this.loadData();
+      if (this._scannerRemoteTimer) clearInterval(this._scannerRemoteTimer);
+      this.remoteScannerSessionId = '';
+      this.remoteScannerPairingCode = '';
+      this.remoteScannerPaired = false;
+      this.remoteScannerSeen.clear();
+      this._crearSesionScannerRemoto();
       this.mostrarToast('Sucursal cambiada. Venta reiniciada', 'store');
     });
     this.loadData();
@@ -1602,13 +1665,20 @@ productos = signal<Producto[]>([]);
       this.ws.on('precios_actualizados').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('precio_actualizado').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('catalogo_actualizado').subscribe(() => this.refreshCatalogoLive()),
+      this.ws.on('scanner_codigo').subscribe(message => this.onRemoteScannerEvent(message.data)),
+      this.ws.on('scanner_vinculado').subscribe(message => {
+        if (message.data?.session_id === this.remoteScannerSessionId) this.remoteScannerPaired = true;
+      }),
     ];
-    window.addEventListener('keydown', this._onScannerKey, true);
-    this._iniciarPollingRemoto();
+    this.scannerWedgeSub = this.scannerWedge.register({
+      enabled: () => this.canVender(),
+      onScan: code => this._buscarPorBarcodeScanner(code),
+    });
+    this._crearSesionScannerRemoto();
   }
 
   ngOnDestroy() {
-    window.removeEventListener('keydown', this._onScannerKey, true);
+    this.scannerWedgeSub?.unsubscribe();
     this.sucursalSub?.unsubscribe();
     this.posSessionSubs.forEach(s => s.unsubscribe());
     this.syncRefreshSub?.unsubscribe();
@@ -1656,19 +1726,56 @@ productos = signal<Producto[]>([]);
   }
 
   private _iniciarPollingRemoto() {
+    if (this._scannerRemoteTimer) clearInterval(this._scannerRemoteTimer);
+    this.consultarScannerRemoto();
     this._scannerRemoteTimer = setInterval(() => {
-      this.http.get<{ barcode: string | null; timestamp: number }>(
-        `/scanner/ultimo?desde=${this._scannerRemoteLast}`
-      ).subscribe({
-        next: (res) => {
-          if (res.barcode && res.timestamp > this._scannerRemoteLast) {
-            this._scannerRemoteLast = res.timestamp;
-            this._buscarPorBarcodeScanner(res.barcode);
-          }
-        },
-        error: () => {},
-      });
-    }, 1500);
+      this.consultarScannerRemoto();
+    }, 2500);
+  }
+
+  private _crearSesionScannerRemoto() {
+    const sucursalId = this.sucursalContext.id;
+    if (!sucursalId || !this.canVender()) return;
+    this.http.post<any>('/scanner/sesiones', { sucursal_id: sucursalId }).subscribe({
+      next: session => {
+        this.remoteScannerSessionId = String(session.id || '');
+        this.remoteScannerPairingCode = String(session.pairing_code || '');
+        this.remoteScannerPaired = Boolean(session.paired);
+        if (this.remoteScannerSessionId) this._iniciarPollingRemoto();
+      },
+      error: () => {
+        this.remoteScannerSessionId = '';
+        this.remoteScannerPairingCode = '';
+      },
+    });
+  }
+
+  private consultarScannerRemoto() {
+    if (!this.remoteScannerSessionId) return;
+    this.http.get<RemoteScannerEvent[]>(`/scanner/sesiones/${this.remoteScannerSessionId}/eventos`).subscribe({
+      next: events => events.forEach(event => this.onRemoteScannerEvent(event)),
+      error: () => {},
+    });
+  }
+
+  private onRemoteScannerEvent(event: RemoteScannerEvent | null | undefined) {
+    if (!event?.id || event.session_id !== this.remoteScannerSessionId) return;
+    this.remoteScannerPaired = true;
+    if (this.remoteScannerSeen.has(event.id)) {
+      this.confirmarRemoteScannerEvent(event.id);
+      return;
+    }
+    this.remoteScannerSeen.add(event.id);
+    if (this.remoteScannerSeen.size > 500) {
+      const first = this.remoteScannerSeen.values().next().value;
+      if (first) this.remoteScannerSeen.delete(first);
+    }
+    this._buscarPorBarcodeScanner(event.barcode);
+    this.confirmarRemoteScannerEvent(event.id);
+  }
+
+  private confirmarRemoteScannerEvent(eventId: string) {
+    this.http.post(`/scanner/eventos/${eventId}/confirmar`, {}).subscribe({ error: () => {} });
   }
 
   async loadData() {
@@ -1706,6 +1813,9 @@ productos = signal<Producto[]>([]);
             const cats = (categorias || []).map((c: any) => ({
               id: c.id,
               nombre: c.nombre,
+              padre_id: c.padre_id || null,
+              es_raiz: c.es_raiz !== false && !c.padre_id,
+              nivel: c.nivel ?? (c.padre_id ? 1 : 0),
               color: c.color || '#E5E7EB',
               cantidad: 0,
             }));
@@ -1719,6 +1829,7 @@ productos = signal<Producto[]>([]);
               id: p.id,
               codigo: p.codigo,
               nombre: p.nombre,
+              marca: p.marca || null,
               color: p.color || '#888888',
               precio: Number(seleccionada?.precio_venta) || 0,
               costo: 0,
@@ -1776,6 +1887,11 @@ productos = signal<Producto[]>([]);
       this.correccionMotivo = data.motivo || null;
       this.correccionSolicitudId = data.solicitud_id || null;
 
+      if (data.almacen_id && this.almacenes.some((almacen: any) => almacen.id === data.almacen_id)) {
+        this.selectedAlmacen = data.almacen_id;
+        this.cargarUbicacionesAlmacen();
+      }
+
       if (data.cliente) {
         this.clienteSeleccionado = data.cliente;
       }
@@ -1787,12 +1903,12 @@ productos = signal<Producto[]>([]);
       this.metodoPago = data.metodoPago || 'efectivo';
 
       const prods = this.productos();
-      this.carrito = (data.detalles || []).map((d: any) => {
+      this.carrito = this.ensureLineIds((data.detalles || []).map((d: any) => {
         const p = prods.find(pr => pr.id === d.producto_id);
         const prod = p || {
           id: d.producto_id,
           codigo: d.codigo_manual || '',
-          nombre: d.codigo_manual || d.producto_id.slice(0, 8),
+          nombre: d.producto_nombre || d.codigo_manual || d.producto_id.slice(0, 8),
           color: '#FD7B41',
           precio: d.precioUnitario,
           stock: -1,
@@ -1800,7 +1916,14 @@ productos = signal<Producto[]>([]);
           unidad: 'L',
           controlar_stock: false,
         } as Producto;
-        const presentacion = prod.presentaciones?.find(x => x.id === d.presentacion_id) || null;
+        const presentacion = prod.presentaciones?.find(x => x.id === d.presentacion_id)
+          || (d.presentacion_id && d.presentacion_nombre_snapshot ? {
+            id: d.presentacion_id,
+            nombre: d.presentacion_nombre_snapshot,
+            factor_unidad_base: Number(d.factor_unidad_base_snapshot) || 1,
+            precio_venta: Number(d.precioUnitario) || 0,
+            precio_minimo: null,
+          } as PosPresentacionCatalogo : null);
         return {
           producto: prod,
           presentacion,
@@ -1814,8 +1937,9 @@ productos = signal<Producto[]>([]);
           esComponenteAuto: d.es_componente_auto || d.esComponenteAuto || false,
           productoPrincipalId: d.producto_principal_id || d.productoPrincipalId || null,
           componenteDesemparejado: d.componente_desemparejado || d.componenteDesemparejado || false,
+          ubicacionId: d.ubicacion_id || null,
         };
-      });
+      }));
     } catch (e) {
       console.error('Error precargando corrección:', e);
     }
@@ -2281,8 +2405,14 @@ return {
   actualizarConteoCategorias(prods: any[]) {
     const cats = this.categorias().map(c => ({ ...c, cantidad: 0 }));
     for (const p of prods) {
-      const idx = cats.findIndex(c => c.id === p.categoria_id);
+      const asignada = cats.find(c => c.id === p.categoria_id);
+      if (!asignada) continue;
+      const idx = cats.findIndex(c => c.id === asignada.id);
       if (idx >= 0) cats[idx].cantidad++;
+      if (asignada.padre_id) {
+        const padreIdx = cats.findIndex(c => c.id === asignada.padre_id);
+        if (padreIdx >= 0) cats[padreIdx].cantidad++;
+      }
     }
     // Actualizar también la categoría "Todos"
     const todosIdx = cats.findIndex(c => c.id === 'todos');
@@ -2292,16 +2422,22 @@ return {
 
   get productosFiltrados() {
     let lista = this.productos();
-    if (this.categoriaSeleccionada !== 'todos')
-      // Bug 2 fix: comparar categoria_id (UUID) en vez de categoria (nombre)
-      lista = lista.filter(p => p.categoria_id && p.categoria_id.toLowerCase() === this.categoriaSeleccionada.toLowerCase());
+    if (this.categoriaSeleccionada !== 'todos') {
+      const categoria = this.categorias().find(c => c.id === this.categoriaSeleccionada);
+      const ids = new Set<string>([this.categoriaSeleccionada]);
+      if (categoria && !categoria.padre_id) {
+        this.categorias().filter(c => c.padre_id === categoria.id).forEach(c => ids.add(c.id));
+      }
+      lista = lista.filter(p => !!p.categoria_id && ids.has(p.categoria_id));
+    }
     const b = this.busqueda.trim().toLowerCase();
     if (b) {
       lista = lista
         .filter(p =>
           p.nombre.toLowerCase().includes(b) ||
           p.codigo.toLowerCase().includes(b) ||
-          (p.codigo_barras || '').toLowerCase().includes(b)
+          (p.codigo_barras || '').toLowerCase().includes(b) ||
+          (p.marca || '').toLowerCase().includes(b)
         )
         // Ordenar por relevancia: código/barras exacto primero, luego prefijos,
         // luego coincidencia dentro del nombre. Así productosFiltrados[0] es
@@ -2320,17 +2456,45 @@ return {
     const cod = (p.codigo || '').toLowerCase();
     const bar = (p.codigo_barras || '').toLowerCase();
     const nom = (p.nombre || '').toLowerCase();
+    const marca = (p.marca || '').toLowerCase();
     if (cod === b || bar === b) return 0;
     if (cod.startsWith(b) || bar.startsWith(b)) return 1;
     if (nom.startsWith(b)) return 2;
+    if (marca === b || marca.startsWith(b)) return 3;
     if (nom.split(/[\s\-/]+/).some(w => w.startsWith(b))) return 3;
-    if (nom.includes(b)) return 4;
+    if (nom.includes(b) || marca.includes(b)) return 4;
     return 5;
   }
 
   get categoriaActualNombre(): string {
+    return this.categoriaRuta;
+  }
+
+  get categoriaRuta(): string {
     const cat = this.categorias().find(c => c.id === this.categoriaSeleccionada);
-    return cat?.nombre || 'Todos';
+    if (!cat) return 'Todos';
+    const padre = cat.padre_id ? this.categorias().find(c => c.id === cat.padre_id) : null;
+    return padre ? `${padre.nombre} / ${cat.nombre}` : cat.nombre;
+  }
+
+  esSubcategoriaSeleccionada(): boolean {
+    return !!this.categorias().find(c => c.id === this.categoriaSeleccionada)?.padre_id;
+  }
+
+  volverCategoria() {
+    const seleccionada = this.categorias().find(c => c.id === this.categoriaSeleccionada);
+    this.selectCategoria(seleccionada?.padre_id || 'todos');
+  }
+
+  get categoriasVisibles(): Categoria[] {
+    const todos = this.categorias().find(c => c.id === 'todos');
+    const seleccionada = this.categorias().find(c => c.id === this.categoriaSeleccionada);
+    if (seleccionada && !seleccionada.padre_id) {
+      const hijos = this.categorias().filter(c => c.padre_id === seleccionada.id);
+      if (hijos.length) return [todos, ...hijos].filter(Boolean) as Categoria[];
+    }
+    return [todos, ...this.categorias().filter(c => c.id !== 'todos' && !c.padre_id)]
+      .filter(Boolean) as Categoria[];
   }
 
   selectCategoria(id: string) {
@@ -2533,17 +2697,35 @@ return {
     else if (delta > 0) this.agregarAlCarrito(p);
   }
 
-  actualizarPrecio(item: CarritoItem, precio: number) {
-    const minimo = Number(item.presentacion?.precio_minimo || 0);
+  actualizarPrecioDesdeInput(item: CarritoItem, event: Event) {
+    const input = event.target as HTMLInputElement;
+    this.actualizarPrecio(item, Number(input.value));
+    input.value = item.precioUnitario.toFixed(2);
+  }
+
+  actualizarPrecio(item: CarritoItem, precio: number): boolean {
+    const minimo = this.precioMinimoItem(item);
+    if (!Number.isFinite(Number(precio)) || precio < 0) {
+      this.mostrarToast(`Ingrese un precio válido para "${item.producto.nombre}"`, 'error');
+      return false;
+    }
     if (minimo > 0 && precio < minimo && !this.authService.isAdmin()) {
       this.mostrarToast(`Precio mínimo para "${item.producto.nombre}" es Bs ${minimo.toFixed(2)}`, 'error');
-      item.precioUnitario = Math.max(item.precioUnitario, minimo);
-      item.subtotal = this.calcularSubtotalProducto(item.producto, item.cantidad, item.precioUnitario);
-      return;
+      return false;
     }
-    item.precioUnitario = precio;
-    item.subtotal = this.calcularSubtotalProducto(item.producto, item.cantidad, precio);
+    item.precioUnitario = Number(Number(precio).toFixed(2));
+    item.subtotal = this.calcularSubtotalProducto(item.producto, item.cantidad, item.precioUnitario);
     this.actualizarPosItem(item);
+    this.guardarEstadoCarrito();
+    return true;
+  }
+
+  precioMinimoItem(item: CarritoItem): number {
+    return Number(item.presentacion?.precio_minimo ?? 0);
+  }
+
+  precioMinimoPermitidoItem(item: CarritoItem): number {
+    return this.authService.isAdmin() ? 0 : this.precioMinimoItem(item);
   }
 
   cargarPoliticaPrecios() {
@@ -2835,10 +3017,6 @@ return {
     if (unidadesDespues > unidadesAntes) this.busqueda = '';
   }
 
-  private _scannerBuf = '';
-  private _scannerLast = 0;
-  private _onScannerKey = (e: KeyboardEvent) => this._handleScannerKey(e);
-
   private isSecureCameraContext(): boolean {
     if (typeof window === 'undefined') return false;
     const host = window.location.hostname;
@@ -2854,7 +3032,7 @@ return {
     return null;
   }
 
-  private handleScannedCode(raw: string, source = 'camera') {
+  private handleScannedCode(raw: string, format = '') {
     const barcode = (raw || '').trim();
     if (!barcode || barcode.length < 3) return;
 
@@ -2864,97 +3042,14 @@ return {
     this.mobileScannerLastCode = barcode;
     this.mobileScannerLastAt = now;
     this.mobileScannerError = false;
-    this.mobileScannerMessage = `Escaneado: ${barcode}`;
+    this.mobileScannerMessage = `${format || 'Código'}: ${barcode}`;
     this._buscarPorBarcodeScanner(barcode);
 
     setTimeout(() => {
-      if (this.mobileScannerMessage === `Escaneado: ${barcode}`) {
-        this.mobileScannerMessage = 'Apunta al código de barras';
+      if (this.mobileScannerMessage.endsWith(`: ${barcode}`)) {
+        this.mobileScannerMessage = 'Apunta al QR o código de barras';
       }
     }, 1200);
-  }
-
-  private startNativeBarcodeDetector(videoEl: HTMLVideoElement) {
-    this.stopNativeBarcodeDetector();
-    const BarcodeDetectorCtor = (window as any).BarcodeDetector;
-    if (!BarcodeDetectorCtor) return;
-
-    let detector: any;
-    try {
-      detector = new BarcodeDetectorCtor({
-        formats: SCANNER_NATIVE_FORMATS,
-      });
-    } catch {
-      detector = new BarcodeDetectorCtor();
-    }
-
-    this.mobileBarcodeDetectorTimer = setInterval(async () => {
-      if (!this.mobileScannerEnabled || !this.mobileScannerRunning || this.nativeDetectorBusy || videoEl.readyState < 2) return;
-      this.nativeDetectorBusy = true;
-      try {
-        const results = await detector.detect(videoEl);
-        const value = results?.[0]?.rawValue || results?.[0]?.rawValueText;
-        if (value) this.handleScannedCode(value, 'BarcodeDetector');
-      } catch {
-        // BarcodeDetector falla mientras el video aún no tiene frame usable.
-      } finally {
-        this.nativeDetectorBusy = false;
-      }
-    }, 250);
-  }
-
-  private stopNativeBarcodeDetector() {
-    if (this.mobileBarcodeDetectorTimer) clearInterval(this.mobileBarcodeDetectorTimer);
-    this.mobileBarcodeDetectorTimer = null;
-    this.nativeDetectorBusy = false;
-  }
-
-  private _handleScannerKey(event: KeyboardEvent) {
-    const activeEl = document.activeElement;
-    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) return;
-
-    if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt') return;
-
-    const now = Date.now();
-    const elapsed = now - this._scannerLast;
-
-    if (event.key === 'Enter') {
-      if (this._scannerBuf.length >= 3 && elapsed < 80) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        this._buscarPorBarcodeScanner(this._scannerBuf.trim());
-        this._scannerBuf = '';
-        this._scannerLast = 0;
-      } else {
-        this._scannerBuf = '';
-        this._scannerLast = 0;
-      }
-      return;
-    }
-
-    if (event.key && event.key.length === 1) {
-      if (elapsed < 60 || this._scannerBuf.length === 0) {
-        this._scannerBuf += event.key;
-        this._scannerLast = now;
-        if (this._scannerBuf.length > 1) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-        }
-      } else {
-        if (this._scannerBuf.length > 0) {
-          this._volcarScannerBuf();
-        }
-        this._scannerBuf = '';
-        this._scannerLast = 0;
-      }
-    }
-  }
-
-  private _volcarScannerBuf() {
-    const chars = this._scannerBuf;
-    this._scannerBuf = '';
-    this.busqueda += chars;
-    this.onBuscarInput();
   }
 
   private _buscarPorBarcodeScanner(barcode: string) {
@@ -2979,7 +3074,17 @@ return {
           this.busqueda = '';
           this.mostrarToast(`Escaneado: ${found.nombre}${pres ? ' · ' + pres.nombre : ''}`, 'check_circle');
         },
-        error: () => this._buscarPorBarcodeLocal(barcode),
+        error: (error) => {
+          if (error?.status === 409) {
+            this.mostrarToast('Código ambiguo: está asignado a más de un producto o presentación', 'error');
+            return;
+          }
+          if (error?.status === 422) {
+            this.mostrarToast(getErrorMessage(error, 'Código inválido'), 'error');
+            return;
+          }
+          this._buscarPorBarcodeLocal(barcode);
+        },
       });
       return;
     }
@@ -2988,20 +3093,31 @@ return {
   }
 
   private _buscarPorBarcodeLocal(barcode: string) {
-
     const prods = this.productos();
-    let found = prods.find(p => (p.presentaciones || []).some(pr => pr.codigo_barras?.trim() === barcode));
-    if (found) {
-      const pres = (found.presentaciones || []).find(pr => pr.codigo_barras?.trim() === barcode);
-      found.presentacionSeleccionadaId = pres?.id || found.presentacionSeleccionadaId;
-      found.precio = Number(pres?.precio_venta) || found.precio;
+    const matches: Array<{ product: Producto; presentation?: PosPresentacionCatalogo }> = [];
+    for (const product of prods) {
+      const presentations = (product.presentaciones || []).filter(pr => pr.codigo_barras?.trim() === barcode);
+      if (presentations.length) {
+        presentations.forEach(presentation => matches.push({ product, presentation }));
+      } else if (
+        product.codigo_barras?.trim() === barcode ||
+        product.codigo?.trim().toLowerCase() === barcode.toLowerCase() ||
+        product.id === barcode
+      ) {
+        matches.push({ product });
+      }
     }
-    if (!found) found = prods.find(p => p.codigo_barras && p.codigo_barras.trim() === barcode);
-    if (!found) {
-      found = prods.find(p => p.codigo && p.codigo.trim().toLowerCase() === barcode.toLowerCase());
+
+    if (matches.length > 1) {
+      this.mostrarToast('Código ambiguo: corrige las asignaciones en Inventario', 'error');
+      return;
     }
-    if (!found) {
-      found = prods.find(p => p.id === barcode);
+
+    const match = matches[0];
+    const found = match?.product;
+    if (found && match.presentation) {
+      found.presentacionSeleccionadaId = match.presentation.id;
+      found.precio = Number(match.presentation.precio_venta) || found.precio;
     }
 
     if (found) {
@@ -3043,26 +3159,27 @@ return {
         return;
       }
 
-      this.mobileScannerMessage = 'Apunta al código de barras';
+      this.mobileScannerMessage = 'Apunta al QR o código de barras';
       this.mobileScannerError = false;
-      this.startNativeBarcodeDetector(videoEl);
-
-      this.mobileScannerControls = await (this.codeReader as any).decodeFromConstraints(SCANNER_VIDEO_CONSTRAINTS, videoEl, (result: any, err: any) => {
-        if (err) {
-          const name = err?.name || '';
-          if (name && name !== 'NotFoundException' && name !== 'ChecksumException' && name !== 'FormatException') {
-            console.warn('[POS] Scanner error callback:', err?.message || err);
-          }
-          return;
-        }
-        if (!result || !this.isMobileView || !this.canVender() || !this.mobileScannerEnabled) return;
-
-        this.handleScannedCode(result.getText(), 'ZXing');
+      const session = await startBarcodeScanner(videoEl, {
+        deviceId: this.mobileScannerDeviceId,
+        onResult: result => {
+          if (!this.isMobileView || !this.canVender() || !this.mobileScannerEnabled) return;
+          this.handleScannedCode(result.text, result.format);
+        },
+        onError: error => console.warn('[POS] Scanner error callback:', error),
       });
-      const focusSupported = await optimizeScannerCamera(videoEl);
-      if (this.mobileScannerEnabled) this.mobileScannerMessage = focusSupported
-        ? 'Enfoque continuo activo. Toca si se ve borroso'
-        : 'Apunta al QR o código de barras';
+      if (!this.mobileScannerRunning || !this.mobileScannerEnabled) {
+        session.stop();
+        return;
+      }
+      this.mobileScannerControls = session;
+      this.mobileScannerDeviceId = this.mobileScannerControls.deviceId || this.mobileScannerDeviceId;
+      this.mobileZoomValue = this.mobileScannerControls.zoomCurrent || this.mobileScannerControls.zoomMin || 1;
+      this.mobileScannerCameras = await listScannerCameras();
+      if (this.mobileScannerEnabled) this.mobileScannerMessage = this.mobileScannerControls.focusSupported
+        ? `Listo (${this.mobileScannerControls.engine}). Toca si se ve borroso`
+        : `Listo (${this.mobileScannerControls.engine}). Apunta al QR o código de barras`;
     } catch (e: any) {
       console.error('[POS] Error iniciarScannerMovil:', e?.name, e?.message, e);
       this.detenerScannerMovil();
@@ -3081,10 +3198,29 @@ return {
 
   private detenerScannerMovil() {
     this.mobileScannerRunning = false;
-    this.stopNativeBarcodeDetector();
-    try { this.mobileScannerControls?.stop?.(); } catch { /* ignore */ }
+    try { this.mobileScannerControls?.stop(); } catch { /* ignore */ }
     this.mobileScannerControls = null;
+    this.mobileTorchOn = false;
     this.detenerVideo(this.mobileScannerVideo?.nativeElement);
+  }
+
+  async alternarLinternaMovil() {
+    if (!this.mobileScannerControls?.torchSupported) return;
+    const next = !this.mobileTorchOn;
+    if (await this.mobileScannerControls.setTorch(next)) this.mobileTorchOn = next;
+  }
+
+  async cambiarCamaraMovil() {
+    if (this.mobileScannerCameras.length < 2) return;
+    const index = this.mobileScannerCameras.findIndex(camera => camera.deviceId === this.mobileScannerDeviceId);
+    this.mobileScannerDeviceId = this.mobileScannerCameras[(index + 1 + this.mobileScannerCameras.length) % this.mobileScannerCameras.length].deviceId;
+    this.detenerScannerMovil();
+    await this.iniciarScannerMovil();
+  }
+
+  async ajustarZoomMovil(event: Event) {
+    const value = Number((event.target as HTMLInputElement).value);
+    if (await this.mobileScannerControls?.setZoom(value)) this.mobileZoomValue = value;
   }
 
   abrirScanner() {
@@ -3112,19 +3248,27 @@ return {
       if (!videoEl) return;
       this.scannerRunning = true;
 
-      this.scannerControls = await (this.codeReader as any).decodeFromConstraints(SCANNER_VIDEO_CONSTRAINTS, videoEl, (result: any, err: any) => {
-        if (result) {
-          const barcode = result.getText();
-          if (barcode) {
+      const session = await startBarcodeScanner(videoEl, {
+        deviceId: this.modalScannerDeviceId,
+        onResult: result => {
+          if (result.text) {
             this.cerrarScanner();
-            this._buscarPorBarcodeScanner(barcode);
+            this._buscarPorBarcodeScanner(result.text);
           }
-        }
+        },
+        onError: error => console.warn('[POS] Scanner modal:', error),
       });
-      const focusSupported = await optimizeScannerCamera(videoEl);
-      this.scannerFocusMessage = focusSupported
-        ? 'Enfoque continuo activo · toca la imagen si está borrosa'
-        : 'Apunta al QR o código de barras';
+      if (!this.scannerRunning || !this.showScannerModal) {
+        session.stop();
+        return;
+      }
+      this.scannerControls = session;
+      this.modalScannerDeviceId = this.scannerControls.deviceId || this.modalScannerDeviceId;
+      this.modalZoomValue = this.scannerControls.zoomCurrent || this.scannerControls.zoomMin || 1;
+      this.modalScannerCameras = await listScannerCameras();
+      this.scannerFocusMessage = this.scannerControls.focusSupported
+        ? `Listo (${this.scannerControls.engine}) · toca la imagen si está borrosa`
+        : `Listo (${this.scannerControls.engine}) · apunta al QR o código de barras`;
     } catch (e: any) {
       this.detenerCamara();
       if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
@@ -3138,9 +3282,29 @@ return {
 
   private detenerCamara() {
     this.scannerRunning = false;
-    try { this.scannerControls?.stop?.(); } catch { /* ignore */ }
+    try { this.scannerControls?.stop(); } catch { /* ignore */ }
     this.scannerControls = null;
+    this.modalTorchOn = false;
     this.detenerVideo(this.scannerVideo?.nativeElement);
+  }
+
+  async alternarLinternaModal() {
+    if (!this.scannerControls?.torchSupported) return;
+    const next = !this.modalTorchOn;
+    if (await this.scannerControls.setTorch(next)) this.modalTorchOn = next;
+  }
+
+  async cambiarCamaraModal() {
+    if (this.modalScannerCameras.length < 2) return;
+    const index = this.modalScannerCameras.findIndex(camera => camera.deviceId === this.modalScannerDeviceId);
+    this.modalScannerDeviceId = this.modalScannerCameras[(index + 1 + this.modalScannerCameras.length) % this.modalScannerCameras.length].deviceId;
+    this.detenerCamara();
+    await this.iniciarCamara();
+  }
+
+  async ajustarZoomModal(event: Event) {
+    const value = Number((event.target as HTMLInputElement).value);
+    if (await this.scannerControls?.setZoom(value)) this.modalZoomValue = value;
   }
 
   async reenfocarScannerMovil() {

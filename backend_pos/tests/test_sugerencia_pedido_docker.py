@@ -14,6 +14,7 @@ Se auto-limpia por prefijo en tearDown; corre contra la BD dev (patron del repo)
 """
 import json
 import math
+import os
 import unittest
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -72,7 +73,7 @@ class SugerenciaPedidoDockerTests(unittest.TestCase):
         seed_permisos(self.db)
         self.db.commit()
         self.prefix = f"QASP_{uuid4().hex[:8]}"
-        self.client = RealHttpClient()
+        self.client = RealHttpClient(os.getenv("INVENTORY_E2E_BASE_URL", "http://127.0.0.1:8000"))
         self.summary = {}
         self.created = {
             "cuentas": [], "sucursales": [], "almacenes": [], "proveedores": [],
@@ -112,6 +113,7 @@ class SugerenciaPedidoDockerTests(unittest.TestCase):
             cuenta_admin_id=self.cuenta_a.id,
             codigo=f"{self.prefix}_{code}",
             nombre=f"{self.prefix} {code}",
+            marca=f"{self.prefix} Marca {code}",
             proveedor_id=proveedor_id,
             precio_compra=Decimal(str(precio_compra)),
             precio_venta=Decimal("10.00"),
@@ -323,6 +325,9 @@ class SugerenciaPedidoDockerTests(unittest.TestCase):
         self.assertAlmostEqual(it1["cantidad_sugerida"], 15.0)
         self.assertAlmostEqual(it1["precio_estimado"], 2.00)
         self.assertAlmostEqual(it1["subtotal_estimado"], 30.00)
+        self.assertEqual(it1["marca"], self.p1.marca)
+        self.assertIsNone(it1["categoria_id"])
+        self.assertIsNone(it1["categoria_nombre"])
 
         # P3: disp 0, min 5, factor 2 -> objetivo 10 -> sugerida 10, precio fallback 3.00
         it3 = self._item(g_sin, "_P3")

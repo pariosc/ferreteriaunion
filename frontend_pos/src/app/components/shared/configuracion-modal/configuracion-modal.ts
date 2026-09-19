@@ -42,14 +42,6 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
 
   showModal = signal(false);
   selectedTab = signal(0);
-  loadingBackup = signal(false);
-  loadingRestore = signal(false);
-  loadingBackupSettings = signal(false);
-  loadingConfiguredBackup = signal(false);
-  restoreFile: File | null = null;
-  backupPassword = '';
-  configuredBackupPassword = '';
-  restorePassword = '';
   loadingPrecios = signal(false);
   loadingShutdown = signal(false);
   shutdownScheduleDays = [0, 1, 2, 3, 4, 5];
@@ -70,29 +62,6 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
     margen_objetivo_global_porcentaje: 0,
     redondeo_precio_sugerido: 'centavos' as 'centavos' | 'entero' | 'cincuenta' | 'noventa',
   });
-  backupConfig = signal({
-    enabled: false,
-    directory: '/app/backups',
-    time: '22:00',
-    days: [0, 1, 2, 3, 4, 5, 6] as number[],
-    last_run_date: null as string | null,
-    last_run_at: null as string | null,
-    last_status: null as string | null,
-    last_error: null as string | null,
-    server_now: null as string | null,
-    server_time: null as string | null,
-    server_weekday: null as number | null,
-  });
-  backupDays = [
-    { value: 0, label: 'Lun' },
-    { value: 1, label: 'Mar' },
-    { value: 2, label: 'Mié' },
-    { value: 3, label: 'Jue' },
-    { value: 4, label: 'Vie' },
-    { value: 5, label: 'Sáb' },
-    { value: 6, label: 'Dom' },
-  ];
-
   posConfig = signal<ConfigPOS>({
     formatoImpresion: 'ticket',
     impresionAlCobrar: 'auto_ticket',
@@ -130,16 +99,6 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
       this.cargarPoliticaPrecios();
       this.cargarCierreSistema();
     }
-    if (this.authService.isSuperadmin()) {
-      this.cargarBackupConfig();
-    }
-  }
-
-  private formatLocalDate(d: Date): string {
-    const ye = d.getFullYear();
-    const mo = String(d.getMonth() + 1).padStart(2, '0');
-    const da = String(d.getDate()).padStart(2, '0');
-    return `${ye}-${mo}-${da}`;
   }
 
   guardarConfigPOS() {
@@ -261,143 +220,6 @@ export class ConfiguracionModalComponent implements OnInit, OnDestroy {
     this.shutdownScheduleDays = this.shutdownScheduleDays.includes(day)
       ? this.shutdownScheduleDays.filter(item => item !== day)
       : [...this.shutdownScheduleDays, day].sort((a, b) => a - b);
-  }
-
-  descargarBackup() {
-    if (!this.backupPassword.trim()) {
-      this.toast('Ingresa tu contraseña de administrador para descargar el respaldo', 'error');
-      return;
-    }
-    this.loadingBackup.set(true);
-    this.http.post('/config/backup', { password: this.backupPassword }, { responseType: 'blob' }).subscribe({
-      next: (blob) => {
-        this.loadingBackup.set(false);
-        this.backupPassword = '';
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `ferreteria_union_backup_${this.formatLocalDate(new Date())}.dump`;
-        a.click();
-        URL.revokeObjectURL(url);
-        this.toast('Respaldo descargado correctamente');
-      },
-      error: (err) => {
-        this.loadingBackup.set(false);
-        this.toast(getErrorMessage(err, 'Error al generar respaldo'), 'error');
-      }
-    });
-  }
-
-  cargarBackupConfig() {
-    this.http.get<any>('/config/backup/settings').subscribe({
-      next: (cfg) => this.backupConfig.update(current => ({ ...current, ...cfg, days: cfg.days || current.days })),
-      error: () => {}
-    });
-  }
-
-  toggleBackupDay(day: number) {
-    this.backupConfig.update(cfg => {
-      const exists = cfg.days.includes(day);
-      const days = exists ? cfg.days.filter(d => d !== day) : [...cfg.days, day].sort((a, b) => a - b);
-      return { ...cfg, days };
-    });
-  }
-
-  guardarBackupConfig() {
-    const cfg = this.backupConfig();
-    if (!cfg.directory.trim()) {
-      this.toast('Ingrese una ruta para guardar respaldos automáticos', 'error');
-      return;
-    }
-    if (cfg.days.length === 0) {
-      this.toast('Seleccione al menos un día para el respaldo automático', 'error');
-      return;
-    }
-    this.loadingBackupSettings.set(true);
-    this.http.put<any>('/config/backup/settings', {
-      enabled: cfg.enabled,
-      directory: cfg.directory.trim(),
-      time: cfg.time,
-      days: cfg.days,
-    }).subscribe({
-      next: (saved) => {
-        this.loadingBackupSettings.set(false);
-        this.backupConfig.update(current => ({ ...current, ...saved, days: saved.days || current.days }));
-        this.toast('Configuración de respaldos guardada');
-      },
-      error: (err) => {
-        this.loadingBackupSettings.set(false);
-        this.toast(getErrorMessage(err, 'Error al guardar configuración de respaldos'), 'error');
-      }
-    });
-  }
-
-  generarBackupConfigurado() {
-    if (!this.configuredBackupPassword.trim()) {
-      this.toast('Ingresa tu contraseña de administrador para generar el respaldo', 'error');
-      return;
-    }
-    this.loadingConfiguredBackup.set(true);
-    this.http.post<any>('/config/backup/run-configured', { password: this.configuredBackupPassword }).subscribe({
-      next: (res) => {
-        this.loadingConfiguredBackup.set(false);
-        this.configuredBackupPassword = '';
-        this.cargarBackupConfig();
-        this.toast(`Respaldo generado en ${res.path}`);
-      },
-      error: (err) => {
-        this.loadingConfiguredBackup.set(false);
-        this.toast(getErrorMessage(err, 'Error al generar respaldo configurado'), 'error');
-      }
-    });
-  }
-
-  onRestoreFileSelected(event: Event) {
-    const input = event.target as HTMLInputElement;
-    if (input.files && input.files[0]) {
-      this.restoreFile = input.files[0];
-    }
-  }
-
-  restaurarBackup() {
-    if (!this.restoreFile) {
-      this.toast('Selecciona un archivo de respaldo primero', 'error');
-      return;
-    }
-    if (!this.restorePassword.trim()) {
-      this.toast('Ingresa tu contraseña de administrador para restaurar el respaldo', 'error');
-      return;
-    }
-    this.dialog.open(ConfirmDialog, {
-      width: '460px',
-      data: {
-        title: 'Restaurar respaldo',
-        message: `¿Restaurar desde "${this.restoreFile!.name}"? Esto podría sobrescribir datos.`,
-        confirmText: 'Restaurar',
-        tone: 'danger',
-        icon: 'restore'
-      }
-    }).afterClosed().subscribe(confirmed => {
-      if (!confirmed) return;
-
-      this.loadingRestore.set(true);
-      const formData = new FormData();
-      formData.append('file', this.restoreFile!);
-      formData.append('password', this.restorePassword);
-
-      this.http.post('/config/restore', formData).subscribe({
-        next: () => {
-          this.loadingRestore.set(false);
-          this.restoreFile = null;
-          this.restorePassword = '';
-          this.toast('Respaldo restaurado correctamente');
-        },
-        error: (err) => {
-          this.loadingRestore.set(false);
-          this.toast(getErrorMessage(err, 'Error al restaurar respaldo'), 'error');
-        }
-      });
-    });
   }
 
   private toast(msg: string, tipo: 'success' | 'error' = 'success') {

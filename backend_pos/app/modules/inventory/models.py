@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Text, Boolean, DateTime, Numeric, Integer, ForeignKey, UniqueConstraint, Index
+from sqlalchemy import Column, String, Text, Boolean, DateTime, Numeric, Integer, ForeignKey, ForeignKeyConstraint, UniqueConstraint, Index, CheckConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func, text
@@ -61,21 +61,68 @@ class SucursalAlmacen(Base):
 class Categoria(Base):
     __tablename__ = "categorias"
     __table_args__ = (
-        UniqueConstraint('cuenta_admin_id', 'nombre', name='uq_categorias_cuenta_nombre'),
+        UniqueConstraint('id', 'cuenta_admin_id', name='uq_categorias_id_cuenta_admin'),
+        ForeignKeyConstraint(
+            ['padre_id', 'cuenta_admin_id'],
+            ['categorias.id', 'categorias.cuenta_admin_id'],
+            name='fk_categorias_padre_tenant',
+            ondelete='RESTRICT',
+        ),
         Index('ix_categorias_cuenta_admin_id', 'cuenta_admin_id'),
+        Index('ix_categorias_cuenta_padre', 'cuenta_admin_id', 'padre_id'),
+        Index(
+            'uq_categorias_cuenta_nombre_raiz',
+            'cuenta_admin_id',
+            text('lower(trim(nombre))'),
+            unique=True,
+            postgresql_where=text('padre_id IS NULL'),
+        ),
+        Index(
+            'uq_categorias_cuenta_padre_nombre',
+            'cuenta_admin_id',
+            'padre_id',
+            text('lower(trim(nombre))'),
+            unique=True,
+            postgresql_where=text('padre_id IS NOT NULL'),
+        ),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    categoria_global_id = Column(UUID(as_uuid=True), ForeignKey("categorias_globales.id", ondelete="SET NULL"), nullable=True)
+    padre_id = Column(UUID(as_uuid=True), nullable=True)
     nombre = Column(String(100), nullable=False)
     controlar_stock_default = Column(Boolean, default=True)
     tipo_uso = Column(String(20), nullable=True)
     color_pastel = Column(String(20), nullable=True)
     cuenta_admin = relationship("CuentaAdmin")
+    categoria_global = relationship("CategoriaGlobal")
+    padre = relationship(
+        "Categoria",
+        remote_side=[id, cuenta_admin_id],
+        foreign_keys=[padre_id, cuenta_admin_id],
+        back_populates="hijas",
+        overlaps="cuenta_admin",
+    )
+    hijas = relationship(
+        "Categoria",
+        back_populates="padre",
+        foreign_keys=[padre_id, cuenta_admin_id],
+        overlaps="cuenta_admin",
+    )
+
+    @property
+    def es_raiz(self) -> bool:
+        return self.padre_id is None
+
+    @property
+    def nivel(self) -> int:
+        return 0 if self.padre_id is None else 1
 
 
 class Proveedor(Base):
     __tablename__ = "proveedores"
     __table_args__ = (
+        UniqueConstraint('id', 'cuenta_admin_id', name='uq_proveedores_id_cuenta_admin'),
         Index('ix_proveedores_cuenta_admin_id', 'cuenta_admin_id'),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
@@ -85,6 +132,74 @@ class Proveedor(Base):
     telefono = Column(String(20))
     esta_activo = Column(Boolean, default=True)
     cuenta_admin = relationship("CuentaAdmin")
+    productos_asignados = relationship(
+        "ProductoProveedor",
+        back_populates="proveedor",
+        overlaps="producto,proveedores_asignados",
+    )
+
+
+class ProductoProveedor(Base):
+    __tablename__ = "producto_proveedores"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["producto_id", "cuenta_admin_id"],
+            ["productos.id", "productos.cuenta_admin_id"],
+            name="fk_producto_proveedores_producto_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["proveedor_id", "cuenta_admin_id"],
+            ["proveedores.id", "proveedores.cuenta_admin_id"],
+            name="fk_producto_proveedores_proveedor_tenant",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "producto_id",
+            "proveedor_id",
+            name="uq_producto_proveedores_producto_proveedor",
+        ),
+        CheckConstraint(
+            "costo_referencial IS NULL OR costo_referencial >= 0",
+            name="ck_producto_proveedores_costo_no_negativo",
+        ),
+        Index("ix_producto_proveedores_cuenta_admin_id", "cuenta_admin_id"),
+        Index("ix_producto_proveedores_proveedor_id", "proveedor_id"),
+        Index(
+            "uq_producto_proveedores_principal_activo",
+            "producto_id",
+            unique=True,
+            postgresql_where=text("es_principal = true AND esta_activo = true"),
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), nullable=False)
+    producto_id = Column(UUID(as_uuid=True), nullable=False)
+    proveedor_id = Column(UUID(as_uuid=True), nullable=False)
+    es_principal = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    codigo_proveedor = Column(String(80), nullable=True)
+    costo_referencial = Column(Numeric(12, 2), nullable=True)
+    esta_activo = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    actualizado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    producto = relationship(
+        "Producto",
+        back_populates="proveedores_asignados",
+        foreign_keys=[producto_id],
+        overlaps="productos_asignados",
+    )
+    proveedor = relationship(
+        "Proveedor",
+        back_populates="productos_asignados",
+        foreign_keys=[proveedor_id],
+        overlaps="producto,proveedores_asignados",
+    )
+
+    @property
+    def proveedor_nombre(self) -> str | None:
+        return self.proveedor.nombre if self.proveedor else None
 
 
 class Lote(Base):
@@ -135,6 +250,7 @@ class LoteItem(Base):
 class Producto(Base):
     __tablename__ = "productos"
     __table_args__ = (
+        UniqueConstraint('id', 'cuenta_admin_id', name='uq_productos_id_cuenta_admin'),
         UniqueConstraint('cuenta_admin_id', 'codigo', name='uq_productos_cuenta_codigo'),
         Index('ix_productos_cuenta_admin_id', 'cuenta_admin_id'),
         Index('ix_productos_categoria_id', 'categoria_id'),
@@ -185,6 +301,17 @@ class Producto(Base):
         back_populates="producto_principal",
         cascade="all, delete-orphan",
     )
+    proveedores_asignados = relationship(
+        "ProductoProveedor",
+        back_populates="producto",
+        cascade="all, delete-orphan",
+        order_by="ProductoProveedor.es_principal.desc(), ProductoProveedor.creado_en.asc()",
+        overlaps="productos_asignados",
+    )
+
+    @property
+    def proveedores(self):
+        return self.proveedores_asignados
 
 
 class ProductoPresentacion(Base):

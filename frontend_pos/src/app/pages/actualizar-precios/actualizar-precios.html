@@ -48,25 +48,33 @@
     <div class="filters-bar">
       <label class="search-field">
         <mat-icon>search</mat-icon>
-        <input type="search" placeholder="Buscar producto, código, presentación o barras…"
+        <input type="search" placeholder="Buscar producto, código, marca, presentación o barras…"
           [ngModel]="searchTerm()" (ngModelChange)="onSearch($event)">
         <button *ngIf="searchTerm()" type="button" aria-label="Limpiar búsqueda" (click)="onSearch('')"><mat-icon>close</mat-icon></button>
       </label>
-      <select class="filter-select" [ngModel]="categoriaId()" (ngModelChange)="categoriaId.set($event); aplicarFiltro()">
+      <label class="filter-field"><span>Categoría</span><select class="filter-select" [ngModel]="categoriaId()" (ngModelChange)="categoriaId.set($event); aplicarFiltro()">
         <option value="">Todas las categorías</option>
         <option *ngFor="let categoria of categorias()" [value]="categoria.id">{{ categoria.nombre }}</option>
-      </select>
-      <select class="filter-select" [ngModel]="proveedorId()" (ngModelChange)="proveedorId.set($event); aplicarFiltro()">
+      </select></label>
+      <label class="filter-field"><span>Proveedor</span><select class="filter-select" [ngModel]="proveedorId()" (ngModelChange)="proveedorId.set($event); aplicarFiltro()">
         <option value="">Todos los proveedores</option>
         <option *ngFor="let proveedor of proveedores()" [value]="proveedor.id">{{ proveedor.nombre }}</option>
-      </select>
-      <select class="filter-select" [ngModel]="estado()" (ngModelChange)="setEstado($event)">
+      </select></label>
+      <label class="filter-field"><span>Marca</span><select class="filter-select" [ngModel]="marca()" (ngModelChange)="marca.set($event); aplicarFiltro()">
+        <option value="">Todas las marcas</option>
+        <option *ngFor="let item of marcas()" [value]="item">{{ item }}</option>
+      </select></label>
+      <label class="filter-field"><span>Estado</span><select class="filter-select" [ngModel]="estado()" (ngModelChange)="setEstado($event)">
         <option value="todos">Todos los estados</option>
         <option value="sin_precio">Sin precio fijo</option>
         <option value="bajo_costo">Precio bajo costo</option>
         <option value="margen_bajo">Margen insuficiente</option>
         <option value="no_disponibles">No disponibles en POS</option>
-      </select>
+      </select></label>
+      <button type="button" class="clear-filters" (click)="limpiarFiltros()"
+        [disabled]="!searchTerm() && !categoriaId() && !proveedorId() && !marca() && estado()==='todos'">
+        <mat-icon>filter_alt_off</mat-icon> Limpiar
+      </button>
       <span class="result-count">{{ total() }} resultado{{ total() === 1 ? '' : 's' }}</span>
     </div>
 
@@ -135,7 +143,7 @@
             <td class="check-col"><input type="checkbox" [checked]="selectedIds().has(row.presentacion_id)" (change)="toggleFila(row)" [attr.aria-label]="'Seleccionar ' + row.producto_nombre"></td>
             <td class="product-col">
               <div class="product-main"><strong>{{ row.producto_nombre }}</strong><span class="code">{{ row.producto_codigo }}</span></div>
-              <div class="presentation"><mat-icon>inventory_2</mat-icon>{{ row.presentacion_nombre }}<span *ngIf="!row.es_base">× {{ row.presentacion_factor | number:'1.0-3' }}</span><span class="base-badge" *ngIf="row.es_base">Base</span><span *ngIf="row.proveedor_nombre">· {{ row.proveedor_nombre }}</span></div>
+              <div class="presentation"><mat-icon>inventory_2</mat-icon>{{ row.presentacion_nombre }}<span *ngIf="!row.es_base">× {{ row.presentacion_factor | number:'1.0-3' }}</span><span class="base-badge" *ngIf="row.es_base">Base</span><span *ngIf="row.marca">· {{ row.marca }}</span><span *ngIf="row.proveedor_nombre">· {{ row.proveedor_nombre }}</span></div>
               <span class="mobile-category">{{ row.categoria_nombre || 'Sin categoría' }}</span>
             </td>
             <td class="category-col">{{ row.categoria_nombre || 'Sin categoría' }}</td>

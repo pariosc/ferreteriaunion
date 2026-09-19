@@ -2,7 +2,7 @@
 <div class="inv-page">
 
   <!-- PAGE HEADER -->
-  <div class="page-header" *ngIf="tabActivo() !== 'actualizar-precios'">
+  <div class="page-header">
     <div class="header-left">
       <div class="header-icon"><mat-icon>inventory_2</mat-icon></div>
       <div>
@@ -10,10 +10,7 @@
         <p class="page-sub">Gestión de productos, stock y movimientos</p>
       </div>
     </div>
-    <div class="header-actions">
-      <select class="select-sm" (change)="onTipoImportChange($event)">
-        <option value="productos">Productos</option>
-      </select>
+    <div class="header-actions" *ngIf="tabActivo()==='productos'">
       <button class="btn-secondary" *ngIf="canVerProductos()" (click)="descargarPlantilla()" matTooltip="Plantilla Excel oficial. Solo codigo y nombre son obligatorios; las celdas opcionales vacías conservan los valores existentes. No modifica stock físico.">
         <mat-icon>download</mat-icon>
         <span class="btn-label">Plantilla</span>
@@ -26,6 +23,10 @@
         <mat-icon>upload</mat-icon>
         <span class="btn-label">Importar</span>
       </button>
+      <button class="btn-secondary" *ngIf="canProductosEditar()" (click)="abrirTraerCatalogo()" matTooltip="Traer productos del catálogo común como productos desactivados, listos para completar precio y stock">
+        <mat-icon>cloud_download</mat-icon>
+        <span class="btn-label">Traer del catálogo</span>
+      </button>
       <button class="btn-secondary" *ngIf="canVerProductos()" (click)="descargarConfiguracionCatalogo()" matTooltip="Descargar catálogo común con sus datos privados editables">
         <mat-icon>download_for_offline</mat-icon><span class="btn-label">Catálogo</span>
       </button>
@@ -34,14 +35,14 @@
       </button>
       <input #catalogConfigFile type="file" accept=".xlsx" (change)="importarConfiguracionCatalogo($event)" style="display:none">
       <input #fileInput type="file" accept=".xlsx" (change)="onFileSelected($event)" style="display:none">
-      <button class="btn-primary" *ngIf="canVerProductos()" (click)="abrirNuevo()">
+      <button class="btn-primary" *ngIf="canProductosEditar()" (click)="abrirNuevo()">
         <mat-icon>add</mat-icon> Nuevo Producto
       </button>
     </div>
   </div>
 
   <!-- KPI CARDS -->
-  <div class="kpi-row" *ngIf="tabActivo() !== 'actualizar-precios'">
+  <div class="kpi-row">
     <div class="kpi-card">
       <div class="kpi-icon icon-blue"><mat-icon>inventory_2</mat-icon></div>
       <div class="kpi-body">
@@ -76,7 +77,7 @@
   </div>
 
   <!-- MAIN CARD -->
-  <div class="main-card">
+  <div class="main-card" [class.tabs-only]="tabActivo()==='categorias' || tabActivo()==='lotes' || tabActivo()==='conteo' || tabActivo()==='ajustes' || tabActivo()==='actualizar-precios' || tabActivo()==='sugerencia-pedido'">
 
     <!-- TABS -->
     <div class="tabs-bar">
@@ -116,83 +117,77 @@
       </button>
     </div>
 
-    <!-- TOOLBAR (tabs productos / stock) -->
-    <div class="toolbar" *ngIf="tabActivo() !== 'movimientos' && tabActivo() !== 'categorias' && tabActivo() !== 'lotes' && tabActivo() !== 'conteo' && tabActivo() !== 'actualizar-precios' && tabActivo() !== 'ajustes' && tabActivo() !== 'sugerencia-pedido'">
-      <div class="toolbar-left-inner">
-        <div class="search-box" [class.focused]="searchFocused">
+    <!-- FILTROS UNIFICADOS: PRODUCTOS / STOCK -->
+    <div class="inv-filter-bar" *ngIf="tabActivo()==='productos' || tabActivo()==='stock'">
+      <div class="inv-filter-controls">
+        <label class="inv-search" [class.focused]="searchFocused">
           <mat-icon>search</mat-icon>
-          <input
-            [placeholder]="tabActivo()==='productos' ? 'Buscar nombre, código, proveedor...' : 'Buscar producto...'"
-            [value]="busqueda()"
-            (input)="setBusqueda($any($event.target).value)"
-            (focus)="searchFocused=true"
-            (blur)="searchFocused=false">
-          <button *ngIf="busqueda()" class="search-clear" (click)="setBusqueda('')">
-            <mat-icon>close</mat-icon>
-          </button>
-        </div>
-        <div class="filter-chips" *ngIf="tabActivo()==='productos' && canVerProductos()">
-          <button class="filter-btn" [class.active]="filtroCategoria()==='todas'"
-            (click)="filtroCategoria.set('todas')">Todas</button>
-          <button class="filter-btn" *ngFor="let c of categorias()"
-            [class.active]="filtroCategoria()===c.id"
-            (click)="filtroCategoria.set(c.id)">{{ c.nombre }}</button>
-        </div>
-        <div class="filter-chips" *ngIf="tabActivo()==='productos' && canVerProductos()">
-          <button class="filter-btn" [class.active]="filtroEstadoProducto()==='activos'"
-            (click)="setFiltroEstadoProducto('activos')">Activos</button>
-          <button class="filter-btn" [class.active]="filtroEstadoProducto()==='inactivos'"
-            (click)="setFiltroEstadoProducto('inactivos')">Inactivos</button>
-          <button class="filter-btn" [class.active]="filtroEstadoProducto()==='todos'"
-            (click)="setFiltroEstadoProducto('todos')">Todos</button>
-          <span class="chip-loading" *ngIf="cargandoInactivos()"><mat-icon>hourglass_empty</mat-icon></span>
-        </div>
-        <div class="filter-chips" *ngIf="tabActivo()==='stock' && canVerStock()">
-          <select class="select-sm" [ngModel]="filtroAlmacen()" (ngModelChange)="setAlmacen($event)" matTooltip="Filtrar por almacén">
+          <input [placeholder]="tabActivo()==='productos' ? 'Buscar nombre, código, marca o proveedor…' : 'Buscar producto, código o barras…'"
+            [value]="busqueda()" (input)="setBusqueda($any($event.target).value)"
+            (focus)="searchFocused=true" (blur)="searchFocused=false">
+          <button *ngIf="busqueda()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="setBusqueda('')"><mat-icon>close</mat-icon></button>
+        </label>
+
+        <label class="inv-filter-field" *ngIf="tabActivo()==='productos'">
+          <span>Categoría</span>
+          <select [ngModel]="filtroCategoria()" (ngModelChange)="setCategoriaProductos($event)">
+            <option value="todas">Todas las categorías</option>
+            <option *ngFor="let c of categorias()" [value]="c.id">{{ categoriaLabel(c) }}</option>
+          </select>
+        </label>
+        <label class="inv-filter-field" *ngIf="tabActivo()==='productos'">
+          <span>Estado</span>
+          <select [ngModel]="filtroEstadoProducto()" (ngModelChange)="setFiltroEstadoProducto($event)">
+            <option value="activos">Activos</option>
+            <option value="inactivos">Inactivos</option>
+            <option value="todos">Todos</option>
+          </select>
+          <mat-icon class="inv-filter-loading" *ngIf="cargandoInactivos()">hourglass_empty</mat-icon>
+        </label>
+
+        <label class="inv-filter-field" *ngIf="tabActivo()==='stock'">
+          <span>Almacén</span>
+          <select [ngModel]="filtroAlmacen()" (ngModelChange)="setAlmacen($event)">
             <option value="todos">Todos los almacenes</option>
             <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
           </select>
-        </div>
-        <div class="filter-chips" *ngIf="tabActivo()==='stock' && canVerStock()">
-          <button class="filter-btn" [class.active]="filtroEstadoStock()==='todos'"
-            (click)="setEstadoStock('todos')">Todos</button>
-          <button class="filter-btn" [class.active]="filtroEstadoStock()==='agotado'"
-            (click)="setEstadoStock('agotado')">Agotados</button>
-          <button class="filter-btn" [class.active]="filtroEstadoStock()==='bajo'"
-            (click)="setEstadoStock('bajo')">Bajo mín.</button>
-          <button class="filter-btn" [class.active]="filtroEstadoStock()==='ok'"
-            (click)="setEstadoStock('ok')">Con stock</button>
-        </div>
-        <div class="stock-extras" *ngIf="tabActivo()==='stock' && canVerStock()">
-          <select class="select-sm" [ngModel]="filtroCategoriaStock()" (ngModelChange)="setCategoriaStock($event)">
+        </label>
+        <label class="inv-filter-field" *ngIf="tabActivo()==='stock'">
+          <span>Categoría</span>
+          <select [ngModel]="filtroCategoriaStock()" (ngModelChange)="setCategoriaStock($event)">
             <option value="todas">Todas las categorías</option>
-            <option *ngFor="let c of categorias()" [value]="c.id">{{ c.nombre }}</option>
+            <option *ngFor="let c of categorias()" [value]="c.id">{{ categoriaLabel(c) }}</option>
           </select>
-          <label class="chk-incluir">
-            <input type="checkbox" [checked]="incluirSinStock()" (change)="incluirSinStock.set($any($event.target).checked)">
-            Incluir sin stock (0)
-          </label>
-        </div>
+        </label>
+        <label class="inv-filter-field" *ngIf="tabActivo()==='stock'">
+          <span>Estado</span>
+          <select [ngModel]="filtroEstadoStock()" (ngModelChange)="setEstadoStock($event)">
+            <option value="todos">Todos los estados</option>
+            <option value="agotado">Agotados</option>
+            <option value="bajo">Bajo mínimo</option>
+            <option value="ok">Con stock</option>
+          </select>
+        </label>
+        <label class="inv-check" *ngIf="tabActivo()==='stock'">
+          <input type="checkbox" [checked]="incluirSinStock()" (change)="incluirSinStock.set($any($event.target).checked); paginaStock.set(1)">
+          <span>Incluir sin stock</span>
+        </label>
       </div>
-      <div class="toolbar-right">
-        <span class="result-count" *ngIf="tabActivo()==='productos' && canVerProductos()">
-          {{ productosFiltrados().length }}
-        </span>
-
-        <div class="table-actions" *ngIf="tabActivo()==='stock' && canVerStock()">
-          <button mat-icon-button *ngIf="filtroAlmacen()!=='todos' && canProductosEditar()"
-            class="export-icon-btn" (click)="abrirGestionUbicaciones()" matTooltip="Gestionar ubicaciones de este almacén">
-            <mat-icon>place</mat-icon>
-          </button>
-          <button mat-icon-button class="export-icon-btn export-pdf" (click)="exportarStockPdf()" matTooltip="Exportar PDF">
-            <mat-icon>picture_as_pdf</mat-icon>
-          </button>
-          <button mat-icon-button class="export-icon-btn export-excel" (click)="exportarStockExcel()" matTooltip="Exportar Excel">
-            <mat-icon>table_chart</mat-icon>
-          </button>
-          <button mat-icon-button class="export-icon-btn export-print" (click)="imprimirStockPdf()" matTooltip="Imprimir">
-            <mat-icon>print</mat-icon>
-          </button>
+      <div class="inv-filter-meta">
+        <button type="button" class="inv-clear-btn" *ngIf="tabActivo()==='productos'" (click)="limpiarFiltrosProductos()"
+          [disabled]="!busqueda() && filtroCategoria()==='todas' && filtroEstadoProducto()==='activos'">
+          <mat-icon>filter_alt_off</mat-icon> Limpiar
+        </button>
+        <button type="button" class="inv-clear-btn" *ngIf="tabActivo()==='stock'" (click)="limpiarFiltrosStock()"
+          [disabled]="!busqueda() && filtroAlmacen()==='todos' && filtroCategoriaStock()==='todas' && filtroEstadoStock()==='todos' && !incluirSinStock()">
+          <mat-icon>filter_alt_off</mat-icon> Limpiar
+        </button>
+        <span class="inv-result-count">{{ tabActivo()==='productos' ? productosFiltrados().length : stockFiltrado().length }} resultado(s)</span>
+        <div class="inv-filter-actions" *ngIf="tabActivo()==='stock'">
+          <button mat-icon-button *ngIf="filtroAlmacen()!=='todos' && canProductosEditar()" class="export-icon-btn" (click)="abrirGestionUbicaciones()" matTooltip="Gestionar ubicaciones"><mat-icon>place</mat-icon></button>
+          <button mat-icon-button class="export-icon-btn export-pdf" (click)="exportarStockPdf()" matTooltip="Exportar PDF"><mat-icon>picture_as_pdf</mat-icon></button>
+          <button mat-icon-button class="export-icon-btn export-excel" (click)="exportarStockExcel()" matTooltip="Exportar Excel"><mat-icon>table_chart</mat-icon></button>
+          <button mat-icon-button class="export-icon-btn export-print" (click)="imprimirStockPdf()" matTooltip="Imprimir"><mat-icon>print</mat-icon></button>
         </div>
       </div>
     </div>
@@ -226,7 +221,8 @@
               <th>Producto</th>
               <th class="hide-md">Marca</th>
               <th class="hide-md">Categoría</th>
-              <th class="hide-md">Proveedor</th>
+              <th class="hide-md">Clasificación global</th>
+              <th class="hide-md">Proveedores</th>
               <th>P. Compra</th>
               <th>Precios de venta</th>
               <th>Stock</th>
@@ -268,7 +264,10 @@
               <td class="hide-md" data-label="Categoría">
                 <span class="cat-chip">{{ getCategoriaNombre(p.categoria_id) }}</span>
               </td>
-              <td class="hide-md text-muted text-sm" data-label="Proveedor">{{ getProveedorNombre(p.proveedor_id) }}</td>
+              <td class="hide-md text-muted text-sm" data-label="Clasificación global">
+                {{ getProductoCategoriaGlobalNombre(p) }}
+              </td>
+              <td class="hide-md text-muted text-sm" data-label="Proveedores">{{ getProductoProveedoresLabel(p) }}</td>
               <td class="mono text-sm" data-label="P. Compra">Bs {{ p.precio_compra }}</td>
               <td data-label="Precios de venta">
                 <button type="button" class="btn-outline-xs" (click)="abrirPresentaciones(p, true)">
@@ -279,7 +278,7 @@
                 <span class="stock-num"
                   [class.text-danger]="estadoProducto(p)==='agotado'"
                   [class.text-warn]="estadoProducto(p)==='bajo'">
-                  {{ stockTotal(p.id) }} {{ p.unidad }}
+                  {{ stockDisponibleTotal(p.id) }} {{ p.unidad }} disponibles
                 </span>
               </td>
               <td data-label="Disponibilidad">
@@ -358,7 +357,9 @@
               <th>Producto</th>
               <th>Almacén</th>
               <th>Ubicación</th>
-              <th>Cantidad</th>
+              <th>Físico</th>
+              <th>Reservado</th>
+              <th>Disponible</th>
               <th>Mínimo</th>
               <th>Nivel</th>
               <th>P. Venta</th>
@@ -367,8 +368,8 @@
           </thead>
           <tbody>
             <tr *ngFor="let s of stockPaginado()" [class.row-inactive]="s.producto_esta_activo === false"
-              [class.row-critical]="s.cantidad===0"
-              [class.row-warn]="s.cantidad>0 && s.cantidad<=s.stock_minimo">
+              [class.row-critical]="disponibleItem(s)<=0"
+              [class.row-warn]="disponibleItem(s)>0 && disponibleItem(s)<=s.stock_minimo">
               <td data-label="Producto">
                 <div class="cell-product">
                   <ng-container *ngIf="s.imagen_url; else sinImgStock">
@@ -423,12 +424,14 @@
                   </ng-template>
                 </ng-template>
               </td>
-              <td data-label="Cantidad">
+              <td data-label="Físico" class="mono">{{ s.cantidad }} {{ s.unidad }}</td>
+              <td data-label="Reservado" class="mono text-muted">{{ (s.reservado || 0) }} {{ s.unidad }}</td>
+              <td data-label="Disponible">
                 <span class="qty-badge"
                   [class.qty-ok]="estadoItem(s)==='ok'"
                   [class.qty-warn]="estadoItem(s)==='bajo'"
                   [class.qty-danger]="estadoItem(s)==='agotado'">
-                  {{ s.cantidad }} {{ s.unidad }}
+                  {{ disponibleItem(s) }} {{ s.unidad }}
                 </span>
               </td>
               <td class="text-muted text-sm mono" data-label="Mínimo">{{ s.stock_minimo }} {{ s.unidad }}</td>
@@ -474,19 +477,28 @@
 
     <!-- TAB 3 — ALERTAS -->
     <div *ngIf="tabActivo()==='alertas' && canVerAlertas()">
-      <div class="alertas-toolbar" *ngIf="alertas().length > 0 || alertasOcultas().length > 0">
-        <div class="alertas-toolbar-left">
-          <span class="result-count">
-            {{ alertasFiltradas().length }} en alerta<span *ngIf="filtroProveedorAlerta() !== 'todos'"> (de {{ alertas().length }})</span>
-          </span>
-          <select class="select-sm" [ngModel]="filtroProveedorAlerta()" (ngModelChange)="filtroProveedorAlerta.set($event)"
-            matTooltip="Filtrar alertas por proveedor">
-            <option value="todos">Todos los proveedores</option>
-            <option *ngFor="let p of proveedoresConAlerta().lista" [value]="p.id">{{ p.nombre }}</option>
-            <option *ngIf="proveedoresConAlerta().haySin" value="sin">Sin proveedor</option>
-          </select>
+      <div class="inv-filter-bar" *ngIf="alertas().length > 0 || alertasOcultas().length > 0">
+        <div class="inv-filter-controls">
+          <label class="inv-search">
+            <mat-icon>search</mat-icon>
+            <input placeholder="Buscar producto, código o almacén…" [ngModel]="busquedaAlertas()" (ngModelChange)="busquedaAlertas.set($event)">
+            <button *ngIf="busquedaAlertas()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="busquedaAlertas.set('')"><mat-icon>close</mat-icon></button>
+          </label>
+          <label class="inv-filter-field">
+            <span>Proveedor</span>
+            <select [ngModel]="filtroProveedorAlerta()" (ngModelChange)="filtroProveedorAlerta.set($event)">
+              <option value="todos">Todos los proveedores</option>
+              <option *ngFor="let p of proveedoresConAlerta().lista" [value]="p.id">{{ p.nombre }}</option>
+              <option *ngIf="proveedoresConAlerta().haySin" value="sin">Sin proveedor</option>
+            </select>
+          </label>
         </div>
-        <div class="table-actions">
+        <div class="inv-filter-meta">
+          <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosAlertas()" [disabled]="!busquedaAlertas() && filtroProveedorAlerta()==='todos'">
+            <mat-icon>filter_alt_off</mat-icon> Limpiar
+          </button>
+          <span class="inv-result-count">{{ alertasFiltradas().length }} en alerta</span>
+          <div class="inv-filter-actions">
           <button class="btn-sm btn-secondary" *ngIf="alertasOcultas().length > 0"
             (click)="verAlertasOcultas.set(!verAlertasOcultas())">
             <mat-icon>{{ verAlertasOcultas() ? 'visibility_off' : 'visibility' }}</mat-icon>
@@ -495,6 +507,7 @@
           <button class="btn-sm btn-secondary" *ngIf="alertasOcultas().length > 0" (click)="restaurarAlertasOcultas()">
             <mat-icon>restart_alt</mat-icon> Restaurar todas
           </button>
+          </div>
         </div>
       </div>
       <div class="empty-state success-empty" *ngIf="alertas().length === 0 && alertasOcultas().length === 0">
@@ -505,15 +518,15 @@
       <div class="empty-state" *ngIf="alertas().length > 0 && alertasFiltradas().length === 0">
         <div class="empty-icon"><mat-icon>filter_alt_off</mat-icon></div>
         <p class="empty-title">Sin alertas de este proveedor</p>
-        <p class="empty-sub">Cambiá el filtro para ver otras.</p>
+        <p class="empty-sub">Cambia la búsqueda o los filtros para ver otras.</p>
       </div>
       <div class="alertas-list" *ngIf="alertasFiltradas().length > 0">
         <div class="alerta-item"
           *ngFor="let s of alertasFiltradas()"
-          [class.alerta-agotado]="s.cantidad===0"
-          [class.alerta-bajo]="s.cantidad>0 && s.cantidad<=s.stock_minimo">
+          [class.alerta-agotado]="disponibleItem(s)<=0"
+          [class.alerta-bajo]="disponibleItem(s)>0 && disponibleItem(s)<=s.stock_minimo">
           <div class="alerta-icon-wrap">
-            <mat-icon>{{ s.cantidad===0 ? 'remove_shopping_cart' : 'warning_amber' }}</mat-icon>
+            <mat-icon>{{ disponibleItem(s)<=0 ? 'remove_shopping_cart' : 'warning_amber' }}</mat-icon>
           </div>
           <ng-container *ngIf="s.imagen_url; else sinImgAlerta">
             <img [src]="s.imagen_url" class="product-thumb" alt="{{ s.producto }}">
@@ -537,16 +550,16 @@
           </div>
           <div class="alerta-stock">
             <div class="alerta-cant"
-              [class.text-danger]="s.cantidad===0"
-              [class.text-warn]="s.cantidad>0">
-              {{ s.cantidad }} {{ s.unidad }}
+              [class.text-danger]="disponibleItem(s)<=0"
+              [class.text-warn]="disponibleItem(s)>0">
+              {{ disponibleItem(s) }} {{ s.unidad }} disponibles
             </div>
             <div class="alerta-min">mín. {{ s.stock_minimo }}</div>
           </div>
           <span class="status-badge"
-            [class.badge-danger]="s.cantidad===0"
-            [class.badge-warn]="s.cantidad>0">
-            {{ s.cantidad === 0 ? 'Agotado' : 'Stock bajo' }}
+            [class.badge-danger]="disponibleItem(s)<=0"
+            [class.badge-warn]="disponibleItem(s)>0">
+            {{ disponibleItem(s) <= 0 ? 'Agotado' : 'Stock bajo' }}
           </span>
           <button class="alerta-action-btn" matTooltip="Quitar alerta" (click)="ignorarAlerta(s)">
             <mat-icon>visibility_off</mat-icon>
@@ -578,7 +591,7 @@
             </div>
           </div>
           <div class="alerta-stock">
-            <div class="alerta-cant">{{ s.cantidad }} {{ s.unidad }}</div>
+            <div class="alerta-cant">{{ disponibleItem(s) }} {{ s.unidad }} disponibles</div>
             <div class="alerta-min">mín. {{ s.stock_minimo }}</div>
           </div>
           <button class="alerta-quitar-btn" matTooltip="Restaurar alerta" (click)="restaurarAlerta(s)">
@@ -590,47 +603,58 @@
 
     <!-- TAB 4 — MOVIMIENTOS -->
     <div *ngIf="tabActivo()==='movimientos' && canVerMovimientos()">
-      <div class="toolbar toolbar-movimientos">
-        <div class="search-box" [class.focused]="searchFocusedMov">
+      <div class="inv-filter-bar">
+        <div class="inv-filter-controls">
+        <label class="inv-search" [class.focused]="searchFocusedMov">
           <mat-icon>search</mat-icon>
           <input placeholder="Buscar por nombre, código o barras..."
             [value]="busquedaMov()"
             (input)="setBusquedaMov($any($event.target).value)"
             (focus)="searchFocusedMov=true" (blur)="searchFocusedMov=false">
-          <button *ngIf="busquedaMov()" class="search-clear" (click)="setBusquedaMov('')">
+          <button *ngIf="busquedaMov()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="setBusquedaMov('')">
             <mat-icon>close</mat-icon>
           </button>
+        </label>
+        <label class="inv-filter-field">
+          <span>Tipo</span>
+          <select [ngModel]="filtroMovTipo()" (ngModelChange)="filtroMovTipo.set($event); aplicarFiltroMovimientos()">
+            <option value="">Todos los tipos</option>
+            <option value="entrada">Entradas</option>
+            <option value="salida">Salidas</option>
+            <option value="transferencia_out">Transferencias</option>
+            <option value="ajuste">Ajustes</option>
+            <option value="ajuste_entrada">Ajustes entrada</option>
+            <option value="ajuste_salida">Ajustes salida</option>
+          </select>
+        </label>
+        <label class="inv-filter-field">
+          <span>Almacén</span>
+          <select [ngModel]="filtroMovAlmacen()" (ngModelChange)="filtroMovAlmacen.set($event); aplicarFiltroMovimientos()">
+            <option value="todos">Todos los almacenes</option>
+            <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+          </select>
+        </label>
+        <label class="inv-filter-field inv-filter-date">
+          <span>Desde</span>
+          <input type="date" [(ngModel)]="filtroFechaDesde" [max]="filtroFechaHasta || null" (change)="aplicarFechas()">
+        </label>
+        <label class="inv-filter-field inv-filter-date">
+          <span>Hasta</span>
+          <input type="date" [(ngModel)]="filtroFechaHasta" [min]="filtroFechaDesde || null" (change)="aplicarFechas()">
+        </label>
+        <div class="inv-quick-dates" aria-label="Rangos de fecha rápidos">
+          <button type="button" (click)="filtrosFechaRapidos(0)">Hoy</button>
+          <button type="button" (click)="filtrosFechaRapidos(7)">7 días</button>
+          <button type="button" (click)="filtrosFechaRapidos(30)">30 días</button>
         </div>
-<div class="toolbar-right">
-          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="tipo-filter-select">
-            <mat-select [(value)]="filtroMovTipoValue" (selectionChange)="filtroMovTipo.set($any($event.value)); aplicarFiltroMovimientos()">
-              <mat-option value="">Todos</mat-option>
-              <mat-option value="entrada">Entradas</mat-option>
-              <mat-option value="salida">Salidas</mat-option>
-              <mat-option value="transferencia_out">Transferencias</mat-option>
-              <mat-option value="ajuste">Ajustes</mat-option>
-              <mat-option value="ajuste_entrada">Ajustes entrada</mat-option>
-              <mat-option value="ajuste_salida">Ajustes salida</mat-option>
-            </mat-select>
-          </mat-form-field>
-          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="tipo-filter-select">
-            <mat-select [(value)]="filtroMovAlmacenValue" (selectionChange)="filtroMovAlmacen.set($any($event.value)); aplicarFiltroMovimientos()">
-              <mat-option value="todos">Todos</mat-option>
-              <mat-option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</mat-option>
-            </mat-select>
-          </mat-form-field>
-          <div class="date-capsule">
-            <mat-icon class="date-capsule-icon">calendar_today</mat-icon>
-            <input type="date" [(ngModel)]="filtroFechaDesde" (change)="aplicarFechas()" class="date-capsule-input">
-            <span class="date-capsule-sep">|</span>
-            <input type="date" [(ngModel)]="filtroFechaHasta" (change)="aplicarFechas()" class="date-capsule-input">
-          </div>
-          <div class="btn-toggle-group">
-            <button class="toggle-btn" (click)="filtrosFechaRapidos(0)">Hoy</button>
-            <button class="toggle-btn" (click)="filtrosFechaRapidos(7)">7 días</button>
-            <button class="toggle-btn" (click)="filtrosFechaRapidos(30)">30 días</button>
-          </div>
-          <span class="result-count">{{ movimientosFiltrados().length }}</span>
+        </div>
+        <div class="inv-filter-meta">
+          <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosMovimientos()"
+            [disabled]="!busquedaMov() && !filtroMovTipo() && filtroMovAlmacen()==='todos' && !filtroFechaDesde && !filtroFechaHasta">
+            <mat-icon>filter_alt_off</mat-icon> Limpiar
+          </button>
+          <span class="inv-result-count">{{ movimientosFiltrados().length }} resultado(s)</span>
+          <div class="inv-filter-actions">
           <button mat-icon-button class="export-icon-btn export-pdf" (click)="imprimirMovimientos()" matTooltip="Exportar PDF">
             <mat-icon>picture_as_pdf</mat-icon>
           </button>
@@ -640,7 +664,8 @@
           <button mat-icon-button class="export-icon-btn export-print" (click)="imprimirPdfMovimientos()" matTooltip="Imprimir">
             <mat-icon>print</mat-icon>
           </button>
-</div>
+          </div>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="data-table mobile-cards">
@@ -766,11 +791,20 @@
               <select class="form-input" [ngModel]="productoForm.catalogo_producto_id || ''" (ngModelChange)="seleccionarCatalogoProducto($event)">
                 <option value="">Producto nuevo (se enviará como sugerencia)</option>
                 <option *ngFor="let item of catalogoProductos()" [value]="item.id">
-                  {{ item.codigo ? item.codigo + ' · ' : '' }}{{ item.nombre }}{{ item.marca ? ' · ' + item.marca : '' }} · {{ item.estado === 'verificado' ? 'Verificado' : 'Pendiente' }}
+                  {{ item.codigo ? item.codigo + ' · ' : '' }}{{ item.nombre }}{{ item.marca ? ' · ' + item.marca : '' }}{{ item.proveedor_global_nombre ? ' · Prov. ' + item.proveedor_global_nombre : '' }} · {{ item.estado === 'verificado' ? 'Verificado' : 'Pendiente' }}
                 </option>
               </select>
+              <div class="producto-origen-banner" [class.heredado]="!!productoForm.catalogo_producto_id" [class.interno]="!productoForm.catalogo_producto_id">
+                <mat-icon>{{ productoForm.catalogo_producto_id ? 'cloud_done' : 'storefront' }}</mat-icon>
+                <div>
+                  <strong>{{ productoForm.catalogo_producto_id ? 'Producto heredado del catálogo maestro' : 'Producto interno de esta tienda' }}</strong>
+                  <small *ngIf="productoForm.catalogo_producto_id">La identidad compartida la administra Superadmin. Aquí configuras precios, proveedor, stock y operación local.</small>
+                  <small *ngIf="!productoForm.catalogo_producto_id">Este producto solo pertenece a esta cuenta y no modifica el catálogo global.</small>
+                </div>
+              </div>
               <small class="form-hint" *ngIf="modoEdicion()">Puedes cambiar la vinculación; el sistema conservará el historial y el stock del producto.</small>
               <small class="form-hint" *ngIf="!modoEdicion() && productoForm.catalogo_producto_id">Nombre e imagen se comparten; precios, costos y stock seguirán siendo privados.</small>
+              <small class="form-hint" *ngIf="catalogoProveedorReferencialSeleccionado() as proveedorRef">Proveedor referencial del catálogo: <strong>{{ proveedorRef }}</strong>. Vincúlalo abajo si existe en esta empresa.</small>
             </div>
             <div class="form-group full">
               <label>Nombre *</label>
@@ -790,7 +824,7 @@
                 <label>Categoría <button type="button" class="link-btn" (click)="abrirNuevaCategoria()">+ Nueva</button></label>
                 <select class="form-input" [ngModel]="productoForm.categoria_id" (ngModelChange)="onProductoCategoriaChange($event)">
                   <option value="">Sin categoría</option>
-                  <option *ngFor="let c of categorias()" [value]="c.id">{{ c.nombre }}</option>
+                   <option *ngFor="let c of categorias()" [value]="c.id">{{ categoriaLabel(c) }}</option>
                 </select>
               </div>
             </div>
@@ -802,14 +836,29 @@
                 <button type="button" class="btn-outline-xs" *ngIf="!productoForm.codigo_barras && productoForm.codigo" (click)="generarCodigoBarras()" matTooltip="Generar desde código"><mat-icon>qr_code</mat-icon></button>
                 <button type="button" class="btn-outline-xs" *ngIf="productoForm.codigo_barras" (click)="imprimirEtiqueta()" matTooltip="Imprimir etiqueta"><mat-icon>print</mat-icon></button>
               </div>
+              <div class="barcode-print-options" *ngIf="productoForm.codigo_barras">
+                <label>Cantidad <input class="form-input barcode-qty" type="number" min="1" max="200" [(ngModel)]="etiquetasCantidad"></label>
+                <label>Formato <select class="form-input barcode-format" [(ngModel)]="etiquetaFormato"><option value="a4">Hoja A4</option><option value="termica">Etiqueta térmica 50×30 mm</option></select></label>
+                <button type="button" class="btn-outline-xs" (click)="imprimirEtiqueta(undefined, undefined, etiquetaFormato)"><mat-icon>print</mat-icon> Imprimir {{ etiquetaFormato === 'a4' ? 'A4' : 'térmica' }}</button>
+              </div>
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label>Proveedor <button type="button" class="link-btn" (click)="abrirNuevoProveedor()">+ Nuevo</button></label>
-                <select class="form-input" [(ngModel)]="productoForm.proveedor_id">
-                  <option value="">Sin proveedor</option>
-                  <option *ngFor="let p of proveedores()" [value]="p.id">{{ p.nombre }}</option>
-                </select>
+                <label>Proveedores <button type="button" class="link-btn" (click)="abrirNuevoProveedor()">+ Nuevo</button></label>
+                <div class="supplier-picker" *ngIf="proveedores().length; else sinProveedoresDisponibles">
+                  <div class="supplier-picker-row" *ngFor="let proveedor of proveedores()">
+                    <label class="supplier-check">
+                      <input type="checkbox" [checked]="proveedorProductoSeleccionado(proveedor.id)" (change)="toggleProveedorProducto(proveedor.id, $any($event.target).checked)">
+                      <span>{{ proveedor.nombre }}</span>
+                    </label>
+                    <label class="supplier-primary" [class.disabled]="!proveedorProductoSeleccionado(proveedor.id)">
+                      <input type="radio" name="proveedor-principal-producto" [checked]="productoForm.proveedor_id === proveedor.id" [disabled]="!proveedorProductoSeleccionado(proveedor.id)" (change)="seleccionarProveedorPrincipal(proveedor.id)">
+                      Principal
+                    </label>
+                  </div>
+                </div>
+                <ng-template #sinProveedoresDisponibles><small class="form-hint">Primero crea un proveedor.</small></ng-template>
+                <small class="form-hint">Puedes seleccionar varios; uno queda como principal para pedidos y sugerencias.</small>
               </div>
               <div class="form-group">
                 <label>Stock mínimo</label>
@@ -1407,56 +1456,49 @@
 
 
 <!-- LOTES TAB CONTENT -->
-<div *ngIf="tabActivo()==='lotes' && canVerStock()">
-  <div class="lotes-header">
-    <div class="lotes-filtros">
-      <div class="lotes-filtro">
-        <label>Buscar lote</label>
-        <input class="form-input" placeholder="N° lote..." [(ngModel)]="loteFiltroSearch"
-          (keyup.enter)="aplicarFiltrosLotes()">
-      </div>
-      <div class="lotes-filtro">
-        <label>Producto</label>
-        <select class="form-input" [(ngModel)]="loteFiltroProducto" (change)="aplicarFiltrosLotes()">
+<div class="inv-tab-surface" *ngIf="tabActivo()==='lotes' && canVerStock()">
+  <div class="inv-filter-bar">
+    <div class="inv-filter-controls">
+      <label class="inv-search">
+        <mat-icon>search</mat-icon>
+        <input placeholder="Buscar por número de lote…" [ngModel]="loteFiltroSearch()" (ngModelChange)="loteFiltroSearch.set($event)" (keyup.enter)="aplicarFiltrosLotes()">
+        <button *ngIf="loteFiltroSearch()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="loteFiltroSearch.set(''); aplicarFiltrosLotes()"><mat-icon>close</mat-icon></button>
+      </label>
+      <label class="inv-filter-field">
+        <span>Producto</span>
+        <select [ngModel]="loteFiltroProducto()" (ngModelChange)="loteFiltroProducto.set($event); aplicarFiltrosLotes()">
           <option value="">Todos</option>
           <option *ngFor="let p of productos()" [value]="p.id">{{ p.nombre }} ({{ p.codigo }})</option>
         </select>
-      </div>
-      <div class="lotes-filtro">
-        <label>Almacén</label>
-        <select class="form-input" [(ngModel)]="loteFiltroAlmacen" (change)="aplicarFiltrosLotes()">
+      </label>
+      <label class="inv-filter-field">
+        <span>Almacén</span>
+        <select [ngModel]="loteFiltroAlmacen()" (ngModelChange)="loteFiltroAlmacen.set($event); aplicarFiltrosLotes()">
           <option value="">Todos</option>
           <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
         </select>
-      </div>
-      <div class="lotes-filtro lotes-filtro-fecha">
-        <label>Desde</label>
-        <input type="date" class="form-input" [(ngModel)]="loteFiltroFechaDesde" (change)="aplicarFiltrosLotes()">
-      </div>
-      <div class="lotes-filtro lotes-filtro-fecha">
-        <label>Hasta</label>
-        <input type="date" class="form-input" [(ngModel)]="loteFiltroFechaHasta" (change)="aplicarFiltrosLotes()">
-      </div>
-      <div class="lotes-filtro lotes-filtro-btns">
-        <label>&nbsp;</label>
-        <div>
-          <label class="chk-incluir" style="margin-right:8px">
-            <input type="checkbox" [checked]="loteSoloConStock()"
-              (change)="loteSoloConStock.set($any($event.target).checked); cargarLotes()">
-            Ocultar vacíos
-          </label>
-          <button class="btn-primary btn-sm" (click)="aplicarFiltrosLotes()" matTooltip="Filtrar">
-            <mat-icon>search</mat-icon>
-          </button>
-          <button class="btn-secondary btn-sm" style="margin-left:4px" (click)="limpiarFiltrosLotes()" matTooltip="Limpiar filtros">
-            <mat-icon>clear</mat-icon>
-          </button>
-        </div>
-      </div>
+      </label>
+      <label class="inv-filter-field inv-filter-date">
+        <span>Desde</span>
+        <input type="date" [ngModel]="loteFiltroFechaDesde()" [max]="loteFiltroFechaHasta() || null" (ngModelChange)="loteFiltroFechaDesde.set($event); aplicarFiltrosLotes()">
+      </label>
+      <label class="inv-filter-field inv-filter-date">
+        <span>Hasta</span>
+        <input type="date" [ngModel]="loteFiltroFechaHasta()" [min]="loteFiltroFechaDesde() || null" (ngModelChange)="loteFiltroFechaHasta.set($event); aplicarFiltrosLotes()">
+      </label>
+      <label class="inv-check">
+        <input type="checkbox" [checked]="loteSoloConStock()" (change)="loteSoloConStock.set($any($event.target).checked); cargarLotes()">
+        <span>Ocultar vacíos</span>
+      </label>
     </div>
-    <button class="btn-secondary" style="height:32px;padding:0 10px;font-size:0.78rem" (click)="abrirCrearLote()" matTooltip="Solo para casos excepcionales">
-      <mat-icon>add</mat-icon> Manual
-    </button>
+    <div class="inv-filter-meta">
+      <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosLotes()"
+        [disabled]="!loteFiltroSearch() && !loteFiltroProducto() && !loteFiltroAlmacen() && !loteFiltroFechaDesde() && !loteFiltroFechaHasta() && !loteSoloConStock()">
+        <mat-icon>filter_alt_off</mat-icon> Limpiar
+      </button>
+      <span class="inv-result-count">{{ lotes().length }} resultado(s)</span>
+      <button *ngIf="canStockAjustar()" class="btn-secondary" (click)="abrirCrearLote()" matTooltip="Registra una entrada trazable para casos excepcionales"><mat-icon>add</mat-icon> Lote manual</button>
+    </div>
   </div>
 
   <div class="table-wrap" *ngIf="!loadingLotes() && lotes().length > 0">
@@ -1535,7 +1577,7 @@
                               step="0.5" min="0">
                           </div>
                           <ng-template #showPrecio>
-                            <span class="lote-precio-valor" (click)="editarPrecioItem(item, l)">
+                            <span class="lote-precio-valor" (click)="canProductosEditar() && editarPrecioItem(item, l)" [class.readonly]="!canProductosEditar()">
                               {{ item.precio_venta ? ('Bs ' + (item.precio_venta | number:'1.2-2')) : '—' }}
                             </span>
                           </ng-template>
@@ -1598,7 +1640,7 @@
 </div>
 
 <!-- CONTEO TAB CONTENT -->
-<div *ngIf="tabActivo()==='conteo' && canVerConteo()">
+<div class="inv-tab-surface" *ngIf="tabActivo()==='conteo' && canVerConteo()">
   <div class="conteo-header">
     <h3>Conteo Físico</h3>
     <button class="btn-primary" (click)="abrirNuevoConteo()" [disabled]="!!conteoActivo()">
@@ -1718,19 +1760,48 @@
       </div>
     </div>
 
-    <div class="conteo-search-bar">
-      <div class="search-box" style="flex:1;">
+    <div class="inv-filter-bar conteo-search-bar">
+      <div class="inv-filter-controls">
+      <label class="inv-search">
         <mat-icon>search</mat-icon>
-        <input placeholder="Buscar producto por nombre o código..."
+        <input placeholder="Buscar producto, código, marca o proveedor..."
           [ngModel]="conteoBusqueda()"
           (ngModelChange)="conteoBusqueda.set($event)">
-        <button *ngIf="conteoBusqueda()" class="search-clear" (click)="conteoBusqueda.set('')">
+        <button *ngIf="conteoBusqueda()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="conteoBusqueda.set('')">
           <mat-icon>close</mat-icon>
         </button>
+      </label>
+      <label class="inv-filter-field"><span>Categoría</span><select [ngModel]="conteoFiltroCategoria()" (ngModelChange)="conteoFiltroCategoria.set($event)">
+        <option value="todas">Todas las categorías</option>
+        <option value="__sin__">Sin categoría</option>
+        <option *ngFor="let categoria of categorias()" [value]="categoria.id">{{ categoria.nombre }}</option>
+      </select></label>
+      <label class="inv-filter-field"><span>Proveedor</span><select [ngModel]="conteoFiltroProveedor()" (ngModelChange)="conteoFiltroProveedor.set($event)">
+        <option value="todos">Todos los proveedores</option>
+        <option value="__sin__">Sin proveedor</option>
+        <option *ngFor="let proveedor of proveedores()" [value]="proveedor.id">{{ proveedor.nombre }}</option>
+      </select></label>
+      <label class="inv-filter-field"><span>Marca</span><select [ngModel]="conteoFiltroMarca()" (ngModelChange)="conteoFiltroMarca.set($event)">
+        <option value="todas">Todas las marcas</option>
+        <option value="__sin__">Sin marca</option>
+        <option *ngFor="let marca of conteoMarcasDisponibles()" [value]="marca">{{ marca }}</option>
+      </select></label>
+      <label class="inv-filter-field"><span>Ubicación</span><select [ngModel]="conteoFiltroUbicacion()" (ngModelChange)="conteoFiltroUbicacion.set($event)">
+        <option value="todas">Todas las ubicaciones</option>
+        <option value="__sin__">Sin ubicación</option>
+        <option *ngFor="let ubicacion of ubicacionesDe(conteo.almacen_id)" [value]="ubicacion.id">{{ ubicacion.nombre }}</option>
+      </select></label>
       </div>
+      <div class="inv-filter-meta">
+      <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosConteo()"
+        [disabled]="!conteoBusqueda() && conteoFiltroCategoria()==='todas' && conteoFiltroProveedor()==='todos' && conteoFiltroMarca()==='todas' && conteoFiltroUbicacion()==='todas'">
+        <mat-icon>filter_alt_off</mat-icon> Limpiar
+      </button>
+      <span class="inv-result-count">{{ conteoDetallesFiltrados().length }} resultado(s)</span>
       <button class="btn-outline-sm" (click)="escanearEnConteo()" matTooltip="Escanear código de barras">
         <mat-icon>photo_camera</mat-icon> Escanear
       </button>
+      </div>
     </div>
 
     <div class="conteo-tabla-wrap">
@@ -1758,6 +1829,9 @@
                 <span class="prod-code">
                   {{ d.producto_codigo }}
                   <span class="prod-ubicacion" *ngIf="d.ubicacion"><mat-icon>place</mat-icon>{{ d.ubicacion }}</span>
+                </span>
+                <span class="prod-code" *ngIf="d.producto_marca || d.categoria_nombre || d.proveedor_nombre">
+                  {{ d.producto_marca || 'Sin marca' }} · {{ d.categoria_nombre || 'Sin categoría' }} · {{ d.proveedor_nombre || 'Sin proveedor' }}
                 </span>
                 <div class="conteo-lotes-actions">
                   <span class="conteo-lot-mismatch" *ngIf="d.diferencia_stock_lotes !== 0">
@@ -1790,7 +1864,7 @@
                   <div class="conteo-desglose-ubicaciones">
                     <div class="conteo-desglose-item" *ngFor="let u of ubicacionesDe(conteo.almacen_id)">
                       <span class="conteo-desglose-label">{{ u.nombre }}</span>
-                      <input type="number" class="conteo-input conteo-input-sm" min="0" step="0.01"
+                      <input type="number" class="conteo-input conteo-input-sm" min="0" step="0.000001"
                         [ngModel]="d.desglose_ubicaciones?.[u.id] ?? null"
                         (ngModelChange)="actualizarDesgloseLineaConteo(d, u.id, $event)"
                         placeholder="0"
@@ -1800,7 +1874,7 @@
                   </div>
                 </ng-container>
                 <ng-template #conteoInputSimple>
-                  <input type="number" class="conteo-input" min="0" step="0.01"
+                  <input type="number" class="conteo-input" min="0" step="0.000001"
                     [ngModel]="d.cantidad_contada"
                     (ngModelChange)="actualizarLineaConteo(d, $event)"
                     placeholder="—"
@@ -1858,6 +1932,11 @@
               </td>
             </tr>
           </ng-container>
+          <tr *ngIf="!conteoDetallesFiltrados().length">
+            <td class="conteo-filtros-vacio" [attr.colspan]="conteo.estado === 'en_progreso' ? 6 : 4">
+              No hay productos que coincidan con la búsqueda y los filtros seleccionados.
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -1865,7 +1944,7 @@
 </div>
 
 <!-- TAB: AJUSTES -->
-<div class="ajustes-page" *ngIf="tabActivo()==='ajustes' && canStockAjustar()">
+<div class="ajustes-page inv-tab-surface" *ngIf="tabActivo()==='ajustes' && canStockAjustar()">
   <div class="ajustes-header">
     <div>
       <span class="ajustes-eyebrow">Control de existencias</span>
@@ -1877,18 +1956,25 @@
     </button>
   </div>
 
-  <div class="ajustes-toolbar" *ngIf="ajustesHistorial().length > 0 || ajusteHistorialBusqueda() || ajusteHistorialAlmacen() !== 'todos'">
-    <div class="ajustes-search">
+  <div class="inv-filter-bar" *ngIf="ajustesHistorial().length > 0 || ajusteHistorialBusqueda() || ajusteHistorialAlmacen() !== 'todos'">
+    <div class="inv-filter-controls">
+    <label class="inv-search">
       <mat-icon>search</mat-icon>
       <input aria-label="Buscar en el historial" placeholder="Buscar número, motivo, usuario..."
         [ngModel]="ajusteHistorialBusqueda()" (ngModelChange)="ajusteHistorialBusqueda.set($event)">
-    </div>
-    <select class="form-input ajustes-almacen-filter" aria-label="Filtrar historial por almacén"
-      [ngModel]="ajusteHistorialAlmacen()" (ngModelChange)="ajusteHistorialAlmacen.set($event)">
+      <button *ngIf="ajusteHistorialBusqueda()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="ajusteHistorialBusqueda.set('')"><mat-icon>close</mat-icon></button>
+    </label>
+    <label class="inv-filter-field"><span>Almacén</span><select [ngModel]="ajusteHistorialAlmacen()" (ngModelChange)="ajusteHistorialAlmacen.set($event)">
       <option value="todos">Todos los almacenes</option>
       <option *ngFor="let almacen of almacenes()" [value]="almacen.id">{{ almacen.nombre }}</option>
-    </select>
-    <span class="ajustes-result-count">{{ ajustesHistorialFiltrados().length }} resultado(s)</span>
+    </select></label>
+    </div>
+    <div class="inv-filter-meta">
+      <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosAjustesHistorial()" [disabled]="!ajusteHistorialBusqueda() && ajusteHistorialAlmacen()==='todos'">
+        <mat-icon>filter_alt_off</mat-icon> Limpiar
+      </button>
+      <span class="inv-result-count">{{ ajustesHistorialFiltrados().length }} resultado(s)</span>
+    </div>
   </div>
 
   <div class="ajustes-loading" *ngIf="cargandoAjustesHistorial()">
@@ -1974,17 +2060,37 @@
       </div>
       </div>
 
-      <div class="ajuste-product-toolbar" *ngIf="ajusteAlmacenId">
-        <div class="ajustes-search">
+      <div class="inv-filter-bar ajuste-product-toolbar" *ngIf="ajusteAlmacenId">
+        <div class="inv-filter-controls">
+        <label class="inv-search">
           <mat-icon>search</mat-icon>
           <input aria-label="Buscar producto para ajustar" placeholder="Buscar producto, código o barras..."
             [ngModel]="ajusteBusqueda()" (ngModelChange)="ajusteBusqueda.set($event)">
-        </div>
-        <select class="form-input ajuste-category-filter" aria-label="Filtrar productos por categoría"
-          [ngModel]="ajusteFiltroCat()" (ngModelChange)="ajusteFiltroCat.set($event)">
+          <button *ngIf="ajusteBusqueda()" type="button" class="search-clear" aria-label="Limpiar búsqueda" (click)="ajusteBusqueda.set('')"><mat-icon>close</mat-icon></button>
+        </label>
+        <label class="inv-filter-field"><span>Categoría</span><select [ngModel]="ajusteFiltroCat()" (ngModelChange)="ajusteFiltroCat.set($event)">
           <option value="todas">Todas las categorías</option>
+          <option value="__sin__">Sin categoría</option>
           <option *ngFor="let categoria of categorias()" [value]="categoria.id">{{ categoria.nombre }}</option>
-        </select>
+        </select></label>
+        <label class="inv-filter-field"><span>Proveedor</span><select [ngModel]="ajusteFiltroProveedor()" (ngModelChange)="ajusteFiltroProveedor.set($event)">
+          <option value="todos">Todos los proveedores</option>
+          <option value="__sin__">Sin proveedor</option>
+          <option *ngFor="let proveedor of proveedores()" [value]="proveedor.id">{{ proveedor.nombre }}</option>
+        </select></label>
+        <label class="inv-filter-field"><span>Marca</span><select [ngModel]="ajusteFiltroMarca()" (ngModelChange)="ajusteFiltroMarca.set($event)">
+          <option value="todas">Todas las marcas</option>
+          <option value="__sin__">Sin marca</option>
+          <option *ngFor="let marca of ajusteMarcasDisponibles()" [value]="marca">{{ marca }}</option>
+        </select></label>
+        </div>
+        <div class="inv-filter-meta">
+          <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosProductosAjuste()"
+            [disabled]="!ajusteBusqueda() && ajusteFiltroCat()==='todas' && ajusteFiltroProveedor()==='todos' && ajusteFiltroMarca()==='todas'">
+            <mat-icon>filter_alt_off</mat-icon> Limpiar
+          </button>
+          <span class="inv-result-count">{{ ajusteItemsFiltrados().length }} resultado(s)</span>
+        </div>
       </div>
 
       <div class="ajuste-placeholder" *ngIf="!ajusteAlmacenId">
@@ -2026,6 +2132,7 @@
               <td>
                 <span class="prod-name">{{ item.nombre }}</span>
                 <span class="prod-code">{{ item.codigo }} · {{ item.unidad }}</span>
+                <span class="prod-code">{{ item.marca || 'Sin marca' }} · {{ item.categoria || 'Sin categoría' }} · {{ item.proveedor || 'Sin proveedor' }}</span>
                 <span class="producto-inactivo" *ngIf="!item.esta_activo">Inactivo</span>
               </td>
               <td class="num">{{ item.stock_actual | number:'1.0-2' }}</td>
@@ -2064,7 +2171,7 @@
         </table>
       </div>
       <div class="ajuste-placeholder compact" *ngIf="ajusteAlmacenId && !cargandoCatalogoAjuste() && !ajusteItemsFiltrados().length">
-        <mat-icon>search_off</mat-icon><strong>No encontramos productos</strong><span>Prueba otra búsqueda o categoría.</span>
+        <mat-icon>search_off</mat-icon><strong>No encontramos productos</strong><span>Prueba otra búsqueda o cambia los filtros.</span>
       </div>
       <div class="ajuste-help" *ngIf="ajusteAlmacenId">
         <mat-icon>info</mat-icon>
@@ -2176,11 +2283,11 @@
         </div>
         <div style="width:90px">
           <label *ngIf="i===0" style="display:block;font-size:0.8rem;font-weight:600;color:var(--muted);text-transform:uppercase">Cantidad</label>
-          <input type="number" class="form-input" [(ngModel)]="item.cantidad" style="height:36px" min="0">
+          <input type="number" class="form-input" [(ngModel)]="item.cantidad" style="height:36px" min="0.000001" step="0.000001">
         </div>
         <div style="width:100px">
           <label *ngIf="i===0" style="display:block;font-size:0.8rem;font-weight:600;color:var(--muted);text-transform:uppercase">Costo Bs</label>
-          <input type="number" class="form-input" [(ngModel)]="item.costo_unitario" style="height:36px" min="0" step="0.5">
+          <input type="number" class="form-input" [(ngModel)]="item.costo_unitario" style="height:36px" min="0.01" step="0.01">
         </div>
       </div>
       <button class="btn-secondary btn-sm" (click)="loteForm.items.push({ producto_id: '', costo_unitario: 0, cantidad: 0 })">
@@ -2195,18 +2302,20 @@
 </div>
 
 <!-- CATEGORÍAS TAB CONTENT -->
-<div *ngIf="tabActivo()==='categorias' && canVerCategorias()">
+<div class="inv-tab-surface" *ngIf="tabActivo()==='categorias' && canVerCategorias()">
   <div class="cat-manager-header">
     <h3>Gestión de Categorías</h3>
-    <button class="btn-primary" (click)="abrirNuevaCategoria()">
+    <button *ngIf="canProductosEditar()" class="btn-primary" (click)="abrirNuevaCategoria()">
       <mat-icon>add</mat-icon> Nueva Categoría
     </button>
   </div>
 
+  <div class="table-wrap">
   <table class="data-table">
     <thead>
       <tr>
         <th>Nombre</th>
+        <th>Padre</th>
         <th>Uso</th>
         <th>Regla de stock</th>
         <th>Acciones</th>
@@ -2214,26 +2323,34 @@
     </thead>
     <tbody>
       <tr *ngFor="let cat of categorias()">
-        <td><strong>{{ cat.nombre }}</strong></td>
+         <td><strong>{{ cat.nombre }}</strong></td>
+         <td>{{ cat.padre_id ? (categorias().find(c => c.id === cat.padre_id)?.nombre || '-') : 'Principal' }}</td>
         <td>{{ categoriaTipoUsoLabel(cat.tipo_uso) }}</td>
         <td>{{ categoriaStockRuleLabel(cat) }}</td>
         <td>
-          <button class="btn-sm btn-secondary" (click)="editarCategoria(cat)">Editar</button>
-          <button class="btn-sm btn-danger" (click)="eliminarCategoria(cat)">Eliminar</button>
+          <button *ngIf="canProductosEditar()" class="btn-sm btn-secondary" (click)="editarCategoria(cat)">Editar</button>
+          <button *ngIf="canProductosEliminar()" class="btn-sm btn-danger" (click)="eliminarCategoria(cat)">Eliminar</button>
+          <span *ngIf="!canProductosEditar() && !canProductosEliminar()" class="text-muted">Solo lectura</span>
         </td>
       </tr>
     </tbody>
   </table>
+  <div class="empty-state" *ngIf="categorias().length === 0">
+    <div class="empty-icon"><mat-icon>category</mat-icon></div>
+    <p class="empty-title">Sin categorías</p>
+    <p class="empty-sub">Crea una categoría para organizar el inventario.</p>
+  </div>
+  </div>
 </div>
 
 <!-- PRECIOS TAB CONTENT -->
-<div *ngIf="tabActivo()==='actualizar-precios' && canActualizarPrecios()">
+<div class="inv-tab-surface inv-tab-surface--flush" *ngIf="tabActivo()==='actualizar-precios' && canActualizarPrecios()">
   <app-actualizar-precios [embedded]="true"></app-actualizar-precios>
 </div>
 
 <!-- SUGERENCIA DE PEDIDO TAB CONTENT -->
-<div *ngIf="tabActivo()==='sugerencia-pedido' && canVerSugerenciaPedido()">
-  <app-sugerencia-pedido></app-sugerencia-pedido>
+<div class="inv-tab-surface inv-tab-surface--component" *ngIf="tabActivo()==='sugerencia-pedido' && canVerSugerenciaPedido()">
+  <app-sugerencia-pedido [embedded]="true"></app-sugerencia-pedido>
 </div>
 
 <!-- MODAL: Nueva/Editar Categoría -->
@@ -2260,6 +2377,14 @@
           <option value="catalizador">Catalizador</option>
         </select>
         <small class="form-hint">Por ahora solo marca categorías de catalizadores para emparejamiento.</small>
+      </div>
+      <div class="form-group full">
+        <label>Categoría principal</label>
+        <select class="form-input" [(ngModel)]="newCatPadreId">
+          <option value="">Sin padre, categoría principal</option>
+          <option *ngFor="let c of categoriasRaiz(editandoCategoria()?.id)" [value]="c.id">{{ c.nombre }}</option>
+        </select>
+        <small class="form-hint">Solo se permite un nivel de subcategoría.</small>
       </div>
       <div class="category-rule-card">
         <mat-icon>{{ newCatControlarStock ? 'inventory_2' : 'all_inclusive' }}</mat-icon>

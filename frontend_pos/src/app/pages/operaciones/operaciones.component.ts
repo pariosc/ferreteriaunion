@@ -18,6 +18,7 @@ import { Subscription } from 'rxjs';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
+import { parsePurchaseEntryRows, PurchaseEntryImportIssue } from '../../utils/purchase-entry-import';
 // entradas agrupadas usan /movimientos/entradas-bulk
 
 interface ItemOperacion {
@@ -34,6 +35,13 @@ interface ItemOperacion {
   stock_actual?: number;
   controlar_stock?: boolean;
   equivalencia_litros?: number;
+}
+
+interface EntradaImportacionResultado {
+  archivo: string;
+  filas: number;
+  agregados: number;
+  errores: PurchaseEntryImportIssue[];
 }
 
 
@@ -64,12 +72,14 @@ export class Operaciones implements OnDestroy {
   private productoMatchesSearch(producto: Producto, q: string): boolean {
     return (producto.codigo || '').toLowerCase().includes(q) ||
       (producto.codigo_barras || '').toLowerCase().includes(q) ||
+      (producto.presentaciones || []).some(p => (p.codigo_barras || '').toLowerCase().includes(q)) ||
       (producto.nombre || '').toLowerCase().includes(q);
   }
 
   private productoMatchesExactCode(producto: Producto, q: string): boolean {
     return (producto.codigo || '').toLowerCase() === q ||
-      (producto.codigo_barras || '').toLowerCase() === q;
+      (producto.codigo_barras || '').toLowerCase() === q ||
+      (producto.presentaciones || []).some(p => (p.codigo_barras || '').toLowerCase() === q);
   }
 
   private inventarioService = inject(InventarioService);
@@ -185,6 +195,8 @@ export class Operaciones implements OnDestroy {
   entradaItems = signal<ItemOperacion[]>([]);
   entradaActualizarPrecios = signal(false);
   entradaObservacion = signal('');
+  importandoEntrada = signal(false);
+  entradaImportacionResultado = signal<EntradaImportacionResultado | null>(null);
 
   // Salida
   salidaAlmacen = signal<string>('');
@@ -307,6 +319,150 @@ export class Operaciones implements OnDestroy {
     this.entradaFactura.set(factura);
   }
 
+  async descargarPlantillaEntradas() {
+    try {
+      const { default: XLSX } = await import('xlsx/dist/xlsx.mini.min.js');
+      const hojaEntradas = XLSX.utils.aoa_to_sheet([
+        ['codigo', 'cantidad', 'precio_compra', 'presentacion'],
+        ['', '', '', ''],
+      ]);
+      hojaEntradas['!cols'] = [
+        { wch: 22 },
+        { wch: 14 },
+        { wch: 20 },
+        { wch: 24 },
+      ];
+
+      const hojaInstrucciones = XLSX.utils.aoa_to_sheet([
+        ['PLANTILLA PARA ENTRADAS / COMPRAS'],
+        ['La importación solamente carga productos al carrito. El inventario cambia al pulsar "Procesar Entrada".'],
+        [],
+        ['Campo', 'Obligatorio', 'Descripción', 'Ejemplo'],
+        ['codigo', 'Sí', 'Código o código de barras de un producto existente. También acepta el código de barras de una presentación.', 'PROD-001'],
+        ['cantidad', 'Sí', 'Cantidad comprada en la presentación seleccionada. Debe ser mayor a cero.', '10'],
+        ['precio_compra', 'Sí', 'Costo por cada presentación comprada. Debe ser mayor a cero.', '25.50'],
+        ['presentacion', 'No', 'Nombre, abreviatura o código de barras de una presentación habilitada para compra. Si se omite, se usa la presentación base.', 'Caja x12'],
+        [],
+        ['Reglas'],
+        ['• No cambie los nombres de las tres columnas obligatorias.'],
+        ['• Use una fila por producto. Los productos inexistentes no se crean automáticamente.'],
+        ['• Revise y edite el carrito antes de procesar la entrada.'],
+        ['• Para códigos con ceros al inicio, configure la celda como texto.'],
+      ]);
+      hojaInstrucciones['!cols'] = [{ wch: 22 }, { wch: 14 }, { wch: 92 }, { wch: 22 }];
+
+      const libro = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(libro, hojaEntradas, 'Entradas');
+      XLSX.utils.book_append_sheet(libro, hojaInstrucciones, 'Instrucciones');
+      XLSX.writeFile(libro, 'plantilla_entradas_compras.xlsx');
+    } catch (error) {
+      console.error('Error generando plantilla de entradas:', error);
+      this.toast('No se pudo generar la plantilla Excel', 'error');
+    }
+  }
+
+  async importarEntradasExcel(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const archivo = input.files?.[0];
+    input.value = '';
+    if (!archivo) return;
+
+    if (!/\.xlsx$/i.test(archivo.name)) {
+      this.toast('Seleccione un archivo Excel (.xlsx)', 'error');
+      return;
+    }
+    if (this.productos().length === 0) {
+      this.toast('Los productos todavía no terminaron de cargar', 'error');
+      return;
+    }
+
+    this.importandoEntrada.set(true);
+    this.entradaImportacionResultado.set(null);
+    try {
+      const { default: XLSX } = await import('xlsx/dist/xlsx.mini.min.js');
+      const contenido = await archivo.arrayBuffer();
+      const libro = XLSX.read(contenido, { type: 'array' });
+      const nombreHoja = libro.SheetNames.find(nombre => nombre.trim().toLowerCase() === 'entradas') || libro.SheetNames[0];
+      const hoja = nombreHoja ? libro.Sheets[nombreHoja] : null;
+      if (!hoja) throw new Error('El archivo no contiene hojas');
+
+      const filas = XLSX.utils.sheet_to_json<Record<string, unknown>>(hoja, { defval: '' });
+      if (filas.length === 0) {
+        this.toast('La hoja Entradas no contiene productos', 'error');
+        return;
+      }
+      const resultado = parsePurchaseEntryRows(filas, this.productos());
+      if (resultado.missingHeaders.length > 0) {
+        this.toast(`Faltan columnas obligatorias: ${resultado.missingHeaders.join(', ')}`, 'error');
+        this.entradaImportacionResultado.set({
+          archivo: archivo.name,
+          filas: filas.length,
+          agregados: 0,
+          errores: [{
+            rowNumber: 1,
+            code: '',
+            message: `Faltan columnas obligatorias: ${resultado.missingHeaders.join(', ')}`,
+          }],
+        });
+        return;
+      }
+      if (resultado.totalRows === 0) {
+        this.toast('La hoja Entradas no contiene productos', 'error');
+        return;
+      }
+
+      const capacidad = Math.max(0, 500 - this.entradaItems().length);
+      const aceptadas = resultado.validRows.slice(0, capacidad);
+      const excedidas = resultado.validRows.slice(capacidad).map(fila => ({
+        rowNumber: fila.rowNumber,
+        code: fila.producto.codigo,
+        message: 'Se superó el máximo de 500 productos por entrada',
+      }));
+      const errores = [...resultado.issues, ...excedidas];
+      const items = aceptadas.map(fila => ({
+        id: this.generarItemId(),
+        producto_id: fila.producto.id,
+        presentacion_id: fila.presentacion?.id || null,
+        presentacion_nombre: fila.presentacion?.nombre,
+        factor_unidad_base: Number(fila.presentacion?.factor_unidad_base || 1),
+        codigo: fila.producto.codigo,
+        nombre: fila.producto.nombre,
+        cantidad: fila.cantidad,
+        precio_compra: fila.precioCompra,
+        precio_venta: Number(fila.producto.precio_venta) || 0,
+        stock_actual: 0,
+        controlar_stock: fila.producto.controlar_stock,
+      } satisfies ItemOperacion));
+
+      if (items.length > 0) {
+        this.entradaItems.update(actuales => [...actuales, ...items]);
+        const proveedores = new Set(
+          aceptadas.map(fila => fila.producto.proveedor_id).filter((id): id is string => !!id),
+        );
+        if (!this.entradaProveedor() && proveedores.size === 1) {
+          this.entradaProveedor.set([...proveedores][0]);
+        }
+      }
+
+      this.entradaImportacionResultado.set({
+        archivo: archivo.name,
+        filas: resultado.totalRows,
+        agregados: items.length,
+        errores,
+      });
+      if (items.length > 0) {
+        this.toast(`${items.length} producto(s) cargados al carrito${errores.length ? `; ${errores.length} fila(s) requieren revisión` : ''}`);
+      } else {
+        this.toast('Ninguna fila válida fue cargada al carrito', 'error');
+      }
+    } catch (error) {
+      console.error('Error importando entrada desde Excel:', error);
+      this.toast('No se pudo leer el archivo Excel. Verifique que use la plantilla de entradas.', 'error');
+    } finally {
+      this.importandoEntrada.set(false);
+    }
+  }
+
   limpiarListaProductos(tab: number) {
     const items = tab === 1 ? this.salidaItems() : tab === 2 ? this.tfItems() : this.entradaItems();
     if (items.length === 0) return;
@@ -322,7 +478,10 @@ export class Operaciones implements OnDestroy {
       if (!ok) return;
       if (tab === 1) this.salidaItems.set([]);
       else if (tab === 2) this.tfItems.set([]);
-      else this.entradaItems.set([]);
+      else {
+        this.entradaItems.set([]);
+        this.entradaImportacionResultado.set(null);
+      }
       this.operacionBorradorCargadoId.set(null);
     });
   }
@@ -588,14 +747,14 @@ export class Operaciones implements OnDestroy {
     this.seleccionarProducto(producto, tab);
   }
 
-  agregarProducto(producto: Producto, tab: number) {
+  agregarProducto(producto: Producto, tab: number, presentacionEscaneadaId?: string) {
     // Validar si es servicio/color preparado
     if (producto.controlar_stock === false) {
       this.toast('Este es un producto de libre stock/servicio y no puede procesarse en movimientos físicos', 'error');
       return;
     }
 
-    if (this.agregarProductoALista(producto, tab)) {
+    if (this.agregarProductoALista(producto, tab, presentacionEscaneadaId)) {
       this.mensajeAgregarProducto.set('');
       this.buscarCodigo.set('');
       this.mostrarSugerencias.set(false);
@@ -603,7 +762,7 @@ export class Operaciones implements OnDestroy {
     }
   }
 
-  agregarProductoALista(producto: Producto, tab: number): boolean {
+  agregarProductoALista(producto: Producto, tab: number, presentacionEscaneadaId?: string): boolean {
     let targetItems: ItemOperacion[];
 
     switch (tab) {
@@ -636,8 +795,9 @@ export class Operaciones implements OnDestroy {
     }
 
     // Verificar si ya existe - sumar cantidad
-    const presentacionCompra = tab === 0 ? this.presentacionCompraDefault(producto) : null;
-    const presentacionTraslado = tab === 2 ? this.presentacionTrasladoDefault(producto) : null;
+    const presentacionEscaneada = (producto.presentaciones || []).find(p => p.id === presentacionEscaneadaId);
+    const presentacionCompra = tab === 0 ? (presentacionEscaneada || this.presentacionCompraDefault(producto)) : null;
+    const presentacionTraslado = tab === 2 ? (presentacionEscaneada || this.presentacionTrasladoDefault(producto)) : null;
     const presentacionSeleccionada = presentacionCompra || presentacionTraslado;
     const existente = targetItems.find(item => item.producto_id === producto.id && ((tab !== 0 && tab !== 2) || item.presentacion_id === presentacionSeleccionada?.id));
     if (existente) {
@@ -756,89 +916,10 @@ export class Operaciones implements OnDestroy {
       return;
     }
 
-    // Validar si es servicio/color preparado
-    if (producto.controlar_stock === false) {
-      this.toast('Este es un producto de libre stock/servicio y no puede procesarse en movimientos físicos', 'error');
-      this.buscarCodigo.set('');
-      return;
-    }
-
-    let targetItems: ItemOperacion[];
-    let items: ItemOperacion[];
-
-    switch (tab) {
-      case 0: // Entrada
-        if (this.canOperarStock() && !this.entradaAlmacen()) {
-          this.toast('Seleccione un almacén primero', 'error');
-          return;
-        }
-        targetItems = [...this.entradaItems()];
-        break;
-      case 1: // Salida
-        if (!this.salidaAlmacen()) {
-          this.toast('Seleccione un almacén primero', 'error');
-          return;
-        }
-        targetItems = [...this.salidaItems()];
-        break;
-      case 2: // Transferencia
-        if (!this.tfOrigen()) {
-          this.toast('Seleccione almacén de origen primero', 'error');
-          return;
-        }
-        targetItems = [...this.tfItems()];
-        break;
-      default:
-        return;
-    }
-
-    // Verificar si ya existe
-    const existente = targetItems.find(item => item.producto_id === producto.id);
-    if (existente) {
-      existente.cantidad += 1;
-    } else {
-      const stockActual = tab === 2 ? this.getStock(producto.id, this.tfOrigen()) : 
-                          tab === 1 ? this.getStock(producto.id, this.salidaAlmacen()) : 0;
-
-      const nuevoItem: ItemOperacion = {
-        id: this.generarItemId(),
-        producto_id: producto.id,
-        codigo: producto.codigo,
-        nombre: producto.nombre,
-        cantidad: 1,
-        precio_compra: Number(producto.precio_compra) || 0,
-        precio_venta: Number(producto.precio_venta) || 0,
-        stock_actual: stockActual,
-        controlar_stock: producto.controlar_stock,
-        equivalencia_litros: Number(producto.equivalencia_litros) || 0,
-      };
-      targetItems.push(nuevoItem);
-    }
-
-    if (tab === 0 && producto.proveedor_id) {
-      if (!this.entradaProveedor()) {
-        this.entradaProveedor.set(producto.proveedor_id);
-      } else if (this.entradaProveedor() !== producto.proveedor_id) {
-        this.toast(`El producto "${producto.nombre}" tiene un proveedor distinto al seleccionado`);
-      }
-    }
-
-    // Actualizar según tab
-    switch (tab) {
-      case 0:
-        this.entradaItems.set(targetItems);
-        break;
-      case 1:
-        this.salidaItems.set(targetItems);
-        break;
-      case 2:
-        this.tfItems.set(targetItems);
-        break;
-    }
-
-    this.buscarCodigo.set('');
-    this.mostrarSugerencias.set(false);
-    this.sugerencias.set([]);
+    const presentacionEscaneada = (producto.presentaciones || []).find(
+      presentation => (presentation.codigo_barras || '').trim().toLowerCase() === codigo,
+    );
+    this.agregarProducto(producto, tab, presentacionEscaneada?.id);
   }
 
   eliminarItem(tab: number, itemId: string) {
@@ -922,6 +1003,17 @@ export class Operaciones implements OnDestroy {
 
     if (this.entradaItems().length === 0) {
       this.toast('Agregue productos primero', 'error');
+      return;
+    }
+
+    const itemInvalido = this.entradaItems().find(item =>
+      !Number.isFinite(Number(item.cantidad))
+      || Number(item.cantidad) <= 0
+      || !Number.isFinite(Number(item.precio_compra))
+      || Number(item.precio_compra) <= 0,
+    );
+    if (itemInvalido) {
+      this.toast(`Revise cantidad y precio de compra de "${itemInvalido.nombre}"`, 'error');
       return;
     }
 
@@ -1083,6 +1175,7 @@ export class Operaciones implements OnDestroy {
     this.entradaItems.set([]);
     this.entradaActualizarPrecios.set(false);
     this.entradaObservacion.set('');
+    this.entradaImportacionResultado.set(null);
     if (clearBorrador) this.operacionBorradorCargadoId.set(null);
   }
 

@@ -1,23 +1,23 @@
-"""Empaquetado cifrado y cliente mínimo de Google Drive para respaldos.
+"""Empaquetado cifrado de respaldos.
 
 El formato ``.fubackup`` es un TAR cifrado con AES-256-GCM:
 magic (8 bytes) + nonce (12 bytes) + ciphertext + tag (16 bytes).
-"""
+
+La subida a Google Drive vive en `app/core/rclone_backup.py` (antes había acá
+un cliente OAuth2 propio, `GoogleDriveClient`, dado de baja -- ver ese módulo
+para el porqué del cambio a rclone)."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import http.client
 import io
 import json
 import os
+import shutil
 import tarfile
 import tempfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,11 +31,8 @@ BACKUP_MAGIC = b"FUBKP001"
 NONCE_SIZE = 12
 TAG_SIZE = 16
 CHUNK_SIZE = 1024 * 1024
+TEMP_SPACE_MARGIN = 64 * 1024 * 1024
 BACKUP_TZ = ZoneInfo("America/La_Paz")
-
-
-class GoogleDriveError(RuntimeError):
-    pass
 
 
 def _derived_key(secret: str) -> bytes:
@@ -105,50 +102,83 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _copy_image_snapshot(source: Path, destination: Path) -> None:
+    """Copia únicamente archivos regulares para congelar una vista estable."""
+    destination.mkdir(parents=True, exist_ok=True)
+    for candidate in source.rglob("*"):
+        if candidate.is_symlink():
+            continue
+        relative = candidate.relative_to(source)
+        target = destination / relative
+        if candidate.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif candidate.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(candidate, target)
+
+
 def create_encrypted_bundle(
     database_dump: Path,
     product_images_dir: Path,
     encryption_secret: str,
 ) -> Path:
     """Crea temporalmente un paquete cifrado con BD, imágenes y manifiesto."""
-    images_count = 0
-    images_bytes = 0
+    if not encryption_secret:
+        raise ValueError("La clave de cifrado de backups no está configurada")
+
+    estimated_images_bytes = 0
     if product_images_dir.is_dir():
         for candidate in product_images_dir.rglob("*"):
             if candidate.is_file() and not candidate.is_symlink():
-                images_count += 1
-                images_bytes += candidate.stat().st_size
-
-    created_at = datetime.now(BACKUP_TZ).isoformat()
-    manifest = {
-        "format": "ferreteria-union-backup",
-        "version": 1,
-        "created_at": created_at,
-        "database": {
-            "filename": "database.dump",
-            "bytes": database_dump.stat().st_size,
-            "sha256": _sha256_file(database_dump),
-        },
-        "product_images": {
-            "included": product_images_dir.is_dir(),
-            "files": images_count,
-            "bytes": images_bytes,
-        },
-    }
+                estimated_images_bytes += candidate.stat().st_size
 
     timestamp = datetime.now(BACKUP_TZ).strftime("%Y%m%d_%H%M%S")
+    estimated_payload = database_dump.stat().st_size + estimated_images_bytes
+    required_temp_space = estimated_payload * 3 + TEMP_SPACE_MARGIN
+    available_temp_space = shutil.disk_usage(tempfile.gettempdir()).free
+    if available_temp_space < required_temp_space:
+        raise OSError(
+            f"Espacio temporal insuficiente para cifrar el backup: se requieren "
+            f"aproximadamente {required_temp_space // (1024 ** 2)} MB"
+        )
     tar_fd, tar_name = tempfile.mkstemp(prefix="ferreteria_union_", suffix=".tar")
     os.close(tar_fd)
     bundle_path = Path(tempfile.gettempdir()) / f"ferreteria_union_backup_{timestamp}.fubackup"
     tar_path = Path(tar_name)
+    snapshot_root = Path(tempfile.mkdtemp(prefix="ferreteria_union_images_"))
     try:
+        images_snapshot = snapshot_root / "product-images"
+        images_included = product_images_dir.is_dir()
+        if images_included:
+            _copy_image_snapshot(product_images_dir, images_snapshot)
+        image_files = (
+            [item for item in images_snapshot.rglob("*") if item.is_file()]
+            if images_included
+            else []
+        )
+        images_count = len(image_files)
+        images_bytes = sum(item.stat().st_size for item in image_files)
+        manifest = {
+            "format": "ferreteria-union-backup",
+            "version": 1,
+            "created_at": datetime.now(BACKUP_TZ).isoformat(),
+            "database": {
+                "filename": "database.dump",
+                "bytes": database_dump.stat().st_size,
+                "sha256": _sha256_file(database_dump),
+            },
+            "product_images": {
+                "included": images_included,
+                "files": images_count,
+                "bytes": images_bytes,
+            },
+        }
         with tarfile.open(tar_path, "w") as archive:
             archive.add(database_dump, arcname="database.dump", recursive=False)
-            if product_images_dir.is_dir():
+            if images_included:
                 archive.add(
-                    product_images_dir,
+                    images_snapshot,
                     arcname="product-images",
-                    filter=lambda item: None if item.issym() or item.islnk() else item,
                 )
             manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
             info = tarfile.TarInfo("manifest.json")
@@ -162,6 +192,7 @@ def create_encrypted_bundle(
         raise
     finally:
         tar_path.unlink(missing_ok=True)
+        shutil.rmtree(snapshot_root, ignore_errors=True)
 
 
 def extract_encrypted_bundle(bundle: Path, destination: Path, encryption_secret: str) -> dict[str, Any]:
@@ -183,9 +214,24 @@ def extract_encrypted_bundle(bundle: Path, destination: Path, encryption_secret:
         if not manifest_path.is_file() or not database_path.is_file():
             raise ValueError("El paquete no contiene la base de datos o su manifiesto")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("format") != "ferreteria-union-backup" or manifest.get("version") != 1:
+            raise ValueError("El manifiesto del backup no corresponde a un formato soportado")
+        expected_bytes = manifest.get("database", {}).get("bytes")
+        if expected_bytes != database_path.stat().st_size:
+            raise ValueError("El tamaño de la base de datos del backup no es válido")
         expected_hash = manifest.get("database", {}).get("sha256")
         if not expected_hash or _sha256_file(database_path) != expected_hash:
             raise ValueError("La integridad de la base de datos del backup no es válida")
+        images_manifest = manifest.get("product_images", {})
+        images_path = destination / "product-images"
+        if bool(images_manifest.get("included")) != images_path.is_dir():
+            raise ValueError("El contenido de imágenes no coincide con el manifiesto")
+        if images_path.is_dir():
+            image_files = [item for item in images_path.rglob("*") if item.is_file() and not item.is_symlink()]
+            if images_manifest.get("files") != len(image_files):
+                raise ValueError("La cantidad de imágenes no coincide con el manifiesto")
+            if images_manifest.get("bytes") != sum(item.stat().st_size for item in image_files):
+                raise ValueError("El tamaño de las imágenes no coincide con el manifiesto")
         return manifest
     finally:
         tar_path.unlink(missing_ok=True)
@@ -233,196 +279,20 @@ def retention_partition(files: list[dict[str, Any]]) -> tuple[list[dict[str, Any
     return keep, delete
 
 
-class GoogleDriveClient:
-    TOKEN_URL = "https://oauth2.googleapis.com/token"
-    DRIVE_API = "https://www.googleapis.com/drive/v3"
-    DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
+def synchronize_directory_snapshot(source: Path, target: Path) -> None:
+    """Hace que ``target`` represente exactamente el contenido de ``source``."""
+    if not source.is_dir():
+        raise ValueError("El directorio de imágenes del backup no existe")
+    target.mkdir(parents=True, exist_ok=True)
+    for candidate in sorted(target.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+        relative = candidate.relative_to(target)
+        expected = source / relative
+        if candidate.is_symlink():
+            candidate.unlink(missing_ok=True)
+        elif candidate.is_file() and not expected.is_file():
+            candidate.unlink(missing_ok=True)
+        elif candidate.is_dir() and not expected.is_dir():
+            shutil.rmtree(candidate)
+    shutil.copytree(source, target, dirs_exist_ok=True)
 
-    @classmethod
-    def exchange_authorization_code(
-        cls,
-        client_id: str,
-        client_secret: str,
-        redirect_uri: str,
-        code: str,
-    ) -> dict[str, Any]:
-        payload = urllib.parse.urlencode({
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "redirect_uri": redirect_uri,
-            "code": code,
-            "grant_type": "authorization_code",
-        }).encode("utf-8")
-        return cls._json_request(
-            cls.TOKEN_URL,
-            method="POST",
-            body=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
 
-    @classmethod
-    def account_email(cls, access_token: str) -> str:
-        profile = cls._json_request(
-            "https://openidconnect.googleapis.com/v1/userinfo",
-            token=access_token,
-        )
-        return str(profile.get("email", ""))
-
-    def __init__(self, client_id: str, client_secret: str, refresh_token: str):
-        self.client_id = client_id
-        self.client_secret = client_secret
-        self.refresh_token = refresh_token
-        self.access_token = self._refresh_access_token()
-
-    @staticmethod
-    def _json_request(
-        url: str,
-        *,
-        method: str = "GET",
-        token: str | None = None,
-        body: bytes | None = None,
-        headers: dict[str, str] | None = None,
-        timeout: int = 60,
-    ) -> dict[str, Any]:
-        request_headers = dict(headers or {})
-        if token:
-            request_headers["Authorization"] = f"Bearer {token}"
-        request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = response.read()
-                return json.loads(payload) if payload else {}
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
-            raise GoogleDriveError(f"Google Drive respondió {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise GoogleDriveError(f"No se pudo conectar con Google Drive: {exc.reason}") from exc
-
-    def _refresh_access_token(self) -> str:
-        payload = urllib.parse.urlencode({
-            "client_id": self.client_id,
-            "client_secret": self.client_secret,
-            "refresh_token": self.refresh_token,
-            "grant_type": "refresh_token",
-        }).encode("utf-8")
-        data = self._json_request(
-            self.TOKEN_URL,
-            method="POST",
-            body=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        token = data.get("access_token")
-        if not token:
-            raise GoogleDriveError("Google no devolvió un token de acceso")
-        return str(token)
-
-    def ensure_folder(self, stored_folder_id: str | None, name: str = "Ferreteria Union Backups") -> str:
-        if stored_folder_id:
-            try:
-                folder = self._json_request(
-                    f"{self.DRIVE_API}/files/{urllib.parse.quote(stored_folder_id)}?fields=id,trashed",
-                    token=self.access_token,
-                )
-                if not folder.get("trashed"):
-                    return stored_folder_id
-            except GoogleDriveError:
-                pass
-        escaped = name.replace("'", "\\'")
-        query = urllib.parse.urlencode({
-            "q": f"name = '{escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
-            "spaces": "drive",
-            "fields": "files(id,name)",
-            "pageSize": "10",
-        })
-        found = self._json_request(f"{self.DRIVE_API}/files?{query}", token=self.access_token).get("files", [])
-        if found:
-            return str(found[0]["id"])
-        metadata = json.dumps({"name": name, "mimeType": "application/vnd.google-apps.folder"}).encode("utf-8")
-        created = self._json_request(
-            f"{self.DRIVE_API}/files?fields=id",
-            method="POST",
-            token=self.access_token,
-            body=metadata,
-            headers={"Content-Type": "application/json; charset=UTF-8"},
-        )
-        return str(created["id"])
-
-    def upload(self, path: Path, folder_id: str) -> dict[str, Any]:
-        metadata = json.dumps({
-            "name": path.name,
-            "parents": [folder_id],
-            "appProperties": {"source": "ferreteria-union", "format": "fubackup-v1"},
-        }).encode("utf-8")
-        session_request = urllib.request.Request(
-            f"{self.DRIVE_UPLOAD_API}/files?uploadType=resumable&fields=id,name,size,createdTime",
-            data=metadata,
-            headers={
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/json; charset=UTF-8",
-                "X-Upload-Content-Type": "application/octet-stream",
-                "X-Upload-Content-Length": str(path.stat().st_size),
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(session_request, timeout=60) as response:
-                session_url = response.headers.get("Location")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
-            raise GoogleDriveError(f"No se pudo iniciar la subida ({exc.code}): {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise GoogleDriveError(f"No se pudo iniciar la subida: {exc.reason}") from exc
-        if not session_url:
-            raise GoogleDriveError("Google Drive no devolvió una sesión de subida")
-
-        parsed = urllib.parse.urlparse(session_url)
-        connection = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=300)
-        request_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
-        try:
-            connection.putrequest("PUT", request_path)
-            connection.putheader("Authorization", f"Bearer {self.access_token}")
-            connection.putheader("Content-Type", "application/octet-stream")
-            connection.putheader("Content-Length", str(path.stat().st_size))
-            connection.endheaders()
-            with path.open("rb") as stream:
-                while chunk := stream.read(CHUNK_SIZE):
-                    connection.send(chunk)
-            response = connection.getresponse()
-            payload = response.read()
-            if response.status not in {200, 201}:
-                detail = payload.decode("utf-8", errors="replace")[:1000]
-                raise GoogleDriveError(f"Falló la subida ({response.status}): {detail}")
-            return json.loads(payload)
-        except (OSError, http.client.HTTPException) as exc:
-            raise GoogleDriveError(f"La subida a Google Drive se interrumpió: {exc}") from exc
-        finally:
-            connection.close()
-
-    def list_backups(self, folder_id: str) -> list[dict[str, Any]]:
-        files: list[dict[str, Any]] = []
-        page_token = ""
-        while True:
-            params = {
-                "q": f"'{folder_id}' in parents and trashed = false",
-                "spaces": "drive",
-                "fields": "nextPageToken,files(id,name,size,createdTime)",
-                "orderBy": "createdTime desc",
-                "pageSize": "1000",
-            }
-            if page_token:
-                params["pageToken"] = page_token
-            data = self._json_request(
-                f"{self.DRIVE_API}/files?{urllib.parse.urlencode(params)}",
-                token=self.access_token,
-            )
-            files.extend(data.get("files", []))
-            page_token = str(data.get("nextPageToken", ""))
-            if not page_token:
-                return [item for item in files if parse_backup_datetime(str(item.get("name", "")))]
-
-    def delete_file(self, file_id: str) -> None:
-        self._json_request(
-            f"{self.DRIVE_API}/files/{urllib.parse.quote(file_id)}",
-            method="DELETE",
-            token=self.access_token,
-        )

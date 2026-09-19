@@ -14,6 +14,8 @@ import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-di
 import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 import { WebSocketService } from '../../services/websocket.service';
 import { Subscription } from 'rxjs';
+import { SucursalContextService } from '../../services/sucursal-context.service';
+import { buildSaleCorrectionDraft } from '../../utils/sale-correction';
 
 @Component({
   selector: 'app-solicitudes',
@@ -196,6 +198,7 @@ export class SolicitudesPage implements OnDestroy {
   private snack = inject(MatSnackBar);
   private dialog = inject(MatDialog);
   private ws = inject(WebSocketService);
+  private sucursalContext = inject(SucursalContextService);
   auth = inject(AuthService);
 
   solicitudes = signal<Solicitud[]>([]);
@@ -343,8 +346,8 @@ export class SolicitudesPage implements OnDestroy {
       width: '520px',
       data: {
         title: 'Corregir venta autorizada',
-        message: 'Se anulará la venta original y se abrirá el POS para emitir una nueva venta corregida. La venta original no se modifica directamente.',
-        confirmText: 'Continuar',
+        message: 'La venta se abrirá en el POS para editarla. La original se revertirá únicamente al confirmar el cobro de la nota corregida.',
+        confirmText: 'Abrir en POS',
         cancelText: 'Cancelar',
         icon: 'edit_note',
       }
@@ -352,25 +355,33 @@ export class SolicitudesPage implements OnDestroy {
       if (!ok) return;
       this.ventasService.getVentaCompleta(s.referencia_id!).subscribe({
         next: completa => {
-          sessionStorage.setItem('corregir_venta', JSON.stringify({
-            venta_id: s.referencia_id,
-            motivo: 'Corrección de venta autorizada',
-            solicitud_id: s.id,
-            cliente: completa.cliente_nombre ? { id: completa.cliente_id, nombre_completo: completa.cliente_nombre, nit: completa.cliente_nit || '' } : null,
-            descuento: completa.descuento ?? null,
-            descuentoTipo: completa.descuento_tipo ?? 'bs',
-            metodoPago: completa.metodo_pago || 'efectivo',
-            detalles: (completa.detalles || []).map((d: any) => ({
-              producto_id: d.producto_id,
-              cantidad: Number(d.cantidad),
-              precioUnitario: Number(d.precio_unitario),
-              subtotal: Number(d.subtotal),
-              nota_adicional: d.nota_adicional || '',
-              codigo_manual: d.producto_codigo || '',
-            })),
-          }));
+          if (!(completa.detalles || []).length) {
+            this.toast('La venta no tiene productos para corregir', 'error');
+            return;
+          }
+
+          const borrador = buildSaleCorrectionDraft(
+            completa,
+            s.referencia_id!,
+            'Corrección de venta autorizada',
+            s.id,
+          );
+          sessionStorage.setItem('corregir_venta', JSON.stringify(borrador));
+
+          if (completa.sucursal_id && completa.sucursal_id !== this.sucursalContext.id) {
+            this.sucursalContext.setSucursal({
+              id: completa.sucursal_id,
+              nombre: completa.sucursal_nombre || 'Sucursal de la venta',
+            });
+          }
+
           this.toast('Abriendo POS para corrección. La venta original se revertirá recién al cobrar.');
-          this.router.navigate(['/vendedor/ventas'], { queryParams: { corregir: '1' } });
+          const base = window.location.pathname.startsWith('/vendedor') ? '/vendedor/ventas' : '/admin/ventas';
+          this.router.navigate([base], { queryParams: { corregir: '1' } }).then(navego => {
+            if (navego) return;
+            sessionStorage.removeItem('corregir_venta');
+            this.toast('No se pudo abrir el POS para corregir la venta', 'error');
+          });
         },
         error: err => this.toast(getErrorMessage(err, 'No se pudo cargar la venta'), 'error')
       });

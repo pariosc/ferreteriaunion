@@ -190,7 +190,7 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
         self.db.execute(text("DELETE FROM notificaciones WHERE usuario_id IN (SELECT id FROM usuarios WHERE nombre_usuario LIKE :p)"), {"p": p})
         self.db.query(Usuario).filter(Usuario.nombre_usuario.like(p)).delete(synchronize_session=False)
         self.db.query(Sucursal).filter(Sucursal.nombre.like(p)).delete(synchronize_session=False)
-        self.db.query(CuentaAdmin).filter(CuentaAdmin.codigo.like(f"{self.prefix}_c%")).delete(synchronize_session=False)
+        self.db.query(CuentaAdmin).filter(CuentaAdmin.codigo.ilike(f"{self.prefix}_c%")).delete(synchronize_session=False)
         self.db.commit()
 
     # ---------- A: anti-escalada por rol_id ----------
@@ -350,6 +350,102 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
         })
         self.assertEqual(r.status_code, 400, r.text)
         self.summary["I"] = "segundo es_dueno en la misma cuenta -> 400"
+
+    # ---------- J/K: alta transaccional de cuenta y dueño ----------
+
+    def test_j_crear_cuenta_con_dueno_es_atomico_y_exige_cambio_password(self):
+        codigo = f"{self.prefix}_cnueva".lower()
+        username = f"{self.prefix}_nuevo_dueno"
+        payload = {
+            "nombre": f"{self.prefix} Cuenta nueva",
+            "codigo": codigo,
+            "esta_activo": True,
+            "dueno": {
+                "nombre_usuario": username,
+                "nombre_completo": "Dueño QA",
+                "correo": f"{username}@example.test",
+                "telefono": "70000000",
+            },
+        }
+        creado = self.client.post("/superadmin/cuentas-admin/con-dueno", headers=self.h_super, json=payload)
+        self.assertEqual(creado.status_code, 201, creado.text)
+        data = creado.json()
+        self.assertEqual(data["cuenta"]["codigo"], codigo)
+        self.assertEqual(data["cuenta"]["dueno"]["nombre_usuario"], username)
+        self.assertTrue(data["dueno"]["debe_cambiar_password"])
+        self.assertTrue(data["temp_password"])
+
+        login = self._login(username, data["temp_password"])
+        self.assertEqual(login.status_code, 200, login.text)
+        self.assertTrue(login.json()["debe_cambiar_password"])
+
+        listado = self.client.get("/superadmin/cuentas-admin", headers=self.h_super)
+        cuenta = next(item for item in listado.json() if item["codigo"] == codigo)
+        self.assertEqual(cuenta["dueno"]["correo"], f"{username.lower()}@example.test")
+
+        # Si el usuario/correo colisiona, tampoco debe quedar una cuenta huérfana.
+        payload_duplicado = {**payload, "codigo": f"{self.prefix}_crollback".lower()}
+        rechazado = self.client.post("/superadmin/cuentas-admin/con-dueno", headers=self.h_super, json=payload_duplicado)
+        self.assertEqual(rechazado.status_code, 400, rechazado.text)
+        self.db.expire_all()
+        self.assertIsNone(self.db.query(CuentaAdmin).filter(CuentaAdmin.codigo == payload_duplicado["codigo"]).first())
+        self.summary["J"] = "cuenta+dueño 201, clave temporal obliga cambio; colisión revierte cuenta completa"
+
+    def test_k_crear_dueno_para_cuenta_existente_sin_dueno(self):
+        cuenta = CuentaAdmin(
+            nombre=f"{self.prefix} Cuenta vacía",
+            codigo=f"{self.prefix}_cvacia".lower(),
+            esta_activo=True,
+        )
+        self.db.add(cuenta)
+        self.db.commit()
+        payload = {
+            "nombre_usuario": f"{self.prefix}_reparado",
+            "nombre_completo": "Dueño Reparado",
+            "correo": f"{self.prefix}_reparado@example.test",
+        }
+        creado = self.client.post(f"/superadmin/cuentas-admin/{cuenta.id}/dueno", headers=self.h_super, json=payload)
+        self.assertEqual(creado.status_code, 201, creado.text)
+        self.assertEqual(creado.json()["dueno"]["nombre_usuario"], payload["nombre_usuario"])
+        segundo = self.client.post(f"/superadmin/cuentas-admin/{cuenta.id}/dueno", headers=self.h_super, json={
+            **payload,
+            "nombre_usuario": f"{self.prefix}_reparado2",
+            "correo": f"{self.prefix}_reparado2@example.test",
+        })
+        self.assertEqual(segundo.status_code, 400, segundo.text)
+        self.summary["K"] = "cuenta existente sin dueño se repara; segundo dueño -> 400"
+
+    def test_l_actualizar_dueno_cuenta_edita_perfil(self):
+        nuevo_correo = f"{self.prefix}_dueno_nuevo@example.test".lower()
+        r = self.client.put(f"/superadmin/cuentas-admin/{self.cuenta.id}/dueno", headers=self.h_super, json={
+            "correo": nuevo_correo,
+            "nombre_completo": "Dueño Actualizado",
+            "telefono": "70000000",
+        })
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["correo"], nuevo_correo)
+        self.assertEqual(body["nombre_completo"], "Dueño Actualizado")
+        self.assertEqual(body["telefono"], "70000000")
+        self.assertEqual(body["nombre_usuario"], self.dueno.nombre_usuario, "no se tocó porque no vino en el payload")
+
+        # correo ya usado por otro usuario de la misma cuenta -> 400
+        dup = self.client.put(f"/superadmin/cuentas-admin/{self.cuenta.id}/dueno", headers=self.h_super, json={
+            "correo": self.admin.correo,
+        })
+        self.assertEqual(dup.status_code, 400, dup.text)
+
+        # admin (no superadmin) no puede editar al dueño
+        forb = self.client.put(f"/superadmin/cuentas-admin/{self.cuenta.id}/dueno", headers=self.h_admin, json={"telefono": "1"})
+        self.assertEqual(forb.status_code, 403, forb.text)
+
+        # cuenta sin dueño -> 404
+        cuenta_sin_dueno = CuentaAdmin(nombre=f"{self.prefix} Sin dueño L", codigo=f"{self.prefix}_csindueno".lower(), esta_activo=True)
+        self.db.add(cuenta_sin_dueno)
+        self.db.commit()
+        sin_dueno = self.client.put(f"/superadmin/cuentas-admin/{cuenta_sin_dueno.id}/dueno", headers=self.h_super, json={"telefono": "1"})
+        self.assertEqual(sin_dueno.status_code, 404, sin_dueno.text)
+        self.summary["L"] = "superadmin edita usuario/correo/nombre/telefono del dueño (parcial); duplicado 400; admin 403; sin dueño 404"
 
     # ---------- 2FA self-service ----------
 

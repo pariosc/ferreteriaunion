@@ -21,14 +21,17 @@ from app.core.security_policy import get_security_config, ip_permitida, validar_
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
+# Umbrales suavizados: varios vendedores de un mismo local comparten IP, así
+# que un bloqueo largo o un umbral bajo termina dejando afuera a todo el
+# local por errores de tipeo normales, no solo a un atacante.
 LOGIN_ATTEMPTS = TTLCache(maxsize=1000, ttl=15 * 60)
-LOGIN_LOCKS = TTLCache(maxsize=1000, ttl=15 * 60)
-MAX_LOGIN_ATTEMPTS = 5
+LOGIN_LOCKS = TTLCache(maxsize=1000, ttl=5 * 60)
+MAX_LOGIN_ATTEMPTS = 10
 
 # IP-level rate limit: max intentos por IP independiente del usuario
 IP_LOGIN_ATTEMPTS = TTLCache(maxsize=1000, ttl=15 * 60)
-IP_LOGIN_LOCKS = TTLCache(maxsize=1000, ttl=15 * 60)
-MAX_IP_LOGIN_ATTEMPTS = 20
+IP_LOGIN_LOCKS = TTLCache(maxsize=1000, ttl=5 * 60)
+MAX_IP_LOGIN_ATTEMPTS = 50
 
 
 def _has_any_perm(user: models.Usuario, required: list[str]) -> bool:

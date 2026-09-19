@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal, computed } from '@angular/core';
+import { Component, Input, OnInit, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -25,7 +25,7 @@ interface GrupoVista {
   items: ItemVista[];
 }
 
-const COLS = ['Código', 'Producto', 'Unidad', 'Stock', 'Disponible', 'Mínimo', 'Pedir', 'P. Compra', 'Subtotal Bs'];
+const COLS = ['Producto', 'Cantidad'];
 
 @Component({
   selector: 'app-sugerencia-pedido',
@@ -35,6 +35,7 @@ const COLS = ['Código', 'Producto', 'Unidad', 'Stock', 'Disponible', 'Mínimo',
   styleUrl: './sugerencia-pedido.scss',
 })
 export class SugerenciaPedido implements OnInit {
+  @Input() embedded = false;
   private inv = inject(InventarioService);
   private reporting = inject(ReportingService);
   private snack = inject(MatSnackBar);
@@ -51,6 +52,8 @@ export class SugerenciaPedido implements OnInit {
 
   /** Proveedor elegido en el desplegable: '__todos__' o una clave de proveedor. */
   proveedorSel = signal<string>('__todos__');
+  categoriaSel = signal<string>('__todas__');
+  marcaSel = signal<string>('__todas__');
 
   private provKey(g: GrupoVista): string {
     return g.proveedor_id ?? '__sin__';
@@ -65,12 +68,50 @@ export class SugerenciaPedido implements OnInit {
     })),
   );
 
+  categoriasDisponibles = computed(() => {
+    const opciones = new Map<string, string>();
+    for (const grupo of this.grupos()) {
+      for (const item of grupo.items) {
+        opciones.set(item.categoria_id || '__sin__', item.categoria_nombre || 'Sin categoría');
+      }
+    }
+    return Array.from(opciones, ([key, nombre]) => ({ key, nombre }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+  });
+
+  marcasDisponibles = computed(() => Array.from(new Set(
+    this.grupos().flatMap(grupo => grupo.items.map(item => item.marca?.trim() || '__sin__'))
+  )).sort((a, b) => {
+    if (a === '__sin__') return 1;
+    if (b === '__sin__') return -1;
+    return a.localeCompare(b, 'es', { sensitivity: 'base' });
+  }));
+
   /** Grupos visibles según el proveedor elegido. */
   gruposVisibles = computed(() => {
     const sel = this.proveedorSel();
-    if (sel === '__todos__') return this.grupos();
-    return this.grupos().filter(g => this.provKey(g) === sel);
+    return this.grupos().filter(g =>
+      (sel === '__todos__' || this.provKey(g) === sel) && this.itemsVisibles(g).length > 0
+    );
   });
+
+  itemsVisibles(g: GrupoVista): ItemVista[] {
+    const categoria = this.categoriaSel();
+    const marca = this.marcaSel();
+    return g.items.filter(item => {
+      const coincideCategoria = categoria === '__todas__'
+        || (categoria === '__sin__' ? !item.categoria_id : item.categoria_id === categoria);
+      const coincideMarca = marca === '__todas__'
+        || (marca === '__sin__' ? !item.marca : item.marca === marca);
+      return coincideCategoria && coincideMarca;
+    });
+  }
+
+  limpiarFiltrosResultado(): void {
+    this.proveedorSel.set('__todos__');
+    this.categoriaSel.set('__todas__');
+    this.marcaSel.set('__todas__');
+  }
 
   canEnviar(): boolean {
     return this.auth.canAccess(['operaciones']);
@@ -110,6 +151,14 @@ export class SugerenciaPedido implements OnInit {
         if (this.proveedorSel() !== '__todos__' && !claves.has(this.proveedorSel())) {
           this.proveedorSel.set('__todos__');
         }
+        const categorias = new Set(grupos.flatMap(g => g.items.map(i => i.categoria_id || '__sin__')));
+        if (this.categoriaSel() !== '__todas__' && !categorias.has(this.categoriaSel())) {
+          this.categoriaSel.set('__todas__');
+        }
+        const marcas = new Set(grupos.flatMap(g => g.items.map(i => i.marca?.trim() || '__sin__')));
+        if (this.marcaSel() !== '__todas__' && !marcas.has(this.marcaSel())) {
+          this.marcaSel.set('__todas__');
+        }
         this.yaGenerado.set(true);
         this.loading.set(false);
       },
@@ -125,11 +174,11 @@ export class SugerenciaPedido implements OnInit {
   }
 
   totalGrupo(g: GrupoVista): number {
-    return g.items.reduce((s, i) => s + this.subtotalItem(i), 0);
+    return this.itemsVisibles(g).reduce((s, i) => s + this.subtotalItem(i), 0);
   }
 
   itemsConCantidad(g: GrupoVista): number {
-    return g.items.filter(i => (Number(i.cantidad) || 0) > 0).length;
+    return this.itemsVisibles(g).filter(i => (Number(i.cantidad) || 0) > 0).length;
   }
 
   totalGeneral(): number {
@@ -138,18 +187,11 @@ export class SugerenciaPedido implements OnInit {
 
   // ─── Exportar ───
   private filasExport(g: GrupoVista): Record<string, any>[] {
-    return g.items
+    return this.itemsVisibles(g)
       .filter(i => (Number(i.cantidad) || 0) > 0)
       .map(i => ({
-        'Código': i.producto_codigo,
         'Producto': i.producto_nombre,
-        'Unidad': i.unidad,
-        'Stock': Number((i.stock_actual ?? 0).toFixed(3)),
-        'Disponible': Number((i.disponible ?? 0).toFixed(3)),
-        'Mínimo': Number((i.stock_minimo ?? 0).toFixed(3)),
-        'Pedir': Number(i.cantidad),
-        'P. Compra': Number((i.precio_estimado ?? 0).toFixed(2)),
-        'Subtotal Bs': Number(this.subtotalItem(i).toFixed(2)),
+        'Cantidad': Number(i.cantidad),
       }));
   }
 
@@ -157,12 +199,6 @@ export class SugerenciaPedido implements OnInit {
     return {
       title: 'Sugerencia de pedido',
       subtitle: g.proveedor_nombre,
-      filters: [
-        { label: 'Almacén', value: this.nombreAlmacen() },
-        { label: 'Reponer hasta', value: this.factor() + '× el mínimo' },
-        { label: 'Ítems', value: String(this.itemsConCantidad(g)) },
-        { label: 'Total estimado', value: 'Bs ' + this.totalGrupo(g).toFixed(2) },
-      ],
     };
   }
 
@@ -185,15 +221,13 @@ export class SugerenciaPedido implements OnInit {
   exportarPdf(g: GrupoVista) {
     const filas = this.filasExport(g);
     if (!filas.length) { this.toast('No hay ítems con cantidad para exportar', 'error'); return; }
-    const widths: Record<string, number> = {
-      'Código': 22, 'Producto': 62, 'Unidad': 20, 'Stock': 18, 'Disponible': 20,
-      'Mínimo': 18, 'Pedir': 18, 'P. Compra': 24, 'Subtotal Bs': 28,
-    };
+    const widths: Record<string, number> = { 'Producto': 130, 'Cantidad': 45 };
     this.reporting.generarPdf(
       this.headerExport(g),
       COLS.map(h => ({ header: h, width: widths[h] || 20 })),
       filas,
       `pedido_${this.slug(g.proveedor_nombre)}.pdf`,
+      'portrait',
     );
   }
 
@@ -203,7 +237,7 @@ export class SugerenciaPedido implements OnInit {
       this.toast('Estos productos no tienen proveedor asignado. Asignáselo en Productos antes de enviar.', 'error');
       return;
     }
-    const items = g.items
+    const items = this.itemsVisibles(g)
       .filter(i => (Number(i.cantidad) || 0) > 0)
       .map(i => ({
         producto_id: i.producto_id,

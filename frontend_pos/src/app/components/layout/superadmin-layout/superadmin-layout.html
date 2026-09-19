@@ -1,14 +1,19 @@
 <div class="super-layout">
-  <aside class="super-sidebar">
+  <div class="sidebar-overlay" *ngIf="isMobileView && isMobileMenuOpen" (click)="closeMobileMenu()"></div>
+
+  <aside class="super-sidebar" [class.mobile-open]="isMobileView && isMobileMenuOpen">
     <div class="brand">
       <div class="brand-mark">SA</div>
       <div>
         <strong>Superadmin</strong>
         <span>Control global</span>
       </div>
+      <button mat-icon-button class="sidebar-close" *ngIf="isMobileView" (click)="closeMobileMenu()" aria-label="Cerrar menú">
+        <mat-icon>close</mat-icon>
+      </button>
     </div>
     <nav>
-      <a *ngFor="let item of navItems" [routerLink]="item.link" routerLinkActive="active">
+      <a *ngFor="let item of navItems" [routerLink]="item.link" routerLinkActive="active" (click)="closeMobileMenu()">
         <mat-icon>{{ item.icon }}</mat-icon>
         <span>{{ item.label }}</span>
       </a>
@@ -17,13 +22,16 @@
 
   <section class="super-shell">
     <header class="super-topbar">
-      <div>
+      <button mat-icon-button class="menu-toggle" *ngIf="isMobileView" (click)="toggleMobileMenu()" aria-label="Abrir menú">
+        <mat-icon>menu</mat-icon>
+      </button>
+      <div class="topbar-title">
         <strong>FERRETERÍA UNIÓN</strong>
         <span>Consola de administración global</span>
       </div>
       <button mat-button [matMenuTriggerFor]="userMenu">
         <mat-icon>account_circle</mat-icon>
-        {{ currentUser?.nombreCompleto || currentUser?.username || 'Usuario' }}
+        <span class="user-name">{{ currentUser?.nombreCompleto || currentUser?.username || 'Usuario' }}</span>
       </button>
       <mat-menu #userMenu="matMenu">
         <button mat-menu-item (click)="logout()"><mat-icon>logout</mat-icon> Cerrar sesión</button>

@@ -142,6 +142,7 @@ class PriceCenterFlowTests(unittest.TestCase):
 
         self.paint = models.Producto(
             cuenta_admin_id=self.account_a.id, codigo=f"{p}-PINT", nombre=f"{p} Pintura",
+            marca=f"{p} Marca Pinturas",
             categoria_id=self.category.id, proveedor_id=self.provider_a.id, precio_compra=Decimal("10"), precio_venta=Decimal("15"),
             precio_venta_minimo=Decimal("12"), margen_minimo_porcentaje=Decimal("20"),
             unidad="unidad", stock_minimo=0, controlar_stock=True, esta_activo=True,
@@ -287,12 +288,17 @@ class PriceCenterFlowTests(unittest.TestCase):
         self.assertGreaterEqual(box["margen_objetivo"], 20)
         self.assertEqual(box["proveedor_id"], str(self.provider_a.id))
         self.assertEqual(box["proveedor_nombre"], self.provider_a.nombre)
+        self.assertEqual(box["marca"], self.paint.marca)
 
         by_provider = self._center(admin_headers, proveedor_id=str(self.provider_a.id))
         self.assertEqual(by_provider.status_code, 200, by_provider.text)
         self.assertEqual(by_provider.json()["total"], 2)
         without_provider = self._center(admin_headers, proveedor_id=str(uuid4()))
         self.assertEqual(without_provider.json()["total"], 0)
+        by_brand = self._center(admin_headers, marca=self.paint.marca)
+        self.assertEqual(by_brand.status_code, 200, by_brand.text)
+        self.assertEqual(by_brand.json()["total"], 2)
+        self.assertEqual({row["producto_id"] for row in by_brand.json()["items"]}, {str(self.paint.id)})
 
         lots = self.client.get(
             f"/inventory/precios/centro/lotes?sucursal_id={self.branch_a.id}&producto_id={self.paint.id}",
@@ -316,6 +322,8 @@ class PriceCenterFlowTests(unittest.TestCase):
         searched = self._center(admin_headers, q=self.paint.nombre)
         self.assertEqual(searched.status_code, 200, searched.text)
         self.assertEqual(searched.json()["total"], 2)
+        searched_brand = self._center(admin_headers, q=self.paint.marca)
+        self.assertEqual(searched_brand.json()["total"], 2)
         risk = self._center(admin_headers, estado="bajo_costo", ordenar_por="precio")
         self.assertEqual(risk.json()["total"], 1)
         self.assertEqual(risk.json()["items"][0]["producto_id"], str(self.nail.id))
@@ -398,7 +406,7 @@ class PriceCenterFlowTests(unittest.TestCase):
         )
         self.assertEqual((box_pos["precio_venta"], box_pos["precio_minimo"]), (145.0, 130.0))
 
-        # Un carrito con un precio que cambió no puede cobrarse silenciosamente.
+        # El POS conserva un precio negociado por encima del precio de venta de referencia.
         pos_session = self.client.get(
             f"/sales/pos-session/active?sucursal_id={self.branch_a.id}&almacen_id={self.warehouses[0].id}",
             headers=vendor_headers,
@@ -417,12 +425,24 @@ class PriceCenterFlowTests(unittest.TestCase):
             },
         )
         self.assertEqual(cart.status_code, 201, cart.text)
-        changed_while_in_cart = self._update(admin_headers, [self._item(self.paint_box, 150, 130)])
+        cart_item = cart.json()["items"][0]
+        negotiated = self.client.request(
+            "PATCH",
+            f"/sales/pos-session/{session_id}/items/{cart_item['id']}",
+            headers=vendor_headers,
+            json_body={"precio_unitario": 160, "version": cart.json()["version"]},
+        )
+        self.assertEqual(negotiated.status_code, 200, negotiated.text)
+        self.assertEqual(float(negotiated.json()["items"][0]["precio_unitario"]), 160.0)
+        self.assertEqual(float(negotiated.json()["items"][0]["subtotal"]), 160.0)
+
+        # Si luego el mínimo sube por encima del negociado, el checkout obliga a actualizar.
+        changed_while_in_cart = self._update(admin_headers, [self._item(self.paint_box, 180, 170)])
         self.assertEqual(changed_while_in_cart.status_code, 200, changed_while_in_cart.text)
         stale_checkout = self.client.post(
             f"/sales/pos-session/{session_id}/checkout",
             headers=vendor_headers,
-            json={"version": cart.json()["version"]},
+            json={"version": negotiated.json()["version"]},
         )
         self.assertEqual(stale_checkout.status_code, 409, stale_checkout.text)
         self.assertIn("cambió", stale_checkout.text)

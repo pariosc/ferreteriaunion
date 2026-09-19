@@ -38,6 +38,11 @@ button { cursor: pointer; }
   &.embedded { padding: 20px 18px 104px; }
 }
 
+.price-page.embedded {
+  .title-block { display: none; }
+  .price-header { justify-content: flex-end; margin-bottom: 14px; }
+}
+
 .price-header {
   display: flex;
   align-items: center;
@@ -156,11 +161,20 @@ button { cursor: pointer; }
 
 .filters-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 9px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--price-border);
   background: var(--price-surface-raised);
+}
+
+.filter-field {
+  display: flex;
+  flex: 0 1 190px;
+  min-width: 150px;
+  flex-direction: column;
+  gap: 4px;
+  > span { color: var(--price-muted); font-size: .68rem; font-weight: 700; letter-spacing: .035em; }
 }
 
 .search-field {
@@ -182,6 +196,7 @@ button { cursor: pointer; }
 }
 
 .filter-select {
+  width: 100%;
   height: 40px;
   max-width: 220px;
   padding: 0 32px 0 11px;
@@ -192,6 +207,15 @@ button { cursor: pointer; }
   background: var(--price-surface);
   font-size: .8rem;
   &:focus { border-color: var(--price-accent); box-shadow: 0 0 0 3px var(--price-primary-soft); }
+}
+
+.clear-filters {
+  display: inline-flex; align-items: center; gap: 5px; height: 36px; padding: 0 10px;
+  border: 1px solid var(--price-border); border-radius: 8px; color: var(--price-text-secondary);
+  background: var(--price-surface); font-size: .75rem; font-weight: 700;
+  mat-icon { width: 16px; height: 16px; font-size: 16px; }
+  &:hover:not(:disabled) { border-color: var(--price-accent); color: var(--price-accent); }
+  &:disabled { opacity: .45; cursor: default; }
 }
 
 .result-count { margin-left: auto; color: var(--price-muted); font-size: .78rem; white-space: nowrap; }
@@ -737,7 +761,7 @@ button { cursor: pointer; }
   .kpi-card { padding: 10px; }
   .workspace-card { border-radius: 11px; }
   .filters-bar { padding: 10px; }
-  .filter-select { width: calc(50% - 5px); max-width: none; }
+  .filter-field { width: calc(50% - 5px); max-width: none; }
   .result-count { width: 100%; }
   .cost-rules-panel { grid-template-columns: 1fr; padding: 10px; }
   .cost-rules-title { grid-column: auto; }
@@ -759,7 +783,7 @@ button { cursor: pointer; }
   .kpi-grid { grid-template-columns: 1fr 1fr; gap: 7px; }
   .kpi-card:last-child { grid-column: 1 / -1; }
   .kpi-icon { width: 31px; height: 31px; flex-basis: 31px; }
-  .filter-select { width: 100%; }
+  .filter-field { width: 100%; }
   .save-dock > div:first-child > span:last-child { display: none; }
 }
 

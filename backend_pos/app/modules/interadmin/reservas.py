@@ -40,6 +40,35 @@ def stock_reservado(db: Session, producto_id: UUID, almacen_id: UUID) -> Decimal
     return Decimal(str(row[0])) if row else Decimal("0")
 
 
+def stock_reservado_por_producto_almacen(
+    db: Session,
+    almacen_ids: list[UUID] | None = None,
+    producto_ids: list[UUID] | None = None,
+) -> dict[tuple[UUID, UUID], Decimal]:
+    """Devuelve las reservas activas agrupadas en una sola consulta."""
+    query = db.query(
+        LoteItem.producto_id,
+        Lote.almacen_id,
+        func.sum(TransferenciaInteradminLoteOrigen.cantidad_reservada),
+    ).join(
+        LoteItem, LoteItem.id == TransferenciaInteradminLoteOrigen.lote_item_origen_id
+    ).join(
+        Lote, Lote.id == LoteItem.lote_id
+    ).filter(
+        TransferenciaInteradminLoteOrigen.estado == "reservada",
+    )
+    if almacen_ids is not None:
+        if not almacen_ids:
+            return {}
+        query = query.filter(Lote.almacen_id.in_(almacen_ids))
+    if producto_ids is not None:
+        if not producto_ids:
+            return {}
+        query = query.filter(LoteItem.producto_id.in_(producto_ids))
+    rows = query.group_by(LoteItem.producto_id, Lote.almacen_id).all()
+    return {(producto_id, almacen_id): Decimal(str(cantidad or 0)) for producto_id, almacen_id, cantidad in rows}
+
+
 def capas_fifo_con_disponible(db: Session, producto_id: UUID, almacen_id: UUID):
     """Returns [(LoteItem, disponible Decimal)] for a product+warehouse, ordered FIFO.
     Each LoteItem is locked with FOR UPDATE.
@@ -61,4 +90,3 @@ def capas_fifo_con_disponible(db: Session, producto_id: UUID, almacen_id: UUID):
         if disp > 0:
             resultado.append((item, disp))
     return resultado
-

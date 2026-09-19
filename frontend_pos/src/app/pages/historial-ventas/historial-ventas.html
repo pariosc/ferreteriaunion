@@ -11,6 +11,66 @@
     </div>
   </div>
 
+  <details class="process-guide">
+    <summary>
+      <span class="process-guide-icon"><mat-icon>help_outline</mat-icon></span>
+      <span class="process-guide-title">
+        <strong>¿Qué hacen Corregir, Devolución y Anular?</strong>
+        <small>Consulta cómo cambia la venta, el stock y la caja en cada proceso.</small>
+      </span>
+      <span class="process-guide-chip">Guía operativa</span>
+      <mat-icon class="process-guide-chevron">expand_more</mat-icon>
+    </summary>
+
+    <div class="process-guide-body">
+      <div class="cash-rule">
+        <mat-icon>point_of_sale</mat-icon>
+        <div>
+          <strong>Regla principal de caja</strong>
+          <span>Una <mark class="process-key key-danger">caja cerrada nunca se reabre ni se altera</mark>. Cuando corresponde devolver efectivo de un turno cerrado, el egreso compensatorio se registra en la <mark class="process-key key-info">caja actual abierta</mark>.</span>
+        </div>
+      </div>
+
+      <div class="process-guide-grid">
+        <article class="process-card process-correction">
+          <header><span><mat-icon>edit_note</mat-icon></span><div><strong>Corregir</strong><small>Reemplaza una venta con datos equivocados</small></div></header>
+          <p>La venta se carga en el POS para editar <mark class="process-key key-warning">productos, cantidades o precios</mark>. <mark class="process-key">Nada cambia hasta confirmar</mark> el nuevo cobro.</p>
+          <ul>
+            <li><b>Venta y stock:</b> al confirmar, se revierte completa la <mark class="process-key key-danger">nota original</mark>, se restaura su stock y se crea una <mark class="process-key key-success">nota nueva vinculada</mark>.</li>
+            <li><b>Caja:</b> siempre requiere una <mark class="process-key key-info">caja actual abierta</mark> para cobrar la venta corregida.</li>
+            <li><b>Turno original cerrado:</b> si contenía efectivo, la caja actual registra el <mark class="process-key key-danger">egreso de la parte en efectivo</mark> y también el cobro de la nueva venta.</li>
+          </ul>
+        </article>
+
+        <article class="process-card process-return">
+          <header><span><mat-icon>assignment_return</mat-icon></span><div><strong>Devolución</strong><small>Devuelve productos y dinero sin reemplazar toda la venta</small></div></header>
+          <p>Permite elegir <mark class="process-key key-info">productos y cantidades</mark>. La nota original permanece en el historial mostrando lo devuelto.</p>
+          <ul>
+            <li><b>Venta y stock:</b> <mark class="process-key key-warning">solo se revierte lo seleccionado</mark> y esos productos regresan al inventario.</li>
+            <li><b>Reembolso:</b> se reparte automáticamente según los <mark class="process-key key-info">métodos de pago originales</mark>.</li>
+            <li><b>Caja:</b> si existe una <mark class="process-key key-danger">parte en efectivo</mark>, exige caja abierta y registra únicamente esa parte como egreso. <mark class="process-key key-success">QR u otros métodos no reducen el efectivo</mark>.</li>
+            <li><b>Intercambio:</b> el valor devuelto se usa como <mark class="process-key key-success">crédito en una nueva venta</mark>; solo un saldo a favor del cliente sale de caja.</li>
+          </ul>
+        </article>
+
+        <article class="process-card process-cancel">
+          <header><span><mat-icon>block</mat-icon></span><div><strong>Anular</strong><small>Elimina por completo el efecto de una venta inválida</small></div></header>
+          <p>Se usa cuando <mark class="process-key key-danger">toda la operación debe quedar sin efecto</mark> y no se emitirá una venta de reemplazo.</p>
+          <ul>
+            <li><b>Venta y stock:</b> cancela la <mark class="process-key key-danger">nota completa</mark> y restaura <mark class="process-key key-success">todos los productos y lotes</mark> consumidos.</li>
+            <li><b>Caja original abierta:</b> la venta <mark class="process-key key-warning">deja de sumar</mark> en el resumen de ese turno.</li>
+            <li><b>Caja original cerrada:</b> si hubo efectivo, exige una <mark class="process-key key-info">caja actual abierta</mark> y registra allí el <mark class="process-key key-danger">egreso de la parte en efectivo</mark>.</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="process-guide-footer">
+        <mat-icon>verified_user</mat-icon>
+        <span>Estas acciones requieren permisos. El personal sin autorización directa puede enviar una solicitud desde el detalle de la venta.</span>
+      </div>
+    </div>
+  </details>
+
   <div class="readonly-alert" *ngIf="!canAnularVentas() && !canDevolucion()">
     <mat-icon>visibility</mat-icon>
     Historial en modo lectura. Para corregir, anular o procesar devoluciones consulta con administración.

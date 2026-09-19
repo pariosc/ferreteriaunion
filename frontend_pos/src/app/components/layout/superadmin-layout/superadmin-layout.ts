@@ -1,4 +1,4 @@
-import { Component, OnDestroy } from '@angular/core';
+import { Component, HostListener, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
@@ -17,6 +17,8 @@ import { AuthService, User } from '../../../services/auth.service';
 export class SuperadminLayout implements OnDestroy {
   currentUser: User | null = null;
   private userSub: Subscription;
+  isMobileView = typeof window !== 'undefined' ? window.innerWidth <= 860 : false;
+  isMobileMenuOpen = false;
 
   navItems = [
     { label: 'Inicio', icon: 'home', link: '/panel-superadmin/inicio' },
@@ -38,7 +40,22 @@ export class SuperadminLayout implements OnDestroy {
     this.userSub.unsubscribe();
   }
 
+  @HostListener('window:resize')
+  onResize() {
+    this.isMobileView = window.innerWidth <= 860;
+    if (!this.isMobileView) this.isMobileMenuOpen = false;
+  }
+
+  toggleMobileMenu() {
+    this.isMobileMenuOpen = !this.isMobileMenuOpen;
+  }
+
+  closeMobileMenu() {
+    this.isMobileMenuOpen = false;
+  }
+
   logout() {
+    this.closeMobileMenu();
     this.authService.logout();
     this.router.navigate(['/login']);
   }

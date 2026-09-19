@@ -13,6 +13,8 @@ function row(over: Partial<CatalogoProductoGlobal> = {}): CatalogoProductoGlobal
     imagen_url: over.imagen_url ?? null, estado: over.estado || 'pendiente',
     esta_activo: over.esta_activo ?? true, total_vinculos: over.total_vinculos ?? 0,
     fusionado_en_id: over.fusionado_en_id ?? null,
+    proveedor_global_id: over.proveedor_global_id ?? null,
+    proveedor_global_nombre: over.proveedor_global_nombre ?? null,
   };
 }
 
@@ -44,6 +46,8 @@ describe('CatalogoSuperadmin', () => {
       descargarPlantillaCatalogo: vi.fn(() => of(new Blob())),
       importarCatalogo: vi.fn(() => of({ creados: 2, actualizados: 1, total_errores: 0, errores: [] })),
       fusionarCatalogoProductos: vi.fn(() => of({ fusionados: 3 })),
+      getCategoriasGlobales: vi.fn(() => of([])),
+      getProveedoresGlobales: vi.fn(() => of([])),
     };
     snack = { open: vi.fn() };
     dialog = { open: vi.fn() };

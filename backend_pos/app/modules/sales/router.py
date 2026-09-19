@@ -20,6 +20,7 @@ from app.modules.sales import models, schemas, crud
 from app.modules.inventory import models as inv_models
 from app.modules.inventory.models import Lote, LoteItem
 from app.modules.inventory import crud as inventory_crud
+from app.modules.inventory.barcodes import normalize_barcode
 from app.modules.interadmin.reservas import stock_reservado
 from app.modules.notifications.helpers import notificar_admins, enviar_notificacion_ws
 from app.modules.requests.models import Solicitud
@@ -137,7 +138,7 @@ def _assert_pos_catalog_item(db: Session, session: models.PosSession, producto_i
 
 
 def _build_pos_item_values(db: Session, session: models.PosSession, data, producto_principal_id: UUID | None = None) -> dict:
-    producto, presentacion, precio, precio_minimo = crud._resolver_item_comercial(db, data, session.sucursal_id)
+    producto, presentacion, _precio_venta, precio_minimo = crud._resolver_item_comercial(db, data, session.sucursal_id)
     if producto_principal_id:
         principal = db.query(inv_models.Producto).filter(inv_models.Producto.id == producto_principal_id).first()
         if not principal or principal.cuenta_admin_id != producto.cuenta_admin_id:
@@ -147,9 +148,12 @@ def _build_pos_item_values(db: Session, session: models.PosSession, data, produc
         raise HTTPException(status_code=400, detail="La cantidad debe ser mayor a cero")
     factor = Decimal(str(presentacion.factor_unidad_base))
     cantidad_base = (cantidad_presentacion * factor).quantize(Decimal("0.000001"))
-    precio_unitario = Decimal("0") if getattr(data, "es_componente_auto", False) else Decimal(str(precio)).quantize(Decimal("0.01"))
-    if not is_admin(session.usuario) and precio_minimo is not None and precio_unitario < Decimal(str(precio_minimo)):
-        raise HTTPException(status_code=400, detail=f"El precio de '{producto.nombre}' no puede ser menor a Bs {float(precio_minimo):,.2f}")
+    precio_unitario = Decimal("0") if getattr(data, "es_componente_auto", False) else crud._resolver_precio_negociado(
+        data.precio_unitario,
+        precio_minimo,
+        f"{producto.nombre} · {presentacion.nombre}",
+        validar_minimo=not is_admin(session.usuario),
+    )
     return {
         "producto_id": producto.id,
         "presentacion_id": presentacion.id,
@@ -226,20 +230,15 @@ def _validar_precio_vigente_item(
         precio_unitario=item.precio_unitario,
         subtotal=item.subtotal,
     )
-    producto, presentacion, precio_vigente, minimo = crud._resolver_item_comercial(
+    producto, presentacion, _precio_vigente, minimo = crud._resolver_item_comercial(
         db, detalle, session.sucursal_id
     )
     precio_carrito = Decimal(str(item.precio_unitario or 0)).quantize(Decimal("0.01"))
-    precio_vigente = Decimal(str(precio_vigente)).quantize(Decimal("0.01"))
-    if precio_carrito != precio_vigente:
+    minimo_vigente = Decimal(str(minimo)).quantize(Decimal("0.01")) if minimo is not None else None
+    if validar_minimo and minimo_vigente is not None and precio_carrito < minimo_vigente:
         raise HTTPException(
             status_code=409,
-            detail=f"El precio de '{producto.nombre} · {presentacion.nombre}' cambió a Bs {float(precio_vigente):,.2f}. Actualice el carrito",
-        )
-    if validar_minimo and minimo is not None and precio_carrito < Decimal(str(minimo)):
-        raise HTTPException(
-            status_code=400,
-            detail=f"El precio de '{producto.nombre} · {presentacion.nombre}' no puede ser menor a Bs {float(minimo):,.2f}",
+            detail=f"El precio mínimo de '{producto.nombre} · {presentacion.nombre}' cambió a Bs {float(minimo_vigente):,.2f}. Actualice el carrito",
         )
 
 
@@ -346,11 +345,12 @@ def actualizar_pos_session_item(
     if not item:
         raise HTTPException(status_code=404, detail="Item no encontrado")
     values = data.model_dump(exclude_unset=True, exclude={"version"})
-    if "cantidad" in values or "presentacion_id" in values:
+    campos_comerciales = {"cantidad", "presentacion_id", "precio_unitario", "es_componente_auto"}
+    if campos_comerciales.intersection(values):
         merged = schemas.PosSessionItemCreate(
             producto_id=item.producto_id,
-            presentacion_id=values.get("presentacion_id", item.presentacion_id),
-            cantidad=values.get("cantidad", item.cantidad),
+            presentacion_id=values.get("presentacion_id") or item.presentacion_id,
+            cantidad=values.get("cantidad") if values.get("cantidad") is not None else item.cantidad,
             nota_adicional=values.get("nota_adicional", item.nota_adicional),
             codigo_manual=values.get("codigo_manual", item.codigo_manual),
             cantidad_libre_litros=values.get("cantidad_libre_litros", item.cantidad_libre_litros),
@@ -359,10 +359,16 @@ def actualizar_pos_session_item(
             componente_desemparejado=values.get("componente_desemparejado", item.componente_desemparejado),
             line_id=item.line_id,
             ubicacion_id=values.get("ubicacion_id", item.ubicacion_id),
-            precio_unitario=item.precio_unitario,
+            precio_unitario=values.get("precio_unitario") if values.get("precio_unitario") is not None else item.precio_unitario,
             subtotal=item.subtotal,
         )
         values.update(_build_pos_item_values(db, session, merged, merged.producto_principal_id))
+    else:
+        for campo_derivado in (
+            "cantidad_base", "factor_unidad_base_snapshot", "presentacion_nombre_snapshot",
+            "costo_unitario", "subtotal",
+        ):
+            values.pop(campo_derivado, None)
     values.pop("cantidad_presentacion", None)
     for key, value in values.items():
         setattr(item, key, value)
@@ -636,7 +642,19 @@ def _pos_catalog_rows(db: Session, sucursal_id: UUID, barcode: str | None = None
         inv_models.SucursalPresentacionPrecio.esta_activo == True,
     )
     if barcode:
-        query = query.filter(inv_models.ProductoPresentacion.codigo_barras == barcode)
+        from sqlalchemy import and_, func, or_
+
+        normalized = normalize_barcode(barcode)
+        query = query.filter(or_(
+            func.btrim(inv_models.ProductoPresentacion.codigo_barras) == normalized,
+            and_(
+                inv_models.ProductoPresentacion.es_base == True,
+                or_(
+                    func.btrim(inv_models.Producto.codigo_barras) == normalized,
+                    func.lower(func.btrim(inv_models.Producto.codigo)) == normalized.casefold(),
+                ),
+            ),
+        ))
     return query.order_by(inv_models.Producto.nombre.asc(), inv_models.ProductoPresentacion.orden_visual.asc()).all()
 
 

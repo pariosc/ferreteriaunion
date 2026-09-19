@@ -6,7 +6,7 @@ from openpyxl.comments import Comment
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy.orm import Session, joinedload, object_session, selectinload
-from sqlalchemy import text, func, or_
+from sqlalchemy import text, func, or_, and_
 from typing import List, Optional
 from uuid import UUID, uuid4
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
@@ -20,6 +20,7 @@ from app.core.deps import get_current_user
 from app.core.scope import assert_admin, assert_almacen_access, assert_catalog_entity_access, assert_cuenta_admin_access, assert_sucursal_access, assert_sucursal_record_access, assert_transferencia_origin_access, filter_query_by_cuenta, get_allowed_almacen_ids, get_target_cuenta_admin_id, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.websocket_manager import manager
 from app.modules.inventory import models, schemas, crud
+from app.modules.inventory.barcodes import assert_barcode_available
 from app.modules.inventory.image_storage import (
     ALLOWED_IMAGE_TYPES,
     IMAGE_MAX_BYTES,
@@ -33,7 +34,7 @@ from app.modules.inventory.image_storage import (
 )
 from app.modules.inventory.product_state import programar_eventos_estado_producto, set_producto_activo
 from app.modules.inventory.schemas import StockConProducto
-from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado, capas_fifo_con_disponible
+from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado, stock_reservado_por_producto_almacen, capas_fifo_con_disponible
 from app.modules.auth.models import Usuario
 from app.modules.catalog.models import CatalogoProducto
 from app.modules.config.models import ConfiguracionSistema
@@ -156,8 +157,9 @@ def _parse_bool_optional(value):
 IMPORT_COLUMNS = [
     {'key': 'codigo', 'obligatoria': True, 'tipo': 'Texto (máx. 50)', 'desc': 'Código interno único dentro de la cuenta. Determina si se crea o actualiza.'},
     {'key': 'nombre', 'obligatoria': True, 'tipo': 'Texto (máx. 200)', 'desc': 'Nombre del producto. En productos vinculados, el nombre común se conserva desde Superadmin.'},
-    {'key': 'categoria', 'obligatoria': False, 'tipo': 'Texto / BORRAR', 'desc': 'Categoría existente de la cuenta. Vacío conserva el valor al actualizar; BORRAR quita la categoría.'},
+    {'key': 'categoria', 'obligatoria': False, 'tipo': 'Texto / BORRAR', 'desc': 'Categoría raíz existente de la cuenta. Vacío conserva el valor al actualizar; BORRAR quita categoría y subcategoría.'},
     {'key': 'proveedor', 'obligatoria': False, 'tipo': 'Texto / BORRAR', 'desc': 'Proveedor activo de la cuenta. Vacío conserva el valor al actualizar; BORRAR quita el proveedor.'},
+    {'key': 'subcategoria', 'obligatoria': False, 'tipo': 'Texto / BORRAR', 'desc': 'Subcategoría perteneciente a la categoría indicada. BORRAR deja el producto asignado directamente a la categoría raíz.'},
     {'key': 'marca', 'obligatoria': False, 'tipo': 'Texto (máx. 120)', 'desc': 'Marca del producto. En productos vinculados, la marca común se conserva desde el catálogo maestro.'},
     {'key': 'precio_compra', 'obligatoria': False, 'tipo': 'Número ≥ 0', 'desc': 'Costo unitario. Vacío conserva el valor existente; para nuevos usa 0.'},
     {'key': 'precio_venta', 'obligatoria': False, 'tipo': 'Número ≥ 0', 'desc': 'Precio de venta. Vacío conserva el valor existente; para nuevos usa 0.'},
@@ -179,6 +181,7 @@ SIMPLE_IMPORT_KEYS = (
     'nombre',
     'categoria',
     'proveedor',
+    'subcategoria',
     'marca',
     'precio_compra',
     'precio_venta',
@@ -196,6 +199,8 @@ _HEADER_ALIASES = {
     'descripcion': 'nombre',
     'descripción': 'nombre',
     'categoría': 'categoria',
+    'subcategoría': 'subcategoria',
+    'subcategoria': 'subcategoria',
     'activo': 'esta_activo',
     'esta activo': 'esta_activo',
 }
@@ -246,8 +251,8 @@ def _create_catalogo_for_producto(
     db: Session,
     producto: models.Producto,
     current_user: Usuario | None = None,
-) -> CatalogoProducto:
-    """Garantiza un vínculo maestro para altas creadas por flujos tenant legacy."""
+) -> CatalogoProducto | None:
+    """Vincula un maestro existente; solo superadmin puede crear identidades globales."""
     if producto.catalogo_producto_id:
         catalogo = db.query(CatalogoProducto).filter(CatalogoProducto.id == producto.catalogo_producto_id).first()
         if not catalogo or not catalogo.esta_activo or catalogo.estado == "inactivo":
@@ -263,6 +268,9 @@ def _create_catalogo_for_producto(
         producto.marca = catalogo.marca
         producto.imagen_url = catalogo.imagen_url
         return catalogo
+
+    if not current_user or not is_superadmin(current_user):
+        return None
 
     catalogo = CatalogoProducto(
         nombre=producto.nombre.strip(),
@@ -299,6 +307,133 @@ def _assert_producto_relaciones_cuenta(db: Session, cuenta_admin_id: UUID, data:
         proveedor = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
         if not proveedor or proveedor.cuenta_admin_id != cuenta_admin_id:
             raise HTTPException(status_code=400, detail="Proveedor no encontrado para esta cuenta")
+
+
+def _sync_producto_proveedores(
+    db: Session,
+    producto: models.Producto,
+    asignaciones: list[dict],
+    proveedor_principal_id: UUID | None = None,
+) -> None:
+    """Reemplaza la configuración comercial preservando proveedor_id como principal legacy."""
+    normalizadas: list[dict] = []
+    vistos: set[UUID] = set()
+    for raw in asignaciones or []:
+        proveedor_id = UUID(str(raw.get("proveedor_id")))
+        if proveedor_id in vistos:
+            raise HTTPException(status_code=400, detail="Un proveedor no puede repetirse en el mismo producto")
+        vistos.add(proveedor_id)
+        normalizadas.append({
+            "proveedor_id": proveedor_id,
+            "es_principal": bool(raw.get("es_principal")),
+            "codigo_proveedor": (str(raw.get("codigo_proveedor") or "").strip() or None),
+            "costo_referencial": raw.get("costo_referencial"),
+            "esta_activo": raw.get("esta_activo") is not False,
+        })
+
+    if proveedor_principal_id:
+        proveedor_principal_id = UUID(str(proveedor_principal_id))
+        if proveedor_principal_id not in vistos:
+            normalizadas.insert(0, {
+                "proveedor_id": proveedor_principal_id,
+                "es_principal": True,
+                "codigo_proveedor": None,
+                "costo_referencial": None,
+                "esta_activo": True,
+            })
+            vistos.add(proveedor_principal_id)
+
+    proveedores = {
+        row.id: row
+        for row in db.query(models.Proveedor).filter(
+            models.Proveedor.id.in_(vistos) if vistos else False,
+        ).all()
+    }
+    for proveedor_id in vistos:
+        proveedor = proveedores.get(proveedor_id)
+        if not proveedor or proveedor.cuenta_admin_id != producto.cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="Proveedor no encontrado para esta cuenta")
+        if not proveedor.esta_activo:
+            raise HTTPException(status_code=400, detail=f"El proveedor '{proveedor.nombre}' está inactivo")
+
+    principales = [item for item in normalizadas if item["es_principal"] and item["esta_activo"]]
+    if len(principales) > 1:
+        raise HTTPException(status_code=400, detail="Seleccione un solo proveedor principal")
+    if normalizadas and not principales:
+        elegido = next(
+            (item for item in normalizadas if item["proveedor_id"] == proveedor_principal_id and item["esta_activo"]),
+            next((item for item in normalizadas if item["esta_activo"]), None),
+        )
+        if elegido:
+            elegido["es_principal"] = True
+            principales = [elegido]
+
+    # Primero desmarca el principal anterior para no chocar con el índice único
+    # parcial al cambiarlo dentro de la misma transacción.
+    db.query(models.ProductoProveedor).filter(
+        models.ProductoProveedor.producto_id == producto.id,
+    ).update({models.ProductoProveedor.es_principal: False}, synchronize_session="fetch")
+    db.flush()
+
+    existentes = {
+        row.proveedor_id: row
+        for row in db.query(models.ProductoProveedor).filter(
+            models.ProductoProveedor.producto_id == producto.id,
+        ).all()
+    }
+    seleccionados = {item["proveedor_id"] for item in normalizadas}
+    for proveedor_id, relacion in existentes.items():
+        if proveedor_id not in seleccionados:
+            db.delete(relacion)
+    for item in normalizadas:
+        relacion = existentes.get(item["proveedor_id"])
+        if relacion is None:
+            relacion = models.ProductoProveedor(
+                cuenta_admin_id=producto.cuenta_admin_id,
+                producto_id=producto.id,
+                proveedor_id=item["proveedor_id"],
+            )
+            db.add(relacion)
+        relacion.es_principal = item["es_principal"]
+        relacion.codigo_proveedor = item["codigo_proveedor"]
+        relacion.costo_referencial = item["costo_referencial"]
+        relacion.esta_activo = item["esta_activo"]
+
+    producto.proveedor_id = principales[0]["proveedor_id"] if principales else None
+    db.flush()
+
+
+def _asegurar_producto_proveedor(
+    db: Session,
+    producto: models.Producto,
+    proveedor_id: UUID | None,
+    costo_referencial: Decimal | None = None,
+) -> None:
+    """Registra un proveedor usado en compras sin sustituir al principal existente."""
+    if not proveedor_id:
+        return
+    proveedor = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
+    if not proveedor or proveedor.cuenta_admin_id != producto.cuenta_admin_id:
+        raise HTTPException(status_code=400, detail="Proveedor no encontrado para esta cuenta")
+    relacion = db.query(models.ProductoProveedor).filter(
+        models.ProductoProveedor.producto_id == producto.id,
+        models.ProductoProveedor.proveedor_id == proveedor_id,
+    ).first()
+    if relacion is None:
+        relacion = models.ProductoProveedor(
+            cuenta_admin_id=producto.cuenta_admin_id,
+            producto_id=producto.id,
+            proveedor_id=proveedor_id,
+            es_principal=producto.proveedor_id is None,
+            esta_activo=True,
+        )
+        db.add(relacion)
+    else:
+        relacion.esta_activo = True
+    if costo_referencial is not None:
+        relacion.costo_referencial = costo_referencial
+    if producto.proveedor_id is None:
+        producto.proveedor_id = proveedor_id
 
 
 def _assert_producto_almacen_cuenta(producto: models.Producto | None, almacen: models.Almacen | None) -> None:
@@ -499,6 +634,7 @@ def _aplicar_ajuste_inventario(
     items: list[dict],
     tipo_origen: str = "manual",
     conteo: Optional[models.ConteoFisico] = None,
+    commit_transaction: bool = True,
 ) -> models.AjusteInventario:
     """Motor único y seguro de ajustes de inventario.
 
@@ -719,8 +855,11 @@ def _aplicar_ajuste_inventario(
             item_ajuste.stock_despues = stock.cantidad if stock else Decimal("0")
             crud.sincronizar_stock_ubicacion(db, producto.id, almacen.id, cantidad_base, ubicacion_id)
 
-    db.commit()
-    db.refresh(ajuste)
+    if commit_transaction:
+        db.commit()
+        db.refresh(ajuste)
+    else:
+        db.flush()
     return ajuste
 
 
@@ -840,9 +979,17 @@ def _operacion_borrador_to_dict(db: Session, borrador: models.OperacionBorrador)
     }
 
 
-def _assert_operacion_borrador_access(borrador: models.OperacionBorrador, current_user: Usuario):
-    if is_admin(current_user) or borrador.usuario_id == current_user.id:
+def _assert_operacion_borrador_access(db: Session, borrador: models.OperacionBorrador, current_user: Usuario):
+    if is_superadmin(current_user) or borrador.usuario_id == current_user.id:
         return
+    if is_admin(current_user):
+        cuenta_id = require_user_cuenta_admin(current_user)
+        if borrador.cuenta_admin_id == cuenta_id:
+            return
+        if borrador.cuenta_admin_id is None:
+            autor_cuenta = db.query(Usuario.cuenta_admin_id).filter(Usuario.id == borrador.usuario_id).scalar()
+            if autor_cuenta == cuenta_id:
+                return
     raise HTTPException(status_code=403, detail="No autorizado: solicitud de operación")
 
 
@@ -939,6 +1086,12 @@ def _confirmar_entrada_borrador(db: Session, borrador: models.OperacionBorrador,
             raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' está inactivo")
         _assert_producto_fisico_con_equivalencia(producto)
         _assert_producto_almacen_cuenta(producto, almacen)
+        _asegurar_producto_proveedor(
+            db,
+            producto,
+            proveedor.id,
+            Decimal(str(raw_item.get("precio_compra") or 0)),
+        )
 
         presentacion_id = raw_item.get("presentacion_id")
         presentacion = _resolver_presentacion_compra(db, producto, UUID(str(presentacion_id)) if presentacion_id else None)
@@ -1338,19 +1491,64 @@ def relacionar_sucursal_almacen(relacion: schemas.SucursalAlmacenCreate, backgro
     background_tasks.add_task(manager.broadcast, "sucursal_almacen_relacionado", {"sucursal_id": str(sucursal.id), "almacen_id": str(almacen.id), "usuario_id": str(current_user.id)})
     return db_relacion
 
+
+def _validate_categoria_parent(
+    db: Session,
+    cuenta_admin_id: UUID,
+    padre_id: UUID | None,
+    categoria_id: UUID | None = None,
+    nombre: str | None = None,
+) -> None:
+    if nombre is not None:
+        nombre_limpio = str(nombre).strip()
+        if not nombre_limpio:
+            raise HTTPException(status_code=400, detail="El nombre de la categoría es requerido")
+
+        duplicada = db.query(models.Categoria.id).filter(
+            models.Categoria.cuenta_admin_id == cuenta_admin_id,
+            func.lower(func.trim(models.Categoria.nombre)) == nombre_limpio.lower(),
+            models.Categoria.padre_id == padre_id,
+        )
+        if categoria_id:
+            duplicada = duplicada.filter(models.Categoria.id != categoria_id)
+        if duplicada.first():
+            raise HTTPException(status_code=400, detail="Ya existe una categoría con ese nombre en el mismo nivel")
+
+    if not padre_id:
+        return
+    if categoria_id and padre_id == categoria_id:
+        raise HTTPException(status_code=400, detail="Una categoría no puede ser su propio padre")
+
+    padre = db.query(models.Categoria).filter(
+        models.Categoria.id == padre_id,
+        models.Categoria.cuenta_admin_id == cuenta_admin_id,
+    ).first()
+    if not padre:
+        raise HTTPException(status_code=400, detail="La categoría padre no pertenece a la cuenta administradora")
+    if padre.padre_id is not None:
+        raise HTTPException(status_code=400, detail="Solo se permiten categorías y subcategorías de un nivel")
+
+    categoria_actual = db.query(models.Categoria).filter(models.Categoria.id == categoria_id).first() if categoria_id else None
+    if categoria_actual and categoria_actual.padre_id is None and db.query(models.Categoria.id).filter(
+        models.Categoria.padre_id == categoria_id,
+    ).first():
+        raise HTTPException(status_code=400, detail="Una categoría con subcategorías no puede convertirse en subcategoría")
+
+
 @router.post("/categorias", response_model=schemas.Categoria, status_code=status.HTTP_201_CREATED)
 def crear_categoria(categoria: schemas.CategoriaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
-    cuenta_admin_id = get_target_cuenta_admin_id(current_user, None)
     data = categoria.model_dump()
     data['cuenta_admin_id'] = get_target_cuenta_admin_id(current_user, data.get('cuenta_admin_id'))
+    data['nombre'] = str(data.get('nombre') or '').strip()
+    _validate_categoria_parent(db, data['cuenta_admin_id'], data.get('padre_id'), nombre=data['nombre'])
     data['tipo_uso'] = _validate_categoria_tipo_uso(data.get('tipo_uso'))
     _apply_categoria_rules(data)
     db_categoria = models.Categoria(**data)
     db.add(db_categoria)
     db.commit()
     db.refresh(db_categoria)
-    background_tasks.add_task(manager.broadcast, "categoria_creada", {"categoria_id": str(db_categoria.id), "usuario_id": str(current_user.id)})
+    background_tasks.add_task(manager.broadcast, "categoria_creada", {"categoria_id": str(db_categoria.id), "padre_id": str(db_categoria.padre_id) if db_categoria.padre_id else None, "cuenta_admin_id": str(db_categoria.cuenta_admin_id), "usuario_id": str(current_user.id)})
     return db_categoria
 
 @router.delete("/categorias/{categoria_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1365,10 +1563,12 @@ def eliminar_categoria(categoria_id: UUID, background_tasks: BackgroundTasks, db
     productos = db.query(models.Producto).filter(models.Producto.categoria_id == categoria_id).first()
     if productos:
         raise HTTPException(status_code=400, detail="No se puede eliminar esta categoría porque tiene productos asociados. Reasigne los productos a otra categoría primero.")
+    if db.query(models.Categoria.id).filter(models.Categoria.padre_id == categoria_id).first():
+        raise HTTPException(status_code=400, detail="No se puede eliminar una categoría que tiene subcategorías")
     
     db.delete(db_categoria)
     db.commit()
-    background_tasks.add_task(manager.broadcast, "categoria_eliminada", {"categoria_id": str(categoria_id), "usuario_id": str(current_user.id)})
+    background_tasks.add_task(manager.broadcast, "categoria_eliminada", {"categoria_id": str(categoria_id), "padre_id": str(db_categoria.padre_id) if db_categoria.padre_id else None, "cuenta_admin_id": str(db_categoria.cuenta_admin_id), "usuario_id": str(current_user.id)})
     return None
 
 @router.get("/categorias", response_model=List[schemas.Categoria])
@@ -1395,6 +1595,15 @@ def actualizar_categoria(categoria_id: UUID, categoria: schemas.CategoriaBase, b
     
     data = categoria.model_dump(exclude_unset=True)
     data.pop('cuenta_admin_id', None)
+    if 'nombre' in data:
+        data['nombre'] = str(data.get('nombre') or '').strip()
+    _validate_categoria_parent(
+        db,
+        db_categoria.cuenta_admin_id,
+        data.get('padre_id', db_categoria.padre_id),
+        categoria_id=categoria_id,
+        nombre=data.get('nombre', db_categoria.nombre),
+    )
     if 'tipo_uso' in data:
         data['tipo_uso'] = _validate_categoria_tipo_uso(data.get('tipo_uso'))
     else:
@@ -1405,7 +1614,7 @@ def actualizar_categoria(categoria_id: UUID, categoria: schemas.CategoriaBase, b
     
     db.commit()
     db.refresh(db_categoria)
-    background_tasks.add_task(manager.broadcast, "categoria_actualizada", {"categoria_id": str(db_categoria.id), "usuario_id": str(current_user.id)})
+    background_tasks.add_task(manager.broadcast, "categoria_actualizada", {"categoria_id": str(db_categoria.id), "padre_id": str(db_categoria.padre_id) if db_categoria.padre_id else None, "cuenta_admin_id": str(db_categoria.cuenta_admin_id), "usuario_id": str(current_user.id)})
     return db_categoria
 
 @router.post("/proveedores", response_model=schemas.Proveedor, status_code=status.HTTP_201_CREATED)
@@ -1465,8 +1674,14 @@ def eliminar_proveedor(proveedor_id: UUID, background_tasks: BackgroundTasks, db
     assert_catalog_entity_access(current_user, db_proveedor, "proveedor")
 
     tiene_productos = db.query(models.Producto).filter(
-        models.Producto.proveedor_id == proveedor_id,
-        models.Producto.esta_activo == True
+        models.Producto.esta_activo == True,
+        or_(
+            models.Producto.proveedor_id == proveedor_id,
+            models.Producto.proveedores_asignados.any(and_(
+                models.ProductoProveedor.proveedor_id == proveedor_id,
+                models.ProductoProveedor.esta_activo == True,
+            )),
+        ),
     ).first()
     if tiene_productos:
         raise HTTPException(status_code=400, detail="No se puede eliminar un proveedor con productos activos asociados")
@@ -1487,8 +1702,14 @@ def toggle_activo_proveedor(proveedor_id: UUID, background_tasks: BackgroundTask
 
     if db_proveedor.esta_activo:
         tiene_productos = db.query(models.Producto).filter(
-            models.Producto.proveedor_id == proveedor_id,
-            models.Producto.esta_activo == True
+            models.Producto.esta_activo == True,
+            or_(
+                models.Producto.proveedor_id == proveedor_id,
+                models.Producto.proveedores_asignados.any(and_(
+                    models.ProductoProveedor.proveedor_id == proveedor_id,
+                    models.ProductoProveedor.esta_activo == True,
+                )),
+            ),
         ).first()
         if tiene_productos:
             raise HTTPException(status_code=400, detail="No se puede desactivar un proveedor con productos activos asociados")
@@ -1509,17 +1730,29 @@ def crear_producto(producto: schemas.ProductoCreate, background_tasks: Backgroun
     
     data = producto.model_dump()
     componentes = data.pop('componentes_venta', [])
+    proveedores = data.pop('proveedores', [])
     data['cuenta_admin_id'] = cuenta_admin_id
+    assert_barcode_available(db, cuenta_admin_id, data.get('codigo'))
     _assert_producto_relaciones_cuenta(db, cuenta_admin_id, data)
     data['unidad'] = _normalizar_unidad(data.get('unidad'))
     data['unidad_venta'] = _normalizar_unidad(data.get('unidad_venta'))
     data['equivalencia_litros'] = _validate_equivalencia_litros(data.get('equivalencia_litros'))
     data['factor_conversion'] = _validate_factor_conversion(data.get('factor_conversion')) if data.get('usa_conversion') else Decimal('1')
+    data['codigo_barras'] = assert_barcode_available(
+        db, cuenta_admin_id, data.get('codigo_barras')
+    )
     _apply_categoria_producto_rules(db, data)
     
     db_producto = models.Producto(**data)
     db.add(db_producto)
     db.flush()
+    if proveedores or db_producto.proveedor_id:
+        _sync_producto_proveedores(
+            db,
+            db_producto,
+            proveedores,
+            db_producto.proveedor_id,
+        )
     _create_catalogo_for_producto(db, db_producto, current_user)
     _sync_componentes_venta(db, db_producto.id, componentes)
     _ensure_producto_comercial_defaults(db, db_producto)
@@ -1623,20 +1856,51 @@ def importar_productos_excel(
             ).first()
             try:
                 data = {'cuenta_admin_id': cuenta_admin_id}
+                assert_barcode_available(
+                    db,
+                    cuenta_admin_id,
+                    codigo,
+                    producto_id=existente.id if existente else None,
+                )
 
                 categoria_valor = valor_fila(row, 'categoria')
+                subcategoria_valor = valor_fila(row, 'subcategoria')
+                if subcategoria_valor is not None and categoria_valor is None:
+                    raise HTTPException(status_code=400, detail="subcategoría requiere una categoría")
                 if categoria_valor is not None:
                     if es_borrar(categoria_valor):
+                        if subcategoria_valor is not None and not es_borrar(subcategoria_valor):
+                            raise HTTPException(status_code=400, detail="No se puede informar subcategoría cuando categoría es BORRAR")
                         data['categoria_id'] = None
                     else:
                         categoria_nombre = str(categoria_valor).strip()
                         categoria = db.query(models.Categoria).filter(
                             models.Categoria.cuenta_admin_id == cuenta_admin_id,
-                            func.lower(models.Categoria.nombre) == categoria_nombre.lower(),
+                            func.lower(func.trim(models.Categoria.nombre)) == categoria_nombre.lower(),
+                            models.Categoria.padre_id.is_(None),
                         ).first()
+                        if not categoria:
+                            # Compatibilidad con archivos antiguos que exportaban
+                            # directamente el nombre de una subcategoría.
+                            categoria = db.query(models.Categoria).filter(
+                                models.Categoria.cuenta_admin_id == cuenta_admin_id,
+                                func.lower(func.trim(models.Categoria.nombre)) == categoria_nombre.lower(),
+                            ).first()
                         if not categoria:
                             raise HTTPException(status_code=400, detail=f"categoría '{categoria_nombre}' no existe en esta cuenta")
                         data['categoria_id'] = categoria.id
+                        if subcategoria_valor is not None and not es_borrar(subcategoria_valor):
+                            subcategoria_nombre = str(subcategoria_valor).strip()
+                            if categoria.padre_id is not None:
+                                raise HTTPException(status_code=400, detail="La categoría indicada debe ser una categoría raíz")
+                            subcategoria = db.query(models.Categoria).filter(
+                                models.Categoria.cuenta_admin_id == cuenta_admin_id,
+                                models.Categoria.padre_id == categoria.id,
+                                func.lower(func.trim(models.Categoria.nombre)) == subcategoria_nombre.lower(),
+                            ).first()
+                            if not subcategoria:
+                                raise HTTPException(status_code=400, detail=f"subcategoría '{subcategoria_nombre}' no pertenece a la categoría '{categoria_nombre}'")
+                            data['categoria_id'] = subcategoria.id
 
                 proveedor_valor = valor_fila(row, 'proveedor')
                 if proveedor_valor is not None:
@@ -1741,9 +2005,19 @@ def importar_productos_excel(
                     data.pop('marca', None)
 
                 estado_solicitado = data.pop('esta_activo', None) if 'esta_activo' in data else None
+                proveedor_importado = data.get('proveedor_id') if 'proveedor_id' in data else None
+                proveedor_informado = 'proveedor_id' in data
                 data.pop('cuenta_admin_id', None)
                 for key, value in data.items():
                     setattr(existente, key, value)
+                if proveedor_informado:
+                    _sync_producto_proveedores(
+                        db,
+                        existente,
+                        ([{"proveedor_id": proveedor_importado, "es_principal": True}]
+                         if proveedor_importado else []),
+                        proveedor_importado,
+                    )
 
                 usa_conversion_final = bool(existente.usa_conversion)
                 if not usa_conversion_final:
@@ -1788,6 +2062,13 @@ def importar_productos_excel(
                 )
                 db.add(nuevo)
                 db.flush()
+                if nuevo.proveedor_id:
+                    _sync_producto_proveedores(
+                        db,
+                        nuevo,
+                        [{"proveedor_id": nuevo.proveedor_id, "es_principal": True}],
+                        nuevo.proveedor_id,
+                    )
                 _create_catalogo_for_producto(db, nuevo, current_user)
                 _ensure_producto_comercial_defaults(db, nuevo)
 
@@ -1916,7 +2197,7 @@ def _agregar_hoja_instrucciones(wb, columns=None):
         ws.cell(row=i, column=3, value=meta['tipo'])
         ws.cell(row=i, column=4, value=meta['desc'])
     campos_borrables = [
-        key for key in ('categoria', 'proveedor', 'equivalencia_litros', 'precio_venta_minimo')
+        key for key in ('categoria', 'subcategoria', 'proveedor', 'equivalencia_litros', 'precio_venta_minimo')
         if any(meta['key'] == key for meta in columns)
     ]
     nota_row = len(columns) + 6
@@ -1928,7 +2209,7 @@ def _agregar_hoja_instrucciones(wb, columns=None):
         "• Si el código ya existe, se actualiza; si no existe, se crea.",
         "• En actualizaciones, toda celda opcional vacía conserva el valor actual.",
         f"• Para quitar {', '.join(campos_borrables)} escriba BORRAR.",
-        "• categoria y proveedor deben existir en la cuenta; un valor desconocido rechaza solamente esa fila.",
+        "• categoria debe ser una raíz existente; subcategoria debe pertenecer a esa categoría. Un valor desconocido rechaza solamente esa fila.",
         "• Los números inválidos o negativos rechazan la fila; nunca se convierten silenciosamente en 0.",
         "• No incluya stock físico: las existencias se cargan mediante compras, entradas, ajustes o conteos para preservar FIFO y trazabilidad.",
         "• esta_activo=false desactiva el producto sin borrar stock ni historial.",
@@ -1941,9 +2222,19 @@ def _agregar_hoja_instrucciones(wb, columns=None):
             celda.fill = PatternFill(start_color="111827", end_color="111827", fill_type="solid")
 
 
-def _agregar_hoja_listas(wb, categorias, proveedores):
+def _agregar_hoja_listas(wb, categorias, subcategorias=None, proveedores=None):
+    # Conserva la firma antigua (categorias, proveedores) para plantillas y
+    # consumidores internos que todavía no conocen la columna subcategoria.
+    formato_legacy = proveedores is None
+    if formato_legacy:
+        proveedores = subcategorias or []
+        subcategorias = []
     ws = wb.create_sheet("Listas de la cuenta")
-    encabezados = ("Categorías disponibles", "Proveedores activos", "Booleanos", "Unidades")
+    encabezados = (
+        ("Categorías disponibles", "Proveedores activos", "Booleanos", "Unidades")
+        if formato_legacy else
+        ("Categorías disponibles", "Proveedores activos", "Subcategorías disponibles (Categoría / Subcategoría)", "Booleanos", "Unidades")
+    )
     for col, texto in enumerate(encabezados, 1):
         celda = ws.cell(row=1, column=col, value=texto)
         celda.font = Font(bold=True, color="FFFFFF")
@@ -1953,10 +2244,13 @@ def _agregar_hoja_listas(wb, categorias, proveedores):
         ws.cell(row=row, column=1, value=nombre)
     for row, nombre in enumerate(proveedores, 2):
         ws.cell(row=row, column=2, value=nombre)
+    if not formato_legacy:
+        for row, nombre in enumerate(subcategorias, 2):
+            ws.cell(row=row, column=3, value=nombre)
     for row, value in enumerate(("true", "false"), 2):
-        ws.cell(row=row, column=3, value=value)
+        ws.cell(row=row, column=3 if formato_legacy else 4, value=value)
     for row, value in enumerate(("unidad", "litro", "kilogramo", "metro"), 2):
-        ws.cell(row=row, column=4, value=value)
+        ws.cell(row=row, column=4 if formato_legacy else 5, value=value)
     ws.freeze_panes = "A2"
 
 
@@ -1967,7 +2261,9 @@ def _listas_plantilla_productos(db: Session, current_user: Usuario):
     proveedores = filter_query_by_cuenta(
         db.query(models.Proveedor), models.Proveedor, current_user
     ).filter(models.Proveedor.esta_activo == True).order_by(models.Proveedor.nombre.asc()).all()
-    return [item.nombre for item in categorias], [item.nombre for item in proveedores]
+    raices = [item.nombre for item in categorias if item.padre_id is None]
+    subcategorias = [f"{item.padre.nombre} / {item.nombre}" for item in categorias if item.padre_id and item.padre]
+    return raices, subcategorias, [item.nombre for item in proveedores]
 
 
 @router.get("/productos/plantilla")
@@ -1979,8 +2275,8 @@ def descargar_plantilla(db: Session = Depends(get_db), current_user: Usuario = D
 
     _escribir_encabezados_import(ws, SIMPLE_IMPORT_COLUMNS)
     _agregar_hoja_instrucciones(wb, SIMPLE_IMPORT_COLUMNS)
-    categorias, proveedores = _listas_plantilla_productos(db, current_user)
-    _agregar_hoja_listas(wb, categorias, proveedores)
+    categorias, subcategorias, proveedores = _listas_plantilla_productos(db, current_user)
+    _agregar_hoja_listas(wb, categorias, subcategorias, proveedores)
 
     buffer = io.BytesIO()
     wb.save(buffer)
@@ -1995,18 +2291,24 @@ def descargar_plantilla(db: Session = Depends(get_db), current_user: Usuario = D
 
 @router.post("/productos/{producto_id}/generar-barras")
 def generar_codigo_barras(producto_id: UUID, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
+    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: editar")
 
     producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
     if not producto:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
+    _assert_producto_access(current_user, producto)
     if not producto.codigo:
         raise HTTPException(status_code=400, detail="El producto no tiene código interno asignado")
 
     if producto.codigo_barras:
         return {"codigo_barras": producto.codigo_barras}
 
-    producto.codigo_barras = producto.codigo.strip()
+    producto.codigo_barras = assert_barcode_available(
+        db,
+        producto.cuenta_admin_id,
+        producto.codigo,
+        producto_id=producto.id,
+    )
     db.commit()
     background_tasks.add_task(manager.broadcast, "producto_actualizado", {"producto_id": str(producto.id), "usuario_id": str(current_user.id)})
     return {"codigo_barras": producto.codigo_barras}
@@ -2033,8 +2335,9 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
         values = [
             p.codigo,
             p.nombre,
-            p.categoria.nombre if p.categoria else '',
             p.proveedor.nombre if getattr(p, 'proveedor', None) else '',
+            p.categoria.padre.nombre if p.categoria and p.categoria.padre else (p.categoria.nombre if p.categoria else ''),
+            p.categoria.nombre if p.categoria and p.categoria.padre else '',
             p.marca or (p.catalogo_producto.marca if p.catalogo_producto else ''),
             float(p.precio_compra or 0),
             float(p.precio_venta or 0),
@@ -2054,8 +2357,8 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
             ws.cell(row=row_idx, column=col_idx, value=value)
 
     _agregar_hoja_instrucciones(wb)
-    categorias, proveedores = _listas_plantilla_productos(db, current_user)
-    _agregar_hoja_listas(wb, categorias, proveedores)
+    categorias, subcategorias, proveedores = _listas_plantilla_productos(db, current_user)
+    _agregar_hoja_listas(wb, categorias, subcategorias, proveedores)
 
     buffer = io.BytesIO()
     wb.save(buffer)
@@ -2069,8 +2372,8 @@ def exportar_productos_excel(db: Session = Depends(get_db), current_user: Usuari
 
 @router.get("/productos", response_model=List[schemas.Producto])
 def listar_productos(
-    skip: int = 0,
-    limit: int = 500,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=500),
     incluir_inactivos: bool = False,
     solo_inactivos: bool = False,
     db: Session = Depends(get_db),
@@ -2080,19 +2383,23 @@ def listar_productos(
     query = db.query(models.Producto).options(
         joinedload(models.Producto.catalogo_producto),
         joinedload(models.Producto.categoria),
+        joinedload(models.Producto.proveedores_asignados).joinedload(models.ProductoProveedor.proveedor),
         joinedload(models.Producto.componentes_venta).joinedload(models.ProductoComponenteVenta.producto_componente),
     )
     if solo_inactivos:
         query = query.filter(models.Producto.esta_activo == False)
     elif not incluir_inactivos:
         query = query.filter(models.Producto.esta_activo == True)
-    return _filter_productos_for_user(query, current_user).order_by(models.Producto.creado_en.desc()).offset(skip).limit(limit).all()
+    return _filter_productos_for_user(query, current_user).order_by(
+        models.Producto.creado_en.desc(), models.Producto.id.desc()
+    ).offset(skip).limit(limit).all()
 
 @router.get("/productos/{producto_id}", response_model=schemas.Producto)
 def obtener_producto(producto_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["inventario"], "No autorizado: inventario")
     producto = db.query(models.Producto).options(
         joinedload(models.Producto.catalogo_producto),
+        joinedload(models.Producto.proveedores_asignados).joinedload(models.ProductoProveedor.proveedor),
         joinedload(models.Producto.componentes_venta).joinedload(models.ProductoComponenteVenta.producto_componente)
     ).filter(models.Producto.id == producto_id).first()
     if not producto:
@@ -2116,13 +2423,8 @@ def subir_imagen_producto(
     catalogo = None
     if producto.catalogo_producto_id:
         catalogo = db.query(CatalogoProducto).filter(CatalogoProducto.id == producto.catalogo_producto_id).first()
-        puede_editar_pendiente = bool(
-            catalogo
-            and catalogo.estado == "pendiente"
-            and catalogo.creado_por_cuenta_id == producto.cuenta_admin_id
-        )
-        if not is_superadmin(current_user) and not puede_editar_pendiente:
-            raise HTTPException(status_code=403, detail="La imagen pertenece al catálogo común y requiere revisión del superadmin")
+        if not is_superadmin(current_user):
+            raise HTTPException(status_code=403, detail="La imagen pertenece al catálogo común y solo la administra superadmin")
     
     if file.content_type not in ALLOWED_IMAGE_TYPES:
         raise HTTPException(status_code=400, detail="Solo se permiten imágenes JPG, PNG o WebP")
@@ -2261,6 +2563,9 @@ def actualizar_producto(producto_id: UUID, producto: schemas.ProductoUpdate, bac
     # Guardar en historial si cambia precio
     data = producto.model_dump(exclude_unset=True)
     componentes = data.pop('componentes_venta', None)
+    proveedores = data.pop('proveedores', None)
+    proveedor_principal_informado = 'proveedor_id' in data
+    proveedor_principal_id = data.pop('proveedor_id', None) if proveedor_principal_informado else db_producto.proveedor_id
     estado_solicitado = data.pop('esta_activo', None)
     data.pop('cuenta_admin_id', None)
     campos_precio_legacy = [campo for campo in ('precio_venta', 'precio_venta_minimo') if campo in data]
@@ -2289,9 +2594,22 @@ def actualizar_producto(producto_id: UUID, producto: schemas.ProductoUpdate, bac
         ).first()
         if existente:
             raise HTTPException(status_code=400, detail="Código de producto ya existe")
+        assert_barcode_available(
+            db,
+            db_producto.cuenta_admin_id,
+            data['codigo'],
+            producto_id=db_producto.id,
+        )
+    if 'codigo_barras' in data:
+        data['codigo_barras'] = assert_barcode_available(
+            db,
+            db_producto.cuenta_admin_id,
+            data.get('codigo_barras'),
+            producto_id=db_producto.id,
+        )
     relation_data = {
         'categoria_id': data.get('categoria_id', db_producto.categoria_id),
-        'proveedor_id': data.get('proveedor_id', db_producto.proveedor_id),
+        'proveedor_id': proveedor_principal_id,
     }
     _assert_producto_relaciones_cuenta(db, db_producto.cuenta_admin_id, relation_data)
     if 'unidad' in data:
@@ -2323,6 +2641,17 @@ def actualizar_producto(producto_id: UUID, producto: schemas.ProductoUpdate, bac
     
     for key, value in data.items():
         setattr(db_producto, key, value)
+    if proveedores is not None or proveedor_principal_informado:
+        asignaciones = proveedores
+        if asignaciones is None:
+            asignaciones = ([{"proveedor_id": proveedor_principal_id, "es_principal": True}]
+                            if proveedor_principal_id else [])
+        _sync_producto_proveedores(
+            db,
+            db_producto,
+            asignaciones,
+            proveedor_principal_id,
+        )
     estado_cambiado = (
         estado_solicitado is not None
         and set_producto_activo(db_producto, estado_solicitado)
@@ -2416,18 +2745,27 @@ def sugerencia_pedido(
             total_general_bs=0.0, grupos=[],
         )
 
-    # Stock físico agregado por producto en los almacenes del alcance.
+    # Conservamos el stock por almacén: el mínimo se evalúa por ubicación física,
+    # no contra una suma que pueda ocultar faltantes de otro almacén.
     stock_rows = (
-        db.query(models.Stock.producto_id, func.coalesce(func.sum(models.Stock.cantidad), 0))
+        db.query(models.Stock.producto_id, models.Stock.almacen_id, models.Stock.cantidad)
         .filter(models.Stock.almacen_id.in_(almacen_ids))
-        .group_by(models.Stock.producto_id)
         .all()
     )
-    stock_por_producto = {pid: Decimal(str(cant or 0)) for pid, cant in stock_rows}
+    stock_por_almacen = {
+        (pid, aid): Decimal(str(cant or 0)) for pid, aid, cant in stock_rows
+    }
+    almacenes_con_stock: dict[UUID, list[UUID]] = {}
+    for pid, aid, _ in stock_rows:
+        almacenes_con_stock.setdefault(pid, []).append(aid)
 
     prod_q = (
         db.query(models.Producto)
-        .options(joinedload(models.Producto.proveedor))
+        .options(
+            joinedload(models.Producto.proveedor),
+            joinedload(models.Producto.categoria),
+            joinedload(models.Producto.catalogo_producto),
+        )
         .filter(models.Producto.cuenta_admin_id == cuenta_admin_id)
         .filter(models.Producto.esta_activo == True)
         .filter(models.Producto.controlar_stock == True)
@@ -2438,10 +2776,16 @@ def sugerencia_pedido(
     elif not incluir_sin_proveedor:
         prod_q = prod_q.filter(models.Producto.proveedor_id.isnot(None))
     productos = prod_q.all()
+    producto_ids = [p.id for p in productos]
+    reservas_por_almacen = stock_reservado_por_producto_almacen(
+        db,
+        almacen_ids=almacen_ids,
+        producto_ids=producto_ids,
+    )
 
     # Último precio de compra conocido por producto (movimiento de entrada más reciente).
     ultimos_precios: dict = {}
-    prod_ids = [p.id for p in productos]
+    prod_ids = producto_ids
     if prod_ids:
         rows = db.execute(text(
             "SELECT DISTINCT ON (producto_id) producto_id, precio_compra "
@@ -2453,23 +2797,28 @@ def sugerencia_pedido(
 
     grupos_map: dict = {}
     for p in productos:
-        stock_actual = stock_por_producto.get(p.id, Decimal("0"))
-        reservado = Decimal("0")
-        for aid in almacen_ids:
-            reservado += Decimal(str(stock_reservado(db, p.id, aid) or 0))
-        disponible = stock_actual - reservado
         minimo = Decimal(str(p.stock_minimo or 0))
-        if disponible > minimo:
-            continue  # no está en alerta
-
         objetivo = minimo * Decimal(str(factor))
-        sugerida = objetivo - disponible
+        # En vista global evaluamos los almacenes donde el producto realmente
+        # tiene un registro. Si aún no existe en ninguno, lo sugerimos una sola vez.
+        scopes = [almacen_id] if almacen_id else list(dict.fromkeys(almacenes_con_stock.get(p.id) or almacen_ids[:1]))
+        stock_actual = sum((stock_por_almacen.get((p.id, aid), Decimal("0")) for aid in scopes), Decimal("0"))
+        reservado = sum((reservas_por_almacen.get((p.id, aid), Decimal("0")) for aid in scopes), Decimal("0"))
+        disponible = stock_actual - reservado
+        sugerida = Decimal("0")
+        faltante = Decimal("0")
+        for aid in scopes:
+            fisico_almacen = stock_por_almacen.get((p.id, aid), Decimal("0"))
+            reservado_almacen = reservas_por_almacen.get((p.id, aid), Decimal("0"))
+            disponible_almacen = fisico_almacen - reservado_almacen
+            if disponible_almacen <= minimo:
+                sugerida += max(objetivo - disponible_almacen, Decimal("0"))
+                faltante += max(minimo - disponible_almacen, Decimal("0"))
         if sugerida <= 0:
             continue
         sugerida = sugerida.quantize(Decimal("1"), rounding=ROUND_CEILING)  # redondear hacia arriba
         precio = ultimos_precios.get(p.id) or Decimal(str(p.precio_compra or 0))
         subtotal = (sugerida * precio).quantize(Decimal("0.01"))
-        faltante = max(minimo - disponible, Decimal("0"))
 
         key = str(p.proveedor_id) if p.proveedor_id else "__sin__"
         grp = grupos_map.get(key)
@@ -2483,7 +2832,12 @@ def sugerencia_pedido(
         grp["items"].append(schemas.SugerenciaPedidoItem(
             producto_id=p.id,
             producto_codigo=p.codigo,
-            producto_nombre=p.nombre,
+            producto_nombre=p.catalogo_producto.nombre if p.catalogo_producto else p.nombre,
+            categoria_id=p.categoria_id,
+            categoria_nombre=p.categoria.nombre if p.categoria else None,
+            categoria_padre_id=p.categoria.padre_id if p.categoria and p.categoria.padre else None,
+            categoria_padre_nombre=p.categoria.padre.nombre if p.categoria and p.categoria.padre else None,
+            marca=(p.catalogo_producto.marca if p.catalogo_producto and p.catalogo_producto.marca else p.marca),
             unidad=p.unidad or "unidad",
             stock_actual=float(stock_actual),
             reservado=float(round(reservado, 6)),
@@ -2574,6 +2928,13 @@ def crear_presentacion_producto(producto_id: UUID, data: schemas.ProductoPresent
     values = data.model_dump()
     values["producto_id"] = producto.id
     values["cuenta_admin_id"] = producto.cuenta_admin_id
+    values["codigo_barras"] = assert_barcode_available(
+        db,
+        producto.cuenta_admin_id,
+        values.get("codigo_barras"),
+        producto_id=producto.id,
+        target="presentation",
+    )
     presentacion = models.ProductoPresentacion(**values)
     db.add(presentacion)
     db.commit()
@@ -2625,6 +2986,15 @@ def actualizar_presentacion_producto(producto_id: UUID, presentacion_id: UUID, d
         ).first()
         if not otra_base:
             raise HTTPException(status_code=400, detail="El producto debe conservar una presentación base activa")
+    if "codigo_barras" in values or (not presentacion.esta_activo and next_activa):
+        values["codigo_barras"] = assert_barcode_available(
+            db,
+            producto.cuenta_admin_id,
+            values.get("codigo_barras", presentacion.codigo_barras),
+            producto_id=producto.id,
+            presentacion_id=presentacion.id,
+            target="presentation",
+        )
     for key, value in values.items():
         setattr(presentacion, key, value)
     db.commit()
@@ -3021,6 +3391,7 @@ def listar_centro_precios(
     q: str | None = None,
     categoria_id: UUID | None = None,
     proveedor_id: UUID | None = None,
+    marca: str | None = None,
     estado: str = "todos",
     ordenar_por: str = "producto",
     orden: str = "asc",
@@ -3064,13 +3435,28 @@ def listar_centro_precios(
     if categoria_id:
         query = query.filter(models.Producto.categoria_id == categoria_id)
     if proveedor_id:
-        query = query.filter(models.Producto.proveedor_id == proveedor_id)
+        query = query.filter(or_(
+            models.Producto.proveedor_id == proveedor_id,
+            models.Producto.proveedores_asignados.any(and_(
+                models.ProductoProveedor.proveedor_id == proveedor_id,
+                models.ProductoProveedor.esta_activo == True,
+            )),
+        ))
+    marca_filter = (marca or "").strip()
+    if marca_filter:
+        query = query.filter(or_(
+            models.Producto.marca.ilike(marca_filter),
+            models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(marca_filter)),
+        ))
     search = (q or "").strip()
     if search:
         pattern = f"%{search}%"
         query = query.filter(or_(
             models.Producto.nombre.ilike(pattern),
             models.Producto.codigo.ilike(pattern),
+            models.Producto.marca.ilike(pattern),
+            models.Producto.catalogo_producto.has(CatalogoProducto.nombre.ilike(pattern)),
+            models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(pattern)),
             models.ProductoPresentacion.nombre.ilike(pattern),
             models.ProductoPresentacion.codigo_barras.ilike(pattern),
         ))
@@ -3134,8 +3520,11 @@ def listar_centro_precios(
             "producto_nombre": producto.catalogo_producto.nombre if producto.catalogo_producto else producto.nombre,
             "categoria_id": str(producto.categoria_id) if producto.categoria_id else None,
             "categoria_nombre": producto.categoria.nombre if producto.categoria else None,
+            "categoria_padre_id": str(producto.categoria.padre_id) if producto.categoria and producto.categoria.padre_id else None,
+            "categoria_padre_nombre": producto.categoria.padre.nombre if producto.categoria and producto.categoria.padre else None,
             "proveedor_id": str(producto.proveedor_id) if producto.proveedor_id else None,
             "proveedor_nombre": producto.proveedor.nombre if producto.proveedor else None,
+            "marca": producto.catalogo_producto.marca if producto.catalogo_producto and producto.catalogo_producto.marca else producto.marca,
             "presentacion_id": str(presentacion.id),
             "presentacion_nombre": presentacion.nombre,
             "presentacion_factor": float(factor),
@@ -3400,25 +3789,38 @@ def listar_stock_detallado(almacen_id: UUID = None, db: Session = Depends(get_db
     elif not is_superadmin(current_user):
         q = q.filter(models.Stock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
 
-    ult_mov_rows = db.query(
-        models.MovimientoStock.producto_id,
-        models.MovimientoStock.almacen_id,
-        func.max(models.MovimientoStock.creado_en).label("ultimo_en"),
-    ).filter(models.MovimientoStock.anulado == False).group_by(
-        models.MovimientoStock.producto_id,
-        models.MovimientoStock.almacen_id,
-    ).all()
+    filas_stock = q.all()
+    almacen_ids_stock = list({stock.almacen_id for stock, *_ in filas_stock})
+    producto_ids_stock = list({stock.producto_id for stock, *_ in filas_stock})
+    ult_mov_rows = []
+    if almacen_ids_stock and producto_ids_stock:
+        ult_mov_rows = db.query(
+            models.MovimientoStock.producto_id,
+            models.MovimientoStock.almacen_id,
+            func.max(models.MovimientoStock.creado_en).label("ultimo_en"),
+        ).filter(
+            models.MovimientoStock.anulado == False,
+            models.MovimientoStock.almacen_id.in_(almacen_ids_stock),
+            models.MovimientoStock.producto_id.in_(producto_ids_stock),
+        ).group_by(
+            models.MovimientoStock.producto_id,
+            models.MovimientoStock.almacen_id,
+        ).all()
     ult_mov_map = {(r.producto_id, r.almacen_id): r.ultimo_en for r in ult_mov_rows}
-
+    reservas_map = stock_reservado_por_producto_almacen(
+        db,
+        almacen_ids=almacen_ids_stock,
+        producto_ids=producto_ids_stock,
+    )
     resultados = []
-    for stock, producto, almacen, sucursal, categoria in q.all():
+    for stock, producto, almacen, sucursal, categoria in filas_stock:
         ultimo_en = ult_mov_map.get((stock.producto_id, stock.almacen_id))
         ignorada = bool(stock.alerta_ignorada)
         oculta_efectiva = ignorada and (stock.alerta_ignorada_en is not None) and (
             ultimo_en is None or stock.alerta_ignorada_en >= ultimo_en
         )
         cantidad_fisica = Decimal(str(stock.cantidad or 0))
-        reservado = stock_reservado(db, stock.producto_id, stock.almacen_id)
+        reservado = reservas_map.get((stock.producto_id, stock.almacen_id), Decimal("0"))
         disponible = cantidad_fisica - reservado
         resultados.append({
             "id": str(stock.id),
@@ -3727,6 +4129,12 @@ def crear_compra(compra: schemas.CompraCreate, background_tasks: BackgroundTasks
     for detalle in compra.detalles:
         producto = db.query(models.Producto).filter(models.Producto.id == detalle.producto_id).first()
         _assert_producto_almacen_cuenta(producto, almacen)
+        _asegurar_producto_proveedor(
+            db,
+            producto,
+            compra.proveedor_id,
+            Decimal(str(detalle.precio_unitario)),
+        )
         presentacion = _resolver_presentacion_compra(db, producto, detalle.presentacion_id)
         cantidad_presentacion, cantidad_base = _cantidades_base_compra(detalle.cantidad_presentacion or detalle.cantidad, presentacion.factor_unidad_base)
         costo_unitario_base = (Decimal(str(detalle.precio_unitario)) / Decimal(str(presentacion.factor_unidad_base))).quantize(Decimal("0.01"))
@@ -3807,7 +4215,6 @@ def registrar_entradas_bulk(
         if not almacen:
             raise HTTPException(status_code=404, detail="Almacén no encontrado")
         assert_almacen_access(db, current_user, data.almacen_id)
-
         operacion_id = uuid4()
 
         seq = db.connection().execute(text(
@@ -3867,6 +4274,7 @@ def registrar_entradas_bulk(
                 costo_unitario_base = None
                 if item.precio_compra is not None:
                     costo_unitario_base = (Decimal(str(item.precio_compra)) / Decimal(str(presentacion.factor_unidad_base))).quantize(Decimal("0.01"))
+                _asegurar_producto_proveedor(db, producto, data.proveedor_id, costo_unitario_base)
             except HTTPException as exc:
                 mensajes.append(f"{producto.nombre}: {exc.detail}")
                 fallidos += 1
@@ -4049,6 +4457,15 @@ def registrar_salidas_bulk(
         if not almacen:
             raise HTTPException(status_code=404, detail="Almacén no encontrado")
         assert_almacen_access(db, current_user, data.almacen_id)
+        proveedor_salida = None
+        if data.proveedor_id:
+            proveedor_salida = db.query(models.Proveedor).filter(
+                models.Proveedor.id == data.proveedor_id,
+                models.Proveedor.cuenta_admin_id == almacen.cuenta_admin_id,
+                models.Proveedor.esta_activo == True,
+            ).first()
+            if not proveedor_salida:
+                raise HTTPException(status_code=400, detail="Proveedor inválido para esta cuenta")
         
         operacion_id = uuid4()
         
@@ -4119,18 +4536,13 @@ def registrar_salidas_bulk(
                 numero_operacion=num_salida
             )
             db.add(mov)
+            _asegurar_producto_proveedor(
+                db,
+                producto,
+                proveedor_salida.id if proveedor_salida else None,
+            )
             detalles.append(mov)
             exitosos += 1
-
-        if data.proveedor_id:
-            ids = [item.producto_id for item in data.items]
-            db.query(models.Producto).filter(
-                models.Producto.id.in_(ids),
-                models.Producto.proveedor_id != data.proveedor_id
-            ).update(
-                {models.Producto.proveedor_id: data.proveedor_id},
-                synchronize_session=False
-            )
 
         db.commit()
         for mov in detalles:
@@ -4323,7 +4735,7 @@ def listar_movimientos(
     if almacen_id:
         assert_almacen_access(db, current_user, almacen_id)
         query = query.filter(models.MovimientoStock.almacen_id == almacen_id)
-    elif not is_admin(current_user):
+    elif not is_superadmin(current_user):
         query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
     
     if fecha_desde:
@@ -4347,9 +4759,9 @@ def listar_movimientos(
         ordenamiento = models.MovimientoStock.cantidad
     
     if orden == 'asc':
-        query = query.order_by(ordenamiento.asc())
+        query = query.order_by(ordenamiento.asc(), models.MovimientoStock.id.asc())
     else:
-        query = query.order_by(ordenamiento.desc())
+        query = query.order_by(ordenamiento.desc(), models.MovimientoStock.id.desc())
     
     return query.offset(skip).limit(limit).all()
 
@@ -4386,7 +4798,7 @@ def listar_movimientos_all(
     if almacen_id:
         assert_almacen_access(db, current_user, almacen_id)
         query = query.filter(models.MovimientoStock.almacen_id == almacen_id)
-    elif not is_admin(current_user):
+    elif not is_superadmin(current_user):
         query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
     
     if fecha_desde:
@@ -4410,9 +4822,9 @@ def listar_movimientos_all(
         ordenamiento = models.MovimientoStock.cantidad
     
     if orden == 'asc':
-        query = query.order_by(ordenamiento.asc())
+        query = query.order_by(ordenamiento.asc(), models.MovimientoStock.id.asc())
     else:
-        query = query.order_by(ordenamiento.desc())
+        query = query.order_by(ordenamiento.desc(), models.MovimientoStock.id.desc())
     
     movimientos = query.offset(skip).limit(limit).all()
     return [_movimiento_to_dict(m) for m in movimientos]
@@ -4426,8 +4838,8 @@ def listar_movimientos_flat(
     fecha_hasta: str = None,
     ordenar_por: str = 'fecha',
     orden: str = 'desc',
-    skip: int = 0,
-    limit: int = 100000,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=500),
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
@@ -4439,7 +4851,7 @@ def listar_movimientos_flat(
     if almacen_id:
         assert_almacen_access(db, current_user, almacen_id)
         query = query.filter(models.MovimientoStock.almacen_id == almacen_id)
-    elif not is_admin(current_user):
+    elif not is_superadmin(current_user):
         query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
     
     if fecha_desde:
@@ -4463,9 +4875,9 @@ def listar_movimientos_flat(
         ordenamiento = models.MovimientoStock.cantidad
     
     if orden == 'asc':
-        query = query.order_by(ordenamiento.asc())
+        query = query.order_by(ordenamiento.asc(), models.MovimientoStock.id.asc())
     else:
-        query = query.order_by(ordenamiento.desc())
+        query = query.order_by(ordenamiento.desc(), models.MovimientoStock.id.desc())
     
     movimientos = query.offset(skip).limit(limit).all()
     return [_movimiento_to_dict(m) for m in movimientos]
@@ -4704,7 +5116,7 @@ def obtener_movimientos_agrupados(
         query = db.query(models.MovimientoStock).filter(
             models.MovimientoStock.tipo.in_(['entrada', 'devolucion'])
         )
-        if not is_admin(current_user):
+        if not is_superadmin(current_user):
             query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
         if estado != 'anulado':
             query = query.filter(models.MovimientoStock.anulado == False)
@@ -4766,7 +5178,7 @@ def obtener_movimientos_agrupados(
         query = db.query(models.MovimientoStock).filter(
             models.MovimientoStock.tipo == 'salida'
         )
-        if not is_admin(current_user):
+        if not is_superadmin(current_user):
             query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
         if start_filter: query = query.filter(models.MovimientoStock.creado_en >= start_filter)
         if end_filter: query = query.filter(models.MovimientoStock.creado_en < end_filter)
@@ -4816,7 +5228,7 @@ def obtener_movimientos_agrupados(
     
     if not tipo_operacion or tipo_operacion == 'transferencia':
         query = db.query(models.Transferencia)
-        if not is_admin(current_user):
+        if not is_superadmin(current_user):
             allowed_ids = get_allowed_almacen_ids(db, current_user)
             query = query.filter(
                 (models.Transferencia.almacen_origen_id.in_(allowed_ids)) |
@@ -4900,7 +5312,7 @@ def exportar_movimientos(
     if almacen_id:
         assert_almacen_access(db, current_user, almacen_id)
         query = query.filter(models.MovimientoStock.almacen_id == almacen_id)
-    elif not is_admin(current_user):
+    elif not is_superadmin(current_user):
         query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
     
     if fecha_desde:
@@ -5135,7 +5547,7 @@ def registrar_salida(
     stock_reg = db.query(models.Stock).filter(
         models.Stock.producto_id == movimiento.producto_id,
         models.Stock.almacen_id == movimiento.almacen_id
-    ).first()
+    ).with_for_update().first()
     
     if not stock_reg or stock_reg.cantidad < movimiento.cantidad:
         raise HTTPException(status_code=400, detail="Stock insuficiente")
@@ -5211,9 +5623,11 @@ def listar_operacion_borradores(
     query = db.query(models.OperacionBorrador)
     if is_admin(current_user) and not is_superadmin(current_user):
         cuenta_admin_id = require_user_cuenta_admin(current_user)
+        usuarios_cuenta = db.query(Usuario.id).filter(Usuario.cuenta_admin_id == cuenta_admin_id)
         query = query.filter(or_(
             models.OperacionBorrador.cuenta_admin_id == cuenta_admin_id,
-            models.OperacionBorrador.cuenta_admin_id.is_(None),
+            (models.OperacionBorrador.cuenta_admin_id.is_(None))
+            & (models.OperacionBorrador.usuario_id.in_(usuarios_cuenta)),
         ))
     elif not is_admin(current_user):
         query = query.filter(models.OperacionBorrador.usuario_id == current_user.id)
@@ -5235,7 +5649,7 @@ def obtener_operacion_borrador(
     borrador = db.query(models.OperacionBorrador).filter(models.OperacionBorrador.id == borrador_id).first()
     if not borrador:
         raise HTTPException(status_code=404, detail="Borrador no encontrado")
-    _assert_operacion_borrador_access(borrador, current_user)
+    _assert_operacion_borrador_access(db, borrador, current_user)
     return _operacion_borrador_to_dict(db, borrador)
 
 
@@ -5312,6 +5726,7 @@ def aprobar_operacion_borrador(
     borrador = db.query(models.OperacionBorrador).filter(models.OperacionBorrador.id == borrador_id).first()
     if not borrador:
         raise HTTPException(status_code=404, detail="Borrador no encontrado")
+    _assert_operacion_borrador_access(db, borrador, current_user)
     compra_existente = db.query(models.Compra).filter(models.Compra.origen_borrador_id == borrador.id).first()
     if compra_existente:
         borrador.estado = "aprobado"
@@ -5358,6 +5773,7 @@ def rechazar_operacion_borrador(
     borrador = db.query(models.OperacionBorrador).filter(models.OperacionBorrador.id == borrador_id).first()
     if not borrador:
         raise HTTPException(status_code=404, detail="Borrador no encontrado")
+    _assert_operacion_borrador_access(db, borrador, current_user)
     if borrador.estado not in ["enviado", "borrador"]:
         raise HTTPException(status_code=400, detail="La solicitud ya fue cerrada")
     borrador.estado = "rechazado"
@@ -5379,6 +5795,7 @@ def eliminar_operacion_borrador(
     borrador = db.query(models.OperacionBorrador).filter(models.OperacionBorrador.id == borrador_id).first()
     if not borrador:
         raise HTTPException(status_code=404, detail="Borrador no encontrado")
+    _assert_operacion_borrador_access(db, borrador, current_user)
     if borrador.usuario_id != current_user.id and not is_admin(current_user):
         raise HTTPException(status_code=403, detail="No autorizado: eliminar")
     if borrador.estado not in ["borrador", "rechazado"] and not is_admin(current_user):
@@ -5418,6 +5835,9 @@ def crear_transferencias(
     if almacen_origen.cuenta_admin_id != almacen_destino.cuenta_admin_id:
         raise HTTPException(status_code=400, detail="Los almacenes deben pertenecer a la misma cuenta administradora")
     assert_cuenta_admin_access(current_user, almacen_origen.cuenta_admin_id)
+    productos_transferencia = [detalle.producto_id for detalle in transferencia.detalles]
+    if len(productos_transferencia) != len(set(productos_transferencia)):
+        raise HTTPException(status_code=400, detail="No se puede repetir un producto en la transferencia")
     db_transferencia = models.Transferencia(
         cuenta_admin_id=almacen_origen.cuenta_admin_id,
         usuario_id=current_user.id,
@@ -5432,7 +5852,8 @@ def crear_transferencias(
     num_trf = f"TRF-{(seq[0] if seq and seq[0] else 1):05d}"
     db_transferencia.numero_operacion = num_trf
     
-    for detalle in transferencia.detalles:
+    for detalle_model in transferencia.detalles:
+        detalle = detalle_model.model_dump()
         # Validar que el producto esté activo (prevenir movimientos zombie)
         producto = db.query(models.Producto).filter(models.Producto.id == detalle['producto_id']).first()
         if not producto:
@@ -5874,8 +6295,8 @@ def listar_lotes(
     search: Optional[str] = None,
     fecha_desde: Optional[str] = None,
     fecha_hasta: Optional[str] = None,
-    limit: int = 200,
-    offset: int = 0,
+    limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
@@ -5896,17 +6317,17 @@ def listar_lotes(
         query = query.filter(models.Lote.numero_lote.ilike(f"%{search}%"))
     if fecha_desde:
         try:
-            fd = datetime.fromisoformat(fecha_desde)
+            fd, _ = local_to_utc_range(fecha_desde)
             query = query.filter(models.Lote.creado_en >= fd)
         except ValueError:
-            pass
+            raise HTTPException(status_code=400, detail="Fecha inicial inválida")
     if fecha_hasta:
         try:
-            fh = datetime.fromisoformat(fecha_hasta)
-            query = query.filter(models.Lote.creado_en <= fh)
+            _, fh = local_to_utc_range(fecha_hasta)
+            query = query.filter(models.Lote.creado_en < fh)
         except ValueError:
-            pass
-    lotes = query.order_by(models.Lote.creado_en.desc()).offset(offset).limit(limit).all()
+            raise HTTPException(status_code=400, detail="Fecha final inválida")
+    lotes = query.order_by(models.Lote.creado_en.desc(), models.Lote.id.desc()).offset(offset).limit(limit).all()
     return [_lote_to_schema(l) for l in lotes]
 
 
@@ -6027,37 +6448,123 @@ def actualizar_item_lote(
 @router.post("/lotes", response_model=schemas.Lote, status_code=status.HTTP_201_CREATED)
 def crear_lote_manual(
     lote: schemas.LoteCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    _require_module_action(current_user, ["inventario"], "editar", "No autorizado: crear lotes")
+    _require_module_action(
+        current_user,
+        ["inventario", "operaciones"],
+        "stock_ajustar",
+        "No autorizado: registrar entradas por lote",
+    )
     assert_almacen_access(db, current_user, lote.almacen_id)
-    almacen = db.query(models.Almacen).filter(models.Almacen.id == lote.almacen_id).first()
-    if not lote.items:
-        raise HTTPException(status_code=400, detail="Debe incluir al menos un producto")
+    almacen = db.query(models.Almacen).filter(
+        models.Almacen.id == lote.almacen_id,
+        models.Almacen.esta_activo == True,
+    ).first()
+    if not almacen:
+        raise HTTPException(status_code=404, detail="Almacén no encontrado o inactivo")
+
+    productos_ids = [item.producto_id for item in lote.items]
+    if len(productos_ids) != len(set(productos_ids)):
+        raise HTTPException(status_code=400, detail="No se puede repetir un producto dentro del mismo lote")
+
+    productos = {
+        producto.id: producto
+        for producto in db.query(models.Producto).filter(models.Producto.id.in_(productos_ids)).with_for_update().all()
+    }
+    if len(productos) != len(productos_ids):
+        raise HTTPException(status_code=404, detail="Uno o más productos no existen")
+    for producto in productos.values():
+        if not producto.esta_activo:
+            raise HTTPException(status_code=400, detail=f"El producto '{producto.nombre}' está inactivo")
+        _assert_producto_fisico_con_equivalencia(producto)
+        _assert_producto_almacen_cuenta(producto, almacen)
+
+    numero_lote = (lote.numero_lote or "").strip() or None
+    operacion_id = uuid4()
+    numero_operacion = f"LOM-{str(operacion_id)[:8].upper()}"
     db_lote = models.Lote(
         almacen_id=lote.almacen_id,
-        numero_lote=lote.numero_lote,
+        numero_lote=numero_lote or numero_operacion,
         usuario_id=current_user.id,
+        nota=lote.nota or "Entrada por creación manual de lote",
     )
     db.add(db_lote)
     db.flush()
+
+    primer_movimiento_id = None
     for item in lote.items:
-        producto = db.query(models.Producto).filter(models.Producto.id == item.producto_id).first()
-        if not producto:
-            raise HTTPException(status_code=404, detail=f"Producto {item.producto_id} no encontrado")
-        _assert_producto_almacen_cuenta(producto, almacen)
-        db.add(models.LoteItem(
+        producto = productos[item.producto_id]
+        cantidad = Decimal(str(item.cantidad)).quantize(Decimal("0.000001"))
+        costo = Decimal(str(item.costo_unitario)).quantize(Decimal("0.01"))
+        if not cantidad.is_finite() or cantidad <= 0 or not costo.is_finite() or costo <= 0:
+            raise HTTPException(status_code=400, detail="Cantidad y costo deben ser números positivos")
+
+        stock = db.query(models.Stock).filter(
+            models.Stock.producto_id == producto.id,
+            models.Stock.almacen_id == almacen.id,
+        ).with_for_update().first()
+        stock_antes = Decimal(str(stock.cantidad if stock else 0))
+        stock_despues = stock_antes + cantidad
+        if stock:
+            stock.cantidad = stock_despues
+        else:
+            db.add(models.Stock(producto_id=producto.id, almacen_id=almacen.id, cantidad=stock_despues))
+
+        db_item = models.LoteItem(
             lote_id=db_lote.id,
             producto_id=item.producto_id,
-            costo_unitario=item.costo_unitario,
+            costo_unitario=costo,
             precio_venta=item.precio_venta,
-            cantidad_original=item.cantidad,
-            cantidad_restante=item.cantidad,
+            cantidad_original=cantidad,
+            cantidad_restante=cantidad,
             fecha_vencimiento=item.fecha_vencimiento,
-        ))
-    db.commit()
+        )
+        db.add(db_item)
+        db.flush()
+        crud.sincronizar_stock_ubicacion(db, producto.id, almacen.id, cantidad, item.ubicacion_id)
+
+        movimiento = models.MovimientoStock(
+            lote_item_id=db_item.id,
+            operacion_id=operacion_id,
+            tipo="entrada",
+            ref_id=db_lote.id,
+            producto_id=producto.id,
+            almacen_id=almacen.id,
+            cantidad=cantidad,
+            precio_compra=costo,
+            precio_venta=item.precio_venta,
+            stock_antes=stock_antes,
+            stock_despues=stock_despues,
+            usuario_id=current_user.id,
+            nota=lote.nota or "Entrada por creación manual de lote",
+            numero_operacion=numero_operacion,
+        )
+        db.add(movimiento)
+        db.flush()
+        primer_movimiento_id = primer_movimiento_id or movimiento.id
+
+    db_lote.movimiento_id = primer_movimiento_id
+    db.add(models.OperacionSecuencia(
+        operacion_id=operacion_id,
+        tipo="lote_manual",
+        numero=numero_operacion,
+    ))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(db_lote)
+    background_tasks.add_task(manager.broadcast, "stock_actualizado", {
+        "tipo": "lote_manual",
+        "operacion_id": str(operacion_id),
+        "numero_operacion": numero_operacion,
+        "almacen_id": str(almacen.id),
+        "productos": len(lote.items),
+    })
     return _lote_to_schema(db_lote)
 
 
@@ -6150,6 +6657,7 @@ def iniciar_conteo(
     ).filter(
         models.Stock.almacen_id == conteo.almacen_id,
         models.Producto.cuenta_admin_id == almacen.cuenta_admin_id,
+        models.Producto.controlar_stock == True,
     )
 
     if not data.incluir_sin_stock:
@@ -6162,6 +6670,7 @@ def iniciar_conteo(
         productos_sin_stock = db.query(models.Producto).filter(
             models.Producto.cuenta_admin_id == almacen.cuenta_admin_id,
             models.Producto.esta_activo == True,
+            models.Producto.controlar_stock == True,
             ~models.Producto.id.in_(list(stock_map.keys()))
         ).all()
         for p in productos_sin_stock:
@@ -6192,8 +6701,8 @@ def iniciar_conteo(
             presentacion_nombre_snapshot=base.nombre if base else None,
             factor_unidad_base_snapshot=base.factor_unidad_base if base else Decimal("1"),
             stock_sistema=Decimal(str(stock_map.get(pid, 0))),
-            cantidad_contada=Decimal(str(stock_map.get(pid, 0))),
-            diferencia=Decimal("0"),
+            cantidad_contada=None,
+            diferencia=None,
         )
         db.add(detalle)
         detalles.append(detalle)
@@ -6241,13 +6750,39 @@ def guardar_lineas_conteo(
         raise HTTPException(status_code=400, detail=f"No se puede editar un conteo en estado '{conteo.estado}'")
 
     detalles_db = {d.producto_id: d for d in conteo.detalles}
+    productos_recibidos: set[UUID] = set()
+    ubicaciones_validas = {
+        row.id for row in db.query(models.Ubicacion).filter(
+            models.Ubicacion.almacen_id == conteo.almacen_id,
+            models.Ubicacion.esta_activo == True,
+        ).all()
+    }
     for linea in data.lineas:
+        if linea.producto_id in productos_recibidos:
+            raise HTTPException(status_code=400, detail=f"Producto {linea.producto_id} repetido en el conteo")
+        productos_recibidos.add(linea.producto_id)
         detalle = detalles_db.get(linea.producto_id)
         if not detalle:
-            continue
-        detalle.cantidad_contada = linea.cantidad_contada
+            raise HTTPException(status_code=400, detail=f"El producto {linea.producto_id} no pertenece a este conteo")
+
+        cantidad_contada = (
+            Decimal(str(linea.cantidad_contada)).quantize(Decimal("0.000001"))
+            if linea.cantidad_contada is not None else None
+        )
+        if linea.desglose_ubicaciones is not None:
+            ids_invalidos = set(linea.desglose_ubicaciones) - ubicaciones_validas
+            if ids_invalidos:
+                raise HTTPException(status_code=400, detail="El desglose contiene ubicaciones inválidas o inactivas")
+            cantidades = [Decimal(str(value)) for value in linea.desglose_ubicaciones.values()]
+            if any(not value.is_finite() or value < 0 for value in cantidades):
+                raise HTTPException(status_code=400, detail="Las cantidades por ubicación deben ser números no negativos")
+            total_ubicaciones = sum(cantidades, Decimal("0")).quantize(Decimal("0.000001"))
+            if cantidad_contada is None or total_ubicaciones != cantidad_contada:
+                raise HTTPException(status_code=400, detail="La suma por ubicaciones debe coincidir con la cantidad contada")
+
+        detalle.cantidad_contada = cantidad_contada
         if linea.cantidad_contada is not None:
-            detalle.diferencia = Decimal(str(linea.cantidad_contada)) - detalle.stock_sistema
+            detalle.diferencia = cantidad_contada - detalle.stock_sistema
         else:
             detalle.diferencia = None
         if linea.costo_unitario is not None:
@@ -6283,9 +6818,16 @@ def completar_conteo(
     if data.observacion:
         conteo.observacion = data.observacion
 
+    sin_contar = [detalle for detalle in conteo.detalles if detalle.cantidad_contada is None]
+    if sin_contar:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El conteo tiene {len(sin_contar)} producto(s) sin contar",
+        )
+
     items_ajuste = []
     for detalle in conteo.detalles:
-        if detalle.cantidad_contada is None or detalle.diferencia == 0:
+        if detalle.cantidad_contada is None:
             continue
 
         stock = db.query(models.Stock).filter(
@@ -6300,14 +6842,17 @@ def completar_conteo(
                 detail=f"El stock del producto '{detalle.producto.nombre if detalle.producto else ''}' cambió desde que se realizó el conteo. Actualice/recuente este producto.",
             )
 
+        if detalle.diferencia == 0:
+            continue
+
         items_ajuste.append({
             "producto_id": detalle.producto_id,
             "cantidad_base": detalle.diferencia,
             "costo_unitario": detalle.costo_unitario,
         })
 
-    if items_ajuste:
-        try:
+    try:
+        if items_ajuste:
             _aplicar_ajuste_inventario(
                 db,
                 current_user,
@@ -6317,25 +6862,25 @@ def completar_conteo(
                 items_ajuste,
                 tipo_origen="conteo",
                 conteo=conteo,
+                commit_transaction=False,
             )
-        except HTTPException:
-            db.rollback()
-            raise
-    else:
+        for detalle in conteo.detalles:
+            if detalle.desglose_ubicaciones:
+                crud.aplicar_desglose_ubicaciones_conteo(
+                    db, detalle.producto_id, conteo.almacen_id,
+                    {UUID(k): v for k, v in detalle.desglose_ubicaciones.items()},
+                )
+
+        conteo.estado = "completado"
+        conteo.completado_en = utc_now()
+        conteo.confirmado_en = utc_now()
         db.commit()
-
-    for detalle in conteo.detalles:
-        if detalle.desglose_ubicaciones:
-            crud.aplicar_desglose_ubicaciones_conteo(
-                db, detalle.producto_id, conteo.almacen_id,
-                {UUID(k): v for k, v in detalle.desglose_ubicaciones.items()},
-            )
-    db.commit()
-
-    conteo.estado = "completado"
-    conteo.completado_en = utc_now()
-    conteo.confirmado_en = utc_now()
-    db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(conteo)
 
     if items_ajuste:
@@ -6428,12 +6973,20 @@ def _conteo_to_response(c: models.ConteoFisico, incluir_detalles: bool = False) 
     total_inconsistencias_lotes = 0
 
     ubic_map: dict = {}
+    ubicacion_ids_map: dict = {}
+    producto_map: dict = {}
     stock_actual_map: dict = {}
     lote_map: dict = {}
     if incluir_detalles and c.detalles:
         _sess = object_session(c)
         if _sess is not None:
             prod_ids = [d.producto_id for d in c.detalles]
+            productos = _sess.query(models.Producto).options(
+                joinedload(models.Producto.catalogo_producto),
+                joinedload(models.Producto.categoria),
+                joinedload(models.Producto.proveedor),
+            ).filter(models.Producto.id.in_(prod_ids)).all()
+            producto_map = {producto.id: producto for producto in productos}
             for pid, ubic, cantidad in _sess.query(
                 models.Stock.producto_id,
                 models.Stock.ubicacion,
@@ -6444,6 +6997,21 @@ def _conteo_to_response(c: models.ConteoFisico, incluir_detalles: bool = False) 
             ).all():
                 ubic_map[pid] = ubic
                 stock_actual_map[pid] = Decimal(str(cantidad or 0))
+
+            ubicacion_rows = _sess.query(
+                models.StockUbicacion.producto_id,
+                models.StockUbicacion.ubicacion_id,
+            ).join(
+                models.Ubicacion,
+                models.Ubicacion.id == models.StockUbicacion.ubicacion_id,
+            ).filter(
+                models.Ubicacion.almacen_id == c.almacen_id,
+                models.Ubicacion.esta_activo == True,
+                models.StockUbicacion.producto_id.in_(prod_ids),
+                models.StockUbicacion.cantidad > 0,
+            ).all()
+            for pid, ubicacion_id in ubicacion_rows:
+                ubicacion_ids_map.setdefault(pid, []).append(ubicacion_id)
 
             lot_rows = _sess.query(
                 models.LoteItem.producto_id,
@@ -6477,6 +7045,7 @@ def _conteo_to_response(c: models.ConteoFisico, incluir_detalles: bool = False) 
             elif d.diferencia and d.diferencia < 0:
                 total_faltantes += abs(d.diferencia)
         if incluir_detalles:
+            producto = producto_map.get(d.producto_id) or d.producto
             stock_actual = stock_actual_map.get(d.producto_id, Decimal("0"))
             lote_info = lote_map.get(d.producto_id, {})
             stock_lotes = lote_info.get("stock_lotes", Decimal("0"))
@@ -6485,16 +7054,25 @@ def _conteo_to_response(c: models.ConteoFisico, incluir_detalles: bool = False) 
                 total_inconsistencias_lotes += 1
             costo_sugerido = lote_info.get("costo_sugerido")
             costo_sugerido_origen = lote_info.get("costo_sugerido_origen")
-            if costo_sugerido is None and d.producto and d.producto.precio_compra and d.producto.precio_compra > 0:
-                costo_sugerido = Decimal(str(d.producto.precio_compra)).quantize(Decimal("0.01"))
+            if costo_sugerido is None and producto and producto.precio_compra and producto.precio_compra > 0:
+                costo_sugerido = Decimal(str(producto.precio_compra)).quantize(Decimal("0.01"))
                 costo_sugerido_origen = "precio de compra del producto"
             detalles.append(schemas.ConteoFisicoDetalleItem(
                 id=d.id,
                 producto_id=d.producto_id,
-                producto_nombre=d.producto.nombre if d.producto else "",
-                producto_codigo=d.producto.codigo if d.producto else "",
-                producto_unidad=d.producto.unidad if d.producto else "unidad",
+                producto_nombre=(producto.catalogo_producto.nombre if producto and producto.catalogo_producto else producto.nombre) if producto else "",
+                producto_codigo=producto.codigo if producto else "",
+                producto_codigo_barras=(producto.codigo_barras or "") if producto else "",
+                producto_unidad=producto.unidad if producto else "unidad",
+                producto_marca=(producto.catalogo_producto.marca if producto and producto.catalogo_producto and producto.catalogo_producto.marca else producto.marca) if producto else None,
+                categoria_id=producto.categoria_id if producto else None,
+                categoria_nombre=producto.categoria.nombre if producto and producto.categoria else None,
+                categoria_padre_id=producto.categoria.padre_id if producto and producto.categoria and producto.categoria.padre else None,
+                categoria_padre_nombre=producto.categoria.padre.nombre if producto and producto.categoria and producto.categoria.padre else None,
+                proveedor_id=producto.proveedor_id if producto else None,
+                proveedor_nombre=producto.proveedor.nombre if producto and producto.proveedor else None,
                 ubicacion=ubic_map.get(d.producto_id) or None,
+                ubicacion_ids=ubicacion_ids_map.get(d.producto_id, []),
                 presentacion_id=d.presentacion_id,
                 presentacion_nombre_snapshot=d.presentacion_nombre_snapshot,
                 factor_unidad_base_snapshot=d.factor_unidad_base_snapshot,

@@ -101,6 +101,9 @@ Helpers clave en `app.core.scope`:
 - Un ajuste manual puede incluir productos físicos sin fila previa de stock (existencia cero) y productos inactivos para regularizacion. Positivos exigen costo explicito; negativos validan disponibilidad efectiva y consumen FIFO.
 - El historial liviano de ajustes devuelve `total_items` sin incrustar el detalle. `GET /inventory/ajustes/{id}` siempre vuelve a validar acceso al almacen antes de exponer productos, costos o lotes.
 - Los ajustes son atomicos: se rechazan productos duplicados, valores no finitos, mas de 500 lineas o cantidades/costos fuera del rango de las columnas numericas.
+- Conteo y selector de ajustes permiten filtrar por categoria, proveedor y marca; conteo tambien por ubicacion. En conteo estos filtros solo cambian las lineas visibles y nunca reducen el snapshot ni permiten completar parcialmente el alcance original.
+- `ConteoFisicoDetalleItem` expone metadatos de categoria/proveedor/marca y `ubicacion_ids` activas con stock positivo para filtrar sin depender solo de `stock.ubicacion` legacy.
+- La sugerencia de pedido expone categoria y marca por item. Sus filtros frontend recalculan totales y tambien limitan las filas exportadas o enviadas a Operaciones.
 
 ## Importacion Masiva De Productos
 
@@ -112,15 +115,32 @@ Helpers clave en `app.core.scope`:
 - `esta_activo=false` usa la politica central de estado: no elimina stock ni historial y se sincroniza por WebSocket dentro de la cuenta.
 - Limites: archivo `.xlsx`, 10 MB y 10.000 filas. Las filas validas se guardan aunque otras filas tengan errores, y el resultado informa ambos grupos.
 
+## Catálogo Común Y Proveedores De Producto
+
+- `catalogo_productos.proveedor_referencial` es un texto global informativo. Sirve para búsqueda, revisión e importación del catálogo común, pero nunca enlaza ni expone proveedores privados de una cuenta.
+- Los proveedores reales siguen perteneciendo a `cuenta_admin_id`. Un producto local puede tener varios mediante `producto_proveedores`.
+- `productos.proveedor_id` se conserva como proveedor principal por compatibilidad con compras, sugerencias, reportes y clientes anteriores. Debe coincidir con la única relación activa marcada `es_principal=true`.
+- Las claves foráneas compuestas de `producto_proveedores` impiden relacionar un producto con un proveedor de otra cuenta. Validar el tenant también en aplicación antes de escribir.
+- Registrar una compra con un proveedor alternativo agrega o reactiva la relación y actualiza su costo referencial; no reemplaza silenciosamente al proveedor principal existente.
+- La migración `g7a8b9c0d1e2` convierte cada `productos.proveedor_id` histórico válido en relación principal y limpia referencias legacy que crucen tenants.
+- En las plantillas orientadas al usuario, las categorías se identifican por `nombre` y `categoria_padre`; el código global es interno, opcional, autogenerado y se conserva oculto para actualizaciones idempotentes.
+- La plantilla del catálogo común usa `categoria` y `subcategoria` por nombre. La resolución normaliza mayúsculas, espacios y acentos; vacío conserva la clasificación al actualizar y `BORRAR` la elimina.
+- Mantener compatibilidad de importación con `padre_codigo`, `categoria_global_codigo` y `subcategoria_global_codigo` para archivos anteriores.
+
 ## Backups
 
 - El backup es general para todo el sistema y solo lo administra `superadmin`; no se genera uno por cuenta admin.
-- Programacion acordada: una ejecucion diaria a las 22:00 de Bolivia, con las 3 copias `.dump` locales mas recientes.
+- Programacion acordada: una ejecucion diaria a las 22:00 de Bolivia, con las 3 copias `.dump` y las 3 `.fubackup` locales mas recientes.
+- En Docker Compose la programacion corre en el servicio dedicado `backup-worker`; el proceso web no ejecuta un scheduler duplicado.
 - Google Drive usa OAuth de una cuenta Gmail dedicada y el scope limitado `drive.file`.
 - La copia externa `.fubackup` esta cifrada con AES-256-GCM e incluye PostgreSQL, imagenes de productos y manifiesto SHA-256.
+- Cada `.fubackup` se construye desde un snapshot estable de imagenes, se valida antes de publicarse y se copia de forma atomica.
+- La entrega VPS incluye `actualizar-y-reiniciar-base.sh` para reinicios totales excepcionales. Exige la frase `REINICIAR-FERRETERIA-UNION`, crea primero un backup manual y nunca debe ejecutarse como parte de una actualización ordinaria.
+- El reinicio total conserva `.env` y backups, pero recrea el esquema PostgreSQL, limpia las imágenes operativas, vuelve a ejecutar migraciones/seed y requiere reconectar Google Drive.
 - Retencion Drive: union de 7 diarias, 4 semanales y 3 mensuales, sin subir duplicados por periodo (maximo teorico 14 archivos).
 - El refresh token se guarda cifrado con `SECRET_KEY`; `BACKUP_ENCRYPTION_KEY` debe conservarse fuera del servidor o las copias no podran recuperarse.
 - Configuracion y recuperacion: `backend_pos/docs/backup_google_drive.md`.
+- La restauracion permanece deshabilitada por defecto; al habilitarla crea backup preventivo, activa mantenimiento, valida el archivo, usa bloqueo exclusivo y ejecuta `pg_restore` en una sola transaccion.
 
 ## Imágenes De Productos
 
@@ -138,6 +158,8 @@ Helpers clave en `app.core.scope`:
 - Ventas deben persistir snapshots: producto, presentacion, factor, cantidad presentacion y `cantidad_base`.
 - Reportes de unidades/costos deben usar `COALESCE(cantidad_base, cantidad)`.
 - Precios vigentes por sucursal viven en `sucursal_presentacion_precios`.
+- El precio negociado por línea en el POS se conserva si es igual o mayor a `precio_minimo` de la sucursal/presentación; `precio_venta` es una referencia, no un techo. El backend recalcula el subtotal y valida el mínimo al sincronizar y cobrar. El rol exacto `admin` conserva su excepción al mínimo.
+- El centro de precios filtra en backend por categoria, proveedor y marca porque pagina los resultados. La busqueda libre incluye nombre canonico, codigo, marca, presentacion y barras; la marca canonica del catalogo prevalece sobre la legacy del producto.
 - No basar nuevas ventas en campos legacy si existen presentaciones/precios por sucursal.
 
 ## Ventas, Caja Y Postventa
@@ -179,7 +201,9 @@ Helpers clave en `app.core.scope`:
 - Cache central: `frontend_pos/src/app/services/cache-invalidation.service.ts`.
 - No incluir scopes legacy `preparados`, `delivery`, `whatsapp` o `calculator`.
 - Para fechas negocio en frontend, no usar `toISOString().split('T')[0]`; formatear local con `getFullYear/getMonth/getDate`.
-- Los lectores por cámara comparten `frontend_pos/src/app/utils/barcode-camera.ts`: solicitan cámara trasera 1080p, activan enfoque/exposición/balance continuos cuando el hardware los soporta y permiten tocar la vista para reenfocar. Mantener alineados el diálogo compartido, el POS embebido y `/escanner`.
+- Los lectores por cámara comparten `frontend_pos/src/app/utils/barcode-camera.ts`: solicitan cámara trasera 1080p, activan enfoque/exposición/balance continuos cuando el hardware los soporta y permiten tocar la vista para reenfocar. El motor elige un solo decodificador: `BarcodeDetector` únicamente si cubre todo el perfil rápido o ZXing como respaldo; nunca ejecutar ambos sobre el mismo video. El perfil rápido cubre QR, EAN-13/8, UPC-A/E, Code 128 y Code 39. Mantener alineados el diálogo compartido, el POS embebido y `/escanner`, incluyendo linterna, zoom, cambio de lente y pausa cuando la pestaña queda oculta.
+- La resolución POS de un código es autoritativa en backend y contempla presentación, código principal y SKU; una colisión responde `409` y nunca debe caer en una selección local silenciosa. Los códigos conservan mayúsculas y ceros iniciales, se recortan y admiten máximo 50 caracteres.
+- El escáner remoto usa `scanner_sessions` + `scanner_events` en PostgreSQL (migración `e4f5a6b7c8d9`), código de vinculación por POS, evento WebSocket dirigido y consulta de respaldo. No volver a una cola en memoria ni a un broadcast por sucursal: con varios workers del VPS se perderían o duplicarían lecturas.
 
 ## WebSocket Y Sincronizacion
 

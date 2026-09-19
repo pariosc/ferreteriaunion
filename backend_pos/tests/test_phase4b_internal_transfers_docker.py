@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 import unittest
@@ -29,8 +30,8 @@ class HttpResponse:
 
 
 class RealHttpClient:
-    def __init__(self, base_url="http://127.0.0.1:8000"):
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, base_url=None):
+        self.base_url = (base_url or os.getenv("TEST_API_BASE_URL", "http://127.0.0.1:8000")).rstrip("/")
 
     def request(self, method, path, headers=None, json_body=None):
         data = None
