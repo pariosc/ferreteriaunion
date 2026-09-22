@@ -93,6 +93,190 @@
   }
 }
 
+// ── Consulta de stock de otra cuenta ──
+.stock-view { display: grid; gap: 16px; }
+
+.stock-heading,
+.stock-filter-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+
+.stock-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+
+  h3 { margin: 4px 0 5px; color: var(--text); font-size: 1.12rem; letter-spacing: -0.02em; }
+  p { margin: 0; color: var(--muted); font-size: 0.85rem; }
+}
+
+.stock-eyebrow {
+  color: var(--red);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.stock-account-actions {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stock-account-select,
+.stock-filter-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+
+  select,
+  input {
+    min-height: 40px;
+    box-sizing: border-box;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--white);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 500;
+    letter-spacing: normal;
+    text-transform: none;
+    outline: none;
+
+    &:focus { border-color: var(--red); }
+    &::placeholder { color: var(--muted); }
+  }
+}
+
+.stock-account-select select { min-width: min(280px, 82vw); }
+
+.stock-filter-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+
+  div { display: flex; flex-direction: column; gap: 3px; }
+  strong { color: var(--text); font-size: 0.9rem; }
+  span { color: var(--muted); font-size: 0.76rem; }
+}
+
+.stock-clear {
+  border: 0;
+  background: transparent;
+  color: var(--red);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+
+  &:hover { text-decoration: underline; }
+}
+
+.stock-filter-grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.5fr) repeat(5, minmax(135px, 1fr));
+  gap: 10px;
+
+  label { min-width: 0; }
+  select { width: 100%; }
+}
+
+.stock-search-field {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--white);
+
+  &:focus-within { border-color: var(--red); }
+  mat-icon { margin-left: 9px; color: var(--muted); font-size: 19px; width: 19px; height: 19px; }
+  input { width: 100%; border: 0 !important; background: transparent !important; }
+}
+
+.stock-loading {
+  min-height: 160px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text2);
+  font-size: 0.88rem;
+}
+
+.stock-table-wrap { overflow-x: auto; border-radius: var(--radius); }
+.stock-table { min-width: 760px; }
+.stock-table th, .stock-table td { padding: 12px 14px; }
+.stock-table .stock-number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stock-table .stock-number small { color: var(--muted); font-size: 0.72rem; }
+
+.stock-product-name,
+.stock-location { display: block; color: var(--text); font-size: 0.84rem; }
+.stock-product-code,
+.stock-location-detail { display: block; margin-top: 3px; color: var(--muted); font-size: 0.74rem; }
+.stock-product-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.stock-available { color: var(--success); }
+.stock-available.none { color: var(--danger); }
+
+.stock-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 0.78rem;
+
+  div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 9px;
+    background: var(--surface);
+    color: var(--text2);
+    font: inherit;
+    cursor: pointer;
+    &:disabled { opacity: 0.45; cursor: not-allowed; }
+    &:not(:disabled):hover { border-color: var(--red); color: var(--red); }
+  }
+  mat-icon { font-size: 17px; width: 17px; height: 17px; }
+}
+
+@media (max-width: 1150px) {
+  .stock-filter-grid { grid-template-columns: repeat(3, minmax(160px, 1fr)); }
+  .stock-search { grid-column: span 2; }
+}
+
+@media (max-width: 650px) {
+  .page-container { padding: 16px; }
+  .stock-heading, .stock-filter-panel { padding: 16px; }
+  .stock-account-actions, .stock-account-select { width: 100%; }
+  .stock-account-select select { width: 100%; }
+  .stock-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stock-search { grid-column: 1 / -1; }
+  .stock-pagination { align-items: flex-start; flex-direction: column; }
+}
+
 // ── Lista ──
 .list-view { position: relative; }
 

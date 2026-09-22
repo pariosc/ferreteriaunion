@@ -4,6 +4,20 @@ import { Observable } from 'rxjs';
 import { shareReplay, tap } from 'rxjs/operators';
 import { CacheInvalidationService } from './cache-invalidation.service';
 
+export interface StockAjenoItem {
+  producto_id: string;
+  producto_nombre: string;
+  producto_codigo: string;
+  categoria_nombre: string | null;
+  unidad: string | null;
+  almacen_id: string;
+  almacen_nombre: string;
+  sucursal_nombre: string;
+  stock_fisico: number;
+  reservado: number;
+  disponible: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class InteradminService {
   private apiUrl = '/inventory/interadmin';
@@ -14,8 +28,8 @@ export class InteradminService {
     return this.http.get<any[]>(`${this.apiUrl}/cuentas-disponibles`);
   }
 
-  getStockCuenta(cuentaId: string): Observable<any[]> {
-    return this.http.get<any[]>(`${this.apiUrl}/cuentas/${cuentaId}/stock`);
+  getStockCuenta(cuentaId: string): Observable<StockAjenoItem[]> {
+    return this.http.get<StockAjenoItem[]>(`${this.apiUrl}/cuentas/${cuentaId}/stock`);
   }
 
   crearTransferencia(data: any): Observable<any> {

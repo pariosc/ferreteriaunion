@@ -82,50 +82,108 @@
   </div>
 
   <!-- VER STOCK DE OTRA CUENTA -->
-  <div *ngIf="view === 'stock-ajeno'" class="list-view">
-    <div class="filters">
-      <select [(ngModel)]="stockAjenoCuentaId" (change)="cargarStockAjenoCuenta()">
-        <option value="">Selecciona una cuenta...</option>
-        <option *ngFor="let c of cuentas" [value]="c.id">{{ c.nombre }}</option>
-      </select>
-      <button class="btn-primary btn-sm" *ngIf="stockAjenoCuentaId" (click)="transferirDesdeStockAjeno()">
-        <mat-icon>send</mat-icon> Transferir a esta cuenta
-      </button>
+  <div *ngIf="view === 'stock-ajeno'" class="list-view stock-view">
+    <div class="stock-heading">
+      <div>
+        <span class="stock-eyebrow">Consulta entre cuentas</span>
+        <h3>Ver stock de otra cuenta</h3>
+        <p>Revise existencias por producto y ubicación antes de solicitar una transferencia.</p>
+      </div>
+      <div class="stock-account-actions">
+        <label class="stock-account-select">Cuenta administradora
+          <select [(ngModel)]="stockAjenoCuentaId" (change)="cargarStockAjenoCuenta(true)" aria-label="Cuenta administradora a consultar">
+            <option value="">Selecciona una cuenta...</option>
+            <option *ngFor="let c of cuentas" [value]="c.id">{{ c.nombre }}</option>
+          </select>
+        </label>
+        <button class="btn-secondary btn-sm" type="button" *ngIf="stockAjenoCuentaId" (click)="cargarStockAjenoCuenta()" [disabled]="loadingStockAjeno" aria-label="Actualizar stock de la cuenta">
+          <mat-icon>refresh</mat-icon> Actualizar
+        </button>
+        <button class="btn-primary btn-sm" type="button" *ngIf="stockAjenoCuentaId" (click)="transferirDesdeStockAjeno()">
+          <mat-icon>send</mat-icon> Transferir a esta cuenta
+        </button>
+      </div>
     </div>
 
-    <div class="loading-overlay" *ngIf="loadingStockAjeno">
-      <mat-spinner diameter="40"></mat-spinner>
+    <div class="stock-filter-panel" *ngIf="stockAjenoCuentaId && !loadingStockAjeno && stockAjeno.length">
+      <div class="stock-filter-heading">
+        <div><strong>Explorar inventario</strong><span>{{ stockProductosVisibles }} productos · {{ stockAjenoFiltrado.length }} ubicaciones de {{ stockAjeno.length }}</span></div>
+        <button type="button" class="stock-clear" (click)="limpiarFiltrosStockAjeno()">Limpiar filtros</button>
+      </div>
+      <div class="stock-filter-grid">
+        <label class="stock-search">Buscar producto o código
+          <span class="stock-search-field"><mat-icon>search</mat-icon><input type="search" [(ngModel)]="stockBusqueda" (ngModelChange)="aplicarFiltrosStockAjeno()" placeholder="Nombre, código, categoría..." autocomplete="off"></span>
+        </label>
+        <label>Categoría
+          <select [(ngModel)]="stockCategoriaFiltro" (ngModelChange)="aplicarFiltrosStockAjeno()">
+            <option value="">Todas las categorías</option>
+            <option *ngFor="let categoria of stockCategorias" [value]="categoria">{{ categoria }}</option>
+          </select>
+        </label>
+        <label>Sucursal
+          <select [(ngModel)]="stockSucursalFiltro" (ngModelChange)="cambiarSucursalStockAjeno()">
+            <option value="">Todas las sucursales</option>
+            <option *ngFor="let sucursal of stockSucursales" [value]="sucursal">{{ sucursal }}</option>
+          </select>
+        </label>
+        <label>Almacén
+          <select [(ngModel)]="stockAlmacenFiltro" (ngModelChange)="aplicarFiltrosStockAjeno()">
+            <option value="">Todos los almacenes</option>
+            <option *ngFor="let almacen of stockAlmacenes" [value]="almacen.id">{{ almacen.nombre }} · {{ almacen.sucursal }}</option>
+          </select>
+        </label>
+        <label>Disponibilidad
+          <select [(ngModel)]="stockDisponibilidadFiltro" (ngModelChange)="aplicarFiltrosStockAjeno()">
+            <option value="todas">Todas</option>
+            <option value="disponible">Con disponible</option>
+            <option value="reservado">Con reserva</option>
+            <option value="sin-disponible">Sin disponible</option>
+          </select>
+        </label>
+        <label>Ordenar por
+          <select [(ngModel)]="stockOrden" (ngModelChange)="aplicarFiltrosStockAjeno()">
+            <option value="producto">Producto A–Z</option>
+            <option value="mayor-disponible">Mayor disponible</option>
+            <option value="menor-disponible">Menor disponible</option>
+          </select>
+        </label>
+      </div>
     </div>
 
-    <table class="data-table" *ngIf="!loadingStockAjeno && stockAjeno.length">
-      <thead>
-        <tr>
-          <th>Producto</th>
-          <th>Categoría</th>
-          <th>Almacén</th>
-          <th>Sucursal</th>
-          <th>Físico</th>
-          <th>Reservado</th>
-          <th>Disponible</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr *ngFor="let s of stockAjeno">
-          <td>{{ s.producto_nombre }} <small class="text-muted">({{ s.producto_codigo }})</small></td>
-          <td>{{ s.categoria_nombre || '—' }}</td>
-          <td>{{ s.almacen_nombre }}</td>
-          <td>{{ s.sucursal_nombre }}</td>
-          <td>{{ s.stock_fisico }} {{ s.unidad }}</td>
-          <td>{{ s.reservado }} {{ s.unidad }}</td>
-          <td><strong>{{ s.disponible }} {{ s.unidad }}</strong></td>
-        </tr>
-      </tbody>
-    </table>
+    <div class="stock-loading" *ngIf="loadingStockAjeno"><mat-spinner diameter="32"></mat-spinner><span>Cargando existencias de la cuenta…</span></div>
 
-    <div class="empty-state" *ngIf="!loadingStockAjeno && stockAjenoCuentaId && !stockAjeno.length">
-      <mat-icon>inventory_2</mat-icon>
-      <p>Esa cuenta no tiene stock disponible.</p>
+    <div class="stock-table-wrap" *ngIf="!loadingStockAjeno && stockAjenoFiltrado.length">
+      <table class="data-table stock-table">
+        <thead>
+          <tr>
+            <th>Producto</th>
+            <th>Categoría</th>
+            <th>Sucursal / almacén</th>
+            <th class="stock-number">Físico</th>
+            <th class="stock-number">Reservado</th>
+            <th class="stock-number">Disponible</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let s of stockAjenoPagina">
+            <td><strong class="stock-product-name">{{ s.producto_nombre }}</strong><small class="stock-product-code">{{ s.producto_codigo }}</small></td>
+            <td>{{ s.categoria_nombre || 'Sin categoría' }}</td>
+            <td><strong class="stock-location">{{ s.almacen_nombre }}</strong><small class="stock-location-detail">{{ s.sucursal_nombre }}</small></td>
+            <td class="stock-number">{{ s.stock_fisico | number:'1.0-6' }} <small>{{ s.unidad }}</small></td>
+            <td class="stock-number">{{ s.reservado | number:'1.0-6' }} <small>{{ s.unidad }}</small></td>
+            <td class="stock-number"><strong class="stock-available" [class.none]="s.disponible <= 0">{{ s.disponible | number:'1.0-6' }} <small>{{ s.unidad }}</small></strong></td>
+          </tr>
+        </tbody>
+      </table>
     </div>
+    <div class="stock-pagination" *ngIf="!loadingStockAjeno && stockAjenoFiltrado.length > stockTamanoPagina">
+      <span>Mostrando {{ stockPagina * stockTamanoPagina + 1 }}–{{ (stockPagina + 1) * stockTamanoPagina < stockAjenoFiltrado.length ? (stockPagina + 1) * stockTamanoPagina : stockAjenoFiltrado.length }} de {{ stockAjenoFiltrado.length }}</span>
+      <div><button type="button" (click)="moverPaginaStockAjeno(-1)" [disabled]="stockPagina === 0"><mat-icon>chevron_left</mat-icon> Anterior</button><span>Página {{ stockPagina + 1 }} de {{ stockTotalPaginas }}</span><button type="button" (click)="moverPaginaStockAjeno(1)" [disabled]="stockPagina + 1 >= stockTotalPaginas">Siguiente <mat-icon>chevron_right</mat-icon></button></div>
+    </div>
+
+    <div class="empty-state" *ngIf="!stockAjenoCuentaId"><mat-icon>account_balance</mat-icon><p>Seleccione una cuenta para consultar sus existencias.</p></div>
+    <div class="empty-state" *ngIf="!loadingStockAjeno && stockAjenoCuentaId && !stockAjeno.length"><mat-icon>inventory_2</mat-icon><p>La cuenta no tiene existencias físicas visibles.</p></div>
+    <div class="empty-state" *ngIf="!loadingStockAjeno && stockAjeno.length && !stockAjenoFiltrado.length"><mat-icon>manage_search</mat-icon><p>No hay productos que coincidan con estos filtros.</p><button type="button" class="stock-clear" (click)="limpiarFiltrosStockAjeno()">Mostrar todo</button></div>
   </div>
 
   <!-- NUEVA TRANSFERENCIA -->

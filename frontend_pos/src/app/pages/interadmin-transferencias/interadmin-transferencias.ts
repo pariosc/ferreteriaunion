@@ -11,13 +11,14 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatDialog } from '@angular/material/dialog';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
-import { InteradminService } from '../../services/interadmin.service';
+import { InteradminService, StockAjenoItem } from '../../services/interadmin.service';
 import { InventarioService } from '../../services/inventario.service';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 import { getErrorMessage } from '../../utils/http-error';
 import { WebSocketService } from '../../services/websocket.service';
 import { Subscription } from 'rxjs';
+import { normalizarTexto } from '../../utils/normalizar-texto';
 
 @Component({
   selector: 'app-interadmin-transferencias',
@@ -42,8 +43,18 @@ export class InteradminTransferencias implements OnInit, OnDestroy {
 
   // Ver stock de otra cuenta
   stockAjenoCuentaId = '';
-  stockAjeno: any[] = [];
+  stockAjeno: StockAjenoItem[] = [];
+  stockAjenoFiltrado: StockAjenoItem[] = [];
+  stockBusqueda = '';
+  stockCategoriaFiltro = '';
+  stockSucursalFiltro = '';
+  stockAlmacenFiltro = '';
+  stockDisponibilidadFiltro: 'todas' | 'disponible' | 'reservado' | 'sin-disponible' = 'todas';
+  stockOrden: 'producto' | 'mayor-disponible' | 'menor-disponible' = 'producto';
+  stockPagina = 0;
+  readonly stockTamanoPagina = 25;
   loadingStockAjeno = false;
+  private stockAjenoSub?: Subscription;
 
   // Mapeo de producto al recibir (destino)
   itemMapeando: any = null;
@@ -93,6 +104,7 @@ export class InteradminTransferencias implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.productStateSub?.unsubscribe();
+    this.stockAjenoSub?.unsubscribe();
   }
 
   loadCuentas(): void {
@@ -253,18 +265,110 @@ export class InteradminTransferencias implements OnInit, OnDestroy {
 
   // ── Ver stock de otra cuenta ──
   verStockAjeno(): void {
+    this.stockAjenoSub?.unsubscribe();
     this.view = 'stock-ajeno';
     this.stockAjeno = [];
+    this.stockAjenoFiltrado = [];
     this.stockAjenoCuentaId = '';
+    this.loadingStockAjeno = false;
+    this.limpiarFiltrosStockAjeno();
   }
 
-  cargarStockAjenoCuenta(): void {
-    if (!this.stockAjenoCuentaId) { this.stockAjeno = []; return; }
+  cargarStockAjenoCuenta(reiniciarFiltros = false): void {
+    this.stockAjenoSub?.unsubscribe();
+    this.stockAjeno = [];
+    this.stockAjenoFiltrado = [];
+    this.loadingStockAjeno = false;
+    if (reiniciarFiltros) this.limpiarFiltrosStockAjeno();
+    if (!this.stockAjenoCuentaId) return;
     this.loadingStockAjeno = true;
-    this.interadmin.getStockCuenta(this.stockAjenoCuentaId).subscribe({
-      next: (rows) => { this.stockAjeno = rows; this.loadingStockAjeno = false; },
-      error: (e) => { this.loadingStockAjeno = false; this.toast(getErrorMessage(e, 'Error al cargar stock'), 'error'); },
+    this.stockAjenoSub = this.interadmin.getStockCuenta(this.stockAjenoCuentaId).subscribe({
+      next: (rows) => {
+        this.stockAjeno = rows;
+        this.loadingStockAjeno = false;
+        this.aplicarFiltrosStockAjeno();
+      },
+      error: (e) => {
+        this.loadingStockAjeno = false;
+        this.toast(getErrorMessage(e, 'Error al cargar stock'), 'error');
+      },
     });
+  }
+
+  get stockCategorias(): string[] {
+    return [...new Set(this.stockAjeno.map(s => s.categoria_nombre).filter((v): v is string => !!v))]
+      .sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+  }
+
+  get stockSucursales(): string[] {
+    return [...new Set(this.stockAjeno.map(s => s.sucursal_nombre))]
+      .sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+  }
+
+  get stockAlmacenes(): { id: string; nombre: string; sucursal: string }[] {
+    const opciones = new Map<string, { id: string; nombre: string; sucursal: string }>();
+    for (const row of this.stockAjeno) {
+      if (this.stockSucursalFiltro && row.sucursal_nombre !== this.stockSucursalFiltro) continue;
+      opciones.set(row.almacen_id, {
+        id: row.almacen_id, nombre: row.almacen_nombre, sucursal: row.sucursal_nombre,
+      });
+    }
+    return [...opciones.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+  }
+
+  get stockAjenoPagina(): StockAjenoItem[] {
+    const inicio = this.stockPagina * this.stockTamanoPagina;
+    return this.stockAjenoFiltrado.slice(inicio, inicio + this.stockTamanoPagina);
+  }
+
+  get stockTotalPaginas(): number {
+    return Math.max(1, Math.ceil(this.stockAjenoFiltrado.length / this.stockTamanoPagina));
+  }
+
+  get stockProductosVisibles(): number {
+    return new Set(this.stockAjenoFiltrado.map(s => s.producto_id)).size;
+  }
+
+  limpiarFiltrosStockAjeno(): void {
+    this.stockBusqueda = '';
+    this.stockCategoriaFiltro = '';
+    this.stockSucursalFiltro = '';
+    this.stockAlmacenFiltro = '';
+    this.stockDisponibilidadFiltro = 'todas';
+    this.stockOrden = 'producto';
+    this.aplicarFiltrosStockAjeno();
+  }
+
+  cambiarSucursalStockAjeno(): void {
+    this.stockAlmacenFiltro = '';
+    this.aplicarFiltrosStockAjeno();
+  }
+
+  aplicarFiltrosStockAjeno(): void {
+    const buscar = normalizarTexto(this.stockBusqueda.trim());
+    this.stockAjenoFiltrado = this.stockAjeno.filter(row => {
+      if (buscar && ![
+        row.producto_nombre, row.producto_codigo, row.categoria_nombre,
+        row.almacen_nombre, row.sucursal_nombre,
+      ].some(valor => normalizarTexto(valor).includes(buscar))) return false;
+      if (this.stockCategoriaFiltro && row.categoria_nombre !== this.stockCategoriaFiltro) return false;
+      if (this.stockSucursalFiltro && row.sucursal_nombre !== this.stockSucursalFiltro) return false;
+      if (this.stockAlmacenFiltro && row.almacen_id !== this.stockAlmacenFiltro) return false;
+      if (this.stockDisponibilidadFiltro === 'disponible' && row.disponible <= 0) return false;
+      if (this.stockDisponibilidadFiltro === 'reservado' && row.reservado <= 0) return false;
+      if (this.stockDisponibilidadFiltro === 'sin-disponible' && row.disponible > 0) return false;
+      return true;
+    }).sort((a, b) => {
+      if (this.stockOrden === 'mayor-disponible') return b.disponible - a.disponible || a.producto_nombre.localeCompare(b.producto_nombre, 'es');
+      if (this.stockOrden === 'menor-disponible') return a.disponible - b.disponible || a.producto_nombre.localeCompare(b.producto_nombre, 'es');
+      return a.producto_nombre.localeCompare(b.producto_nombre, 'es', { sensitivity: 'base' }) ||
+        a.almacen_nombre.localeCompare(b.almacen_nombre, 'es', { sensitivity: 'base' });
+    });
+    this.stockPagina = 0;
+  }
+
+  moverPaginaStockAjeno(delta: number): void {
+    this.stockPagina = Math.max(0, Math.min(this.stockTotalPaginas - 1, this.stockPagina + delta));
   }
 
   transferirDesdeStockAjeno(): void {
