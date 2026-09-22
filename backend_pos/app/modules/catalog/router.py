@@ -24,6 +24,7 @@ from app.modules.auth.models import Usuario
 from app.modules.catalog import models, schemas
 from app.modules.inventory.models import Categoria, Producto, ProductoProveedor, Proveedor
 from app.modules.inventory.product_state import programar_eventos_estado_producto, set_producto_activo
+from app.modules.inventory.router import _ensure_producto_comercial_defaults
 from app.modules.inventory.image_storage import (
     IMAGE_MAX_BYTES,
     cleanup_unreferenced_images,
@@ -389,9 +390,12 @@ def _resolver_categoria_global_para_catalogo(
     return True, subcategoria.id
 
 
-@router.get("/categorias-globales", response_model=list[schemas.CategoriaGlobalResponse])
+@router.get("/categorias-globales", response_model=schemas.CategoriaGlobalListResponse)
 def listar_categorias_globales(
+    q: Optional[str] = None,
     incluir_inactivas: bool = False,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
@@ -399,7 +403,17 @@ def listar_categorias_globales(
     query = db.query(models.CategoriaGlobal)
     if not incluir_inactivas:
         query = query.filter(models.CategoriaGlobal.esta_activa == True)
-    return query.order_by(models.CategoriaGlobal.nivel.asc(), models.CategoriaGlobal.orden_visual.asc(), models.CategoriaGlobal.nombre.asc()).all()
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(or_(
+            models.CategoriaGlobal.nombre.ilike(term),
+            models.CategoriaGlobal.codigo.ilike(term),
+        ))
+    total = query.with_entities(func.count(models.CategoriaGlobal.id)).scalar() or 0
+    items = query.order_by(
+        models.CategoriaGlobal.nivel.asc(), models.CategoriaGlobal.orden_visual.asc(), models.CategoriaGlobal.nombre.asc()
+    ).offset(skip).limit(limit).all()
+    return {"items": items, "total": total}
 
 
 @router.post("/categorias-globales", response_model=schemas.CategoriaGlobalResponse, status_code=status.HTTP_201_CREATED)
@@ -809,26 +823,23 @@ def _crear_plantilla_catalogo() -> Workbook:
     return wb
 
 
-@router.get("/productos", response_model=list[schemas.CatalogoProductoResponse])
-def listar_catalogo_productos(
-    q: Optional[str] = None,
-    estado: Optional[schemas.CatalogoEstado] = None,
-    incluir_inactivos: bool = False,
-    skip: int = Query(default=0, ge=0),
-    limit: int = Query(default=100, ge=1, le=500),
-    db: Session = Depends(get_db),
-    current_user: Usuario = Depends(get_current_user),
+def _filtrar_catalogo_productos(
+    query,
+    *,
+    incluir_inactivos: bool,
+    estado: Optional[str],
+    q: Optional[str],
+    proveedor_global_id: Optional[UUID],
+    categoria_global_id: Optional[UUID],
 ):
-    assert_admin(current_user)
-    query = db.query(models.CatalogoProducto, func.count(Producto.id)).outerjoin(
-        Producto, Producto.catalogo_producto_id == models.CatalogoProducto.id
-    ).outerjoin(
-        models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
-    ).group_by(models.CatalogoProducto.id)
     if not incluir_inactivos:
         query = query.filter(models.CatalogoProducto.esta_activo == True, models.CatalogoProducto.estado != "inactivo")
     if estado:
         query = query.filter(models.CatalogoProducto.estado == estado)
+    if proveedor_global_id:
+        query = query.filter(models.CatalogoProducto.proveedor_global_id == proveedor_global_id)
+    if categoria_global_id:
+        query = query.filter(models.CatalogoProducto.categoria_global_id == categoria_global_id)
     if q and q.strip():
         term = f"%{q.strip()}%"
         query = query.filter(or_(
@@ -838,8 +849,43 @@ def listar_catalogo_productos(
             models.ProveedorGlobal.nombre.ilike(term),
             models.CatalogoProducto.codigo_barras_global.ilike(term),
         ))
-    rows = query.order_by(models.CatalogoProducto.nombre.asc()).offset(skip).limit(limit).all()
-    return [_serialize(row, count) for row, count in rows]
+    return query
+
+
+@router.get("/productos", response_model=schemas.CatalogoProductoListResponse)
+def listar_catalogo_productos(
+    q: Optional[str] = None,
+    estado: Optional[schemas.CatalogoEstado] = None,
+    proveedor_global_id: Optional[UUID] = None,
+    categoria_global_id: Optional[UUID] = None,
+    incluir_inactivos: bool = False,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    assert_admin(current_user)
+    filtro_kwargs = dict(
+        incluir_inactivos=incluir_inactivos,
+        estado=estado,
+        q=q,
+        proveedor_global_id=proveedor_global_id,
+        categoria_global_id=categoria_global_id,
+    )
+
+    count_query = db.query(func.count(models.CatalogoProducto.id.distinct())).outerjoin(
+        models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
+    )
+    total = _filtrar_catalogo_productos(count_query, **filtro_kwargs).scalar() or 0
+
+    rows_query = db.query(models.CatalogoProducto, func.count(Producto.id)).outerjoin(
+        Producto, Producto.catalogo_producto_id == models.CatalogoProducto.id
+    ).outerjoin(
+        models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
+    ).group_by(models.CatalogoProducto.id)
+    rows_query = _filtrar_catalogo_productos(rows_query, **filtro_kwargs)
+    rows = rows_query.order_by(models.CatalogoProducto.nombre.asc()).offset(skip).limit(limit).all()
+    return {"items": [_serialize(row, count) for row, count in rows], "total": total}
 
 
 @router.get("/imagenes", response_model=schemas.BibliotecaImagenResponse)
@@ -1367,7 +1413,7 @@ def traer_catalogo_productos(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    """Crea productos locales desactivados a partir del catálogo común, listos para completar precio/stock."""
+    """Crea productos locales activos a partir del catálogo común, con presentación base y precios de sucursal listos para completar."""
     assert_admin(current_user)
     cuenta_admin_id = require_user_cuenta_admin(current_user)
     ids = list(dict.fromkeys(data.catalogo_producto_ids))
@@ -1414,7 +1460,7 @@ def traer_catalogo_productos(
             imagen_url=catalogo.imagen_url,
             precio_compra=Decimal("0"),
             precio_venta=Decimal("0"),
-            esta_activo=False,
+            esta_activo=True,
         )
         try:
             with db.begin_nested():
@@ -1431,6 +1477,7 @@ def traer_catalogo_productos(
                     producto.proveedor_id = proveedor_local.id
                 db.add(producto)
                 db.flush()
+                _ensure_producto_comercial_defaults(db, producto)
                 _asegurar_categoria_local_desde_global(db, producto, catalogo.categoria_global_id)
                 if proveedor_local:
                     db.add(ProductoProveedor(

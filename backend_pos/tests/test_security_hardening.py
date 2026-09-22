@@ -332,7 +332,7 @@ class SecurityHardeningTests(unittest.TestCase):
     def test_11_historical_sale_not_editable(self):
         from decimal import Decimal
         venta = sales_models.Venta(
-            usuario_id=self.admin_a.id, sucursal_id=self.sucursal_a.id,
+            usuario_id=self.admin_a.id, cobrado_por_id=self.admin_a.id, sucursal_id=self.sucursal_a.id,
             almacen_id=self.almacen_a.id, total=Decimal("100.0"), anulada=False
         )
         self.db.add(venta)

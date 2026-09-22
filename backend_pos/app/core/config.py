@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     BACKUP_ENCRYPTION_KEY: str = ""
     BACKUP_RESTORE_MAX_BYTES: int = 2 * 1024 * 1024 * 1024
     BACKUP_SCHEDULER_ENABLED: bool = True
+    # Licencia: tope de cuentas admin y hash de la clave del propietario (ver app/core/licencia.py).
+    MAX_CUENTAS_ADMIN: int = 2
+    CLAVE_PROPIETARIO_HASH: str = ""
 
     @property
     def docs_enabled(self) -> bool:

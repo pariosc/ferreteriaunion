@@ -1,0 +1,227 @@
+<div class="cashier-page">
+  <header class="page-header">
+    <div class="page-heading">
+      <div class="heading-icon"><mat-icon>point_of_sale</mat-icon></div>
+      <div>
+        <span class="eyebrow">Caja central · {{ sucursal.nombre || 'Sucursal actual' }}</span>
+        <h1>Cobros</h1>
+        <p>{{ vista() === 'cola' ? 'Revise la nota, registre el pago y confirme antes de entregar.' : 'Consulte cobros de este y anteriores turnos.' }}</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span class="live-badge" *ngIf="vista() === 'cola' && !cajaRequerida()"><span class="live-dot"></span> Cola activa</span>
+      <button class="refresh-btn" type="button" (click)="actualizarVista()" [disabled]="vista() === 'cola' ? cargando() : cargandoHistorico()">
+        <mat-icon>refresh</mat-icon> Actualizar
+      </button>
+    </div>
+  </header>
+
+  <nav class="cashier-tabs" aria-label="Secciones de cobros">
+    <button type="button" [disabled]="procesando()" [class.active]="vista() === 'cola'" [attr.aria-current]="vista() === 'cola' ? 'page' : null" (click)="cambiarVista('cola')">
+      <mat-icon>pending_actions</mat-icon> Pendientes <span>{{ ordenes().length }}</span>
+    </button>
+    <button type="button" [disabled]="procesando()" [class.active]="vista() === 'historial'" [attr.aria-current]="vista() === 'historial' ? 'page' : null" (click)="cambiarVista('historial')">
+      <mat-icon>history</mat-icon> Historial de cobros
+    </button>
+  </nav>
+
+  <section class="cashier-warning" *ngIf="vista() === 'cola' && cajaRequerida()">
+    <mat-icon>point_of_sale</mat-icon>
+    <div>
+      <strong>Debe abrir su caja antes de recibir pagos</strong>
+      <p>La cola se habilitará cuando exista una sesión de caja abierta en esta sucursal.</p>
+    </div>
+    <a [routerLink]="rutaCaja">Ir a Caja</a>
+  </section>
+
+  <div class="cashier-grid" *ngIf="vista() === 'cola' && !cajaRequerida()">
+    <section class="queue-panel">
+      <div class="panel-title">
+        <div>
+          <span class="eyebrow">Pendientes</span>
+          <h2>Notas por cobrar <span class="count-badge">{{ ordenes().length }}</span></h2>
+        </div>
+      </div>
+      <div class="queue-tools">
+        <div class="search-box">
+          <mat-icon>search</mat-icon>
+          <input [ngModel]="busqueda()" (ngModelChange)="busqueda.set($event)" (keydown.enter)="seleccionarPrimera()" placeholder="Código, vendedor o cliente" aria-label="Buscar nota de cobro" autofocus>
+          <button type="button" *ngIf="busqueda()" (click)="busqueda.set('')" aria-label="Limpiar búsqueda"><mat-icon>close</mat-icon></button>
+        </div>
+        <span class="queue-hint">Seleccione una nota para atenderla</span>
+      </div>
+
+      <div class="empty" *ngIf="cargando() && ordenes().length === 0">
+        <mat-icon>sync</mat-icon>
+        <strong>Cargando notas</strong>
+      </div>
+      <div class="empty" *ngIf="!cargando() && filtradas().length === 0">
+        <mat-icon>inbox</mat-icon>
+        <strong>{{ busqueda() ? 'Sin resultados' : 'No hay notas pendientes' }}</strong>
+        <span>{{ busqueda() ? 'Pruebe otro código, vendedor o cliente.' : 'Las nuevas notas aparecerán automáticamente.' }}</span>
+      </div>
+
+      <div class="queue-list" *ngIf="filtradas().length">
+      <button class="queue-card" type="button" *ngFor="let orden of filtradas()"
+        [class.active]="seleccionada()?.id === orden.id" [disabled]="esDeOtroCajero(orden)" (click)="seleccionar(orden)">
+        <div class="queue-card__top">
+          <strong>{{ orden.codigo_cobro }}</strong>
+          <span class="timer" [class.urgent]="tiempoRestante(orden).startsWith('0:')">{{ tiempoRestante(orden) }}</span>
+        </div>
+        <span class="seller"><mat-icon>badge</mat-icon>{{ orden.vendedor_nombre || 'Vendedor' }}</span>
+        <span class="client">{{ orden.cliente_nombre || 'Consumidor final' }}</span>
+        <div class="queue-card__bottom">
+          <span>{{ orden.items.length }} productos</span>
+          <strong>Bs {{ orden.total | number:'1.2-2' }}</strong>
+        </div>
+        <span class="claimed" *ngIf="orden.estado === 'en_cobro'">{{ esDeOtroCajero(orden) ? 'Otro cajero la atiende' : 'En atención' }}</span>
+      </button>
+      </div>
+    </section>
+
+    <section class="checkout-panel">
+      <div class="empty detail-empty" *ngIf="!seleccionada()">
+        <mat-icon>receipt_long</mat-icon>
+        <strong>Seleccione una nota</strong>
+        <span>Revise sus productos antes de registrar el pago.</span>
+      </div>
+
+      <ng-container *ngIf="seleccionada() as orden">
+        <div class="checkout-head">
+          <div>
+            <span class="eyebrow">Código de caja · {{ orden.codigo_cobro }}</span>
+            <h2>{{ orden.cliente_nombre || 'Cliente ocasional' }}</h2>
+            <p>Vendedor: {{ orden.vendedor_nombre }}</p>
+          </div>
+          <button class="icon-btn" type="button" (click)="liberar()" title="Liberar nota" aria-label="Liberar nota"><mat-icon>close</mat-icon></button>
+        </div>
+
+        <div class="section-caption"><span>Productos</span><span>{{ orden.items.length }} líneas</span></div>
+        <div class="items-list">
+          <div class="item-row" *ngFor="let item of orden.items">
+            <div>
+              <strong>{{ item.producto_nombre }} · {{ item.presentacion_nombre_snapshot || 'Presentación' }}</strong>
+              <span>{{ item.cantidad | number:'1.0-3' }} × Bs {{ item.precio_unitario | number:'1.2-2' }}</span>
+              <small *ngIf="item.nota_adicional">{{ item.nota_adicional }}</small>
+            </div>
+            <strong>Bs {{ item.subtotal | number:'1.2-2' }}</strong>
+          </div>
+        </div>
+
+        <div class="totals">
+          <div><span>Subtotal</span><span>Bs {{ orden.total_bruto | number:'1.2-2' }}</span></div>
+          <div *ngIf="orden.descuento"><span>Descuento</span><span>- {{ orden.descuento_tipo === '%' ? (orden.descuento + '%') : ('Bs ' + (orden.descuento | number:'1.2-2')) }}</span></div>
+          <div class="grand-total"><span>Total</span><strong>Bs {{ orden.total | number:'1.2-2' }}</strong></div>
+        </div>
+
+        <div class="payment-area">
+          <div class="payment-title">
+            <div><span class="eyebrow">Paso final</span><h3>Medios de pago</h3></div>
+            <button type="button" (click)="agregarPago()"><mat-icon>add</mat-icon> Agregar método</button>
+          </div>
+        <div class="payment-row" *ngFor="let pago of pagos; let i = index">
+          <span class="payment-index">{{ i + 1 }}</span>
+          <select [(ngModel)]="pago.metodo_pago" aria-label="Método de pago">
+            <option value="efectivo">Efectivo</option>
+            <option value="qr">QR</option>
+            <option value="transferencia">Transferencia</option>
+            <option value="tarjeta">Tarjeta</option>
+          </select>
+          <label>Monto<input type="number" min="0.01" step="0.01" [(ngModel)]="pago.monto"></label>
+          <label *ngIf="pago.metodo_pago === 'efectivo'">Recibido<input type="number" min="0" step="0.01" [(ngModel)]="pago.monto_recibido"></label>
+          <label class="reference" *ngIf="pago.metodo_pago !== 'efectivo'">Referencia<input [(ngModel)]="pago.referencia"></label>
+          <button class="remove" type="button" (click)="quitarPago(pago.id)" [disabled]="pagos.length === 1" aria-label="Quitar método de pago"><mat-icon>delete_outline</mat-icon></button>
+        </div>
+
+        <div class="payment-summary">
+          <span>Pagado: Bs {{ totalPagos() | number:'1.2-2' }}</span>
+          <strong *ngIf="cambio() > 0">Cambio: Bs {{ cambio() | number:'1.2-2' }}</strong>
+        </div>
+
+        <button class="charge-btn" type="button" (click)="cobrar()" [disabled]="procesando()">
+          <mat-icon>check_circle</mat-icon> Confirmar cobro · Bs {{ orden.total | number:'1.2-2' }}
+        </button>
+
+        <div class="reject-box">
+          <input [(ngModel)]="motivoRechazo" maxlength="500" placeholder="Motivo para devolver al vendedor">
+          <button type="button" (click)="rechazar()" [disabled]="!motivoRechazo.trim() || procesando()">Devolver</button>
+        </div>
+        </div>
+      </ng-container>
+    </section>
+
+    <section class="history-panel">
+      <div class="panel-title"><div><span class="eyebrow">Turno actual</span><h2>Cobradas recientemente</h2></div><span class="count-badge">{{ historial().length }}</span></div>
+      <div class="history-list">
+      <div class="history-row" *ngFor="let venta of historial()">
+        <div><strong>Venta #{{ venta.numero_nota }}</strong><span>{{ venta.vendedor_nombre }}</span></div>
+        <div><strong>Bs {{ venta.total | number:'1.2-2' }}</strong><span>{{ venta.metodo_pago }}</span>
+          <a [routerLink]="rutaHistorial" [queryParams]="{ detalle_id: venta.id }">Ver / imprimir</a>
+        </div>
+      </div>
+      <div class="empty compact" *ngIf="historial().length === 0"><span>Aún no hay cobros en este turno.</span></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="full-history" *ngIf="vista() === 'historial'">
+    <div class="history-heading">
+      <div>
+        <span class="eyebrow">Consulta de cobros</span>
+        <h2>Historial por fecha</h2>
+        <p>{{ auth.isAdmin() || auth.isSuperadmin() ? 'Todos los cajeros de la sucursal' : 'Solo los cobros realizados por usted' }}. Incluye turnos cerrados.</p>
+      </div>
+      <span class="count-badge">{{ totalHistorico() }} registros</span>
+    </div>
+
+    <div class="period-shortcuts">
+      <button type="button" (click)="ponerPeriodo(1)">Hoy</button>
+      <button type="button" (click)="ponerPeriodo(7)">7 días</button>
+      <button type="button" (click)="ponerPeriodo(30)">30 días</button>
+    </div>
+    <form class="history-filters" (ngSubmit)="consultarHistorial()">
+      <label>Desde<input type="date" name="fechaInicio" [(ngModel)]="fechaInicio"></label>
+      <label>Hasta<input type="date" name="fechaFin" [(ngModel)]="fechaFin"></label>
+      <label>Método
+        <select name="metodoHistorico" [(ngModel)]="metodoHistorico">
+          <option value="">Todos</option>
+          <option value="efectivo">Efectivo</option>
+          <option value="qr">QR</option>
+          <option value="transferencia">Transferencia</option>
+          <option value="tarjeta">Tarjeta</option>
+        </select>
+      </label>
+      <label class="history-search">Buscar<input name="busquedaHistorico" [(ngModel)]="busquedaHistorico" placeholder="N.º venta, código o nombre"></label>
+      <button type="submit" [disabled]="cargandoHistorico()"><mat-icon>search</mat-icon> Consultar</button>
+    </form>
+
+    <div class="history-table-wrap">
+      <table class="history-table">
+        <thead><tr><th>Fecha</th><th>Venta / código</th><th>Vendedor · cliente</th><th>Cajero</th><th>Pago</th><th>Total</th><th>Estado</th><th></th></tr></thead>
+        <tbody>
+          <tr *ngFor="let venta of cobrosHistoricos()">
+            <td class="history-date">{{ venta.creado_en | date:'dd/MM/yyyy' }}<small>{{ venta.creado_en | date:'HH:mm' }}</small></td>
+            <td><strong>NV {{ venta.numero_nota }}</strong><small>{{ venta.codigo_cobro ? 'Caja ' + venta.codigo_cobro : 'Venta directa' }}</small></td>
+            <td><strong>{{ venta.vendedor_nombre || '—' }}</strong><small>{{ venta.cliente_nombre || 'Consumidor final' }}</small></td>
+            <td>{{ venta.cajero_nombre || '—' }}</td>
+            <td><span *ngFor="let pago of venta.pagos" class="history-payment">{{ pago.metodo_pago | titlecase }} Bs {{ pago.monto | number:'1.2-2' }}</span><span *ngIf="!venta.pagos.length">Sin pago</span></td>
+            <td class="history-amount">Bs {{ venta.total | number:'1.2-2' }}</td>
+            <td><span class="history-status" [class.void]="venta.anulada">{{ venta.anulada ? 'Anulada' : 'Cobrada' }}</span></td>
+            <td><a [routerLink]="rutaHistorial" [queryParams]="{ detalle_id: venta.id }" aria-label="Ver comprobante de venta">Ver / imprimir</a></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="empty compact" *ngIf="!cargandoHistorico() && cobrosHistoricos().length === 0">
+        <mat-icon>receipt_long</mat-icon><strong>Sin cobros para estos filtros</strong><span>Pruebe otras fechas o un método distinto.</span>
+      </div>
+      <div class="empty compact" *ngIf="cargandoHistorico() && cobrosHistoricos().length === 0"><span>Cargando historial…</span></div>
+    </div>
+    <footer class="history-pagination">
+      <span>{{ rangoHistorico() }}</span>
+      <div>
+        <button type="button" (click)="moverPaginaHistorico(-1)" [disabled]="paginaHistorico() === 0 || cargandoHistorico()"><mat-icon>chevron_left</mat-icon> Anterior</button>
+        <button type="button" (click)="moverPaginaHistorico(1)" [disabled]="(paginaHistorico() + 1) * limiteHistorico >= totalHistorico() || cargandoHistorico()">Siguiente <mat-icon>chevron_right</mat-icon></button>
+      </div>
+    </footer>
+  </section>
+</div>

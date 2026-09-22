@@ -45,7 +45,25 @@
   </section>
 
   <section class="workspace-card">
-    <div class="filters-bar">
+    <div class="groups-bar">
+      <label class="filter-field grupo-field">
+        <span>Grupo</span>
+        <select class="filter-select" [ngModel]="grupoActivoId() || ''" (ngModelChange)="seleccionarGrupo($event)">
+          <option value="">Todos los productos</option>
+          <option *ngFor="let grupo of grupos()" [value]="grupo.id">{{ grupo.nombre }} ({{ grupo.total_items }})</option>
+        </select>
+      </label>
+      <button type="button" class="btn-grupo-guardar" (click)="guardarSeleccionComoGrupo()" [disabled]="seleccionadosCount() === 0">
+        <mat-icon>bookmark_add</mat-icon><span>Guardar selección como grupo</span>
+      </button>
+      <div class="grupo-activo-note" *ngIf="grupoActivoId()">
+        <mat-icon>info</mat-icon>
+        <span>Viendo el grupo <strong>{{ grupoActivoNombre() }}</strong> — los demás filtros están en pausa.</span>
+        <button type="button" matTooltip="Eliminar este grupo" (click)="eliminarGrupoActivo()"><mat-icon>delete</mat-icon></button>
+      </div>
+    </div>
+
+    <div class="filters-bar" *ngIf="!grupoActivoId()">
       <label class="search-field">
         <mat-icon>search</mat-icon>
         <input type="search" placeholder="Buscar producto, código, marca, presentación o barras…"
@@ -78,44 +96,77 @@
       <span class="result-count">{{ total() }} resultado{{ total() === 1 ? '' : 's' }}</span>
     </div>
 
-    <section class="cost-rules-panel" [class.no-selection]="seleccionadosCount() === 0" aria-label="Ajustes porcentuales de precios">
+    <section class="cost-rules-panel" [class.no-selection]="seleccionadosCount() === 0" aria-label="Ajustes de precios">
+      <div class="modo-ajuste-row">
+        <span>Tipo de ajuste</span>
+        <span class="modo-toggle" role="group" aria-label="Tipo de ajuste">
+          <button type="button" [class.active]="modoAjuste()==='porcentaje'" (click)="modoAjuste.set('porcentaje')">
+            <mat-icon>percent</mat-icon> Porcentaje
+          </button>
+          <button type="button" [class.active]="modoAjuste()==='fijo'" (click)="modoAjuste.set('fijo')">
+            <mat-icon>payments</mat-icon> Valor fijo
+          </button>
+        </span>
+      </div>
+
       <div class="cost-rules-title">
         <span><mat-icon>calculate</mat-icon></span>
         <div>
-          <strong>Ajustes porcentuales de precios</strong>
-          <small>{{ seleccionadosCount() ? seleccionadosCount() + ' seleccionadas · escribe uno o ambos porcentajes' : 'Selecciona presentaciones y define qué precio cambiar' }}</small>
+          <strong>Ajustes de precios</strong>
+          <small>{{ seleccionadosCount() ? seleccionadosCount() + ' seleccionadas' : 'Selecciona presentaciones y define qué precio cambiar' }}</small>
         </div>
       </div>
-      <div class="cost-rule sale-rule">
-        <span class="rule-icon"><mat-icon>sell</mat-icon></span>
-        <span class="rule-copy">
-          <strong>Precio de venta</strong><small>{{ baseVenta() === 'costo' ? 'Aumento sobre costo' : 'Aumento sobre venta actual' }}</small>
-          <span class="rule-base" role="group" aria-label="Base para precio de venta">
-            <button type="button" [class.active]="baseVenta()==='costo'" (click)="baseVenta.set('costo')" [disabled]="seleccionadosCount() === 0">Costo</button>
-            <button type="button" [class.active]="baseVenta()==='actual'" (click)="baseVenta.set('actual')" [disabled]="seleccionadosCount() === 0">Venta actual</button>
+
+      <ng-container *ngIf="modoAjuste()==='porcentaje'">
+        <div class="cost-rule sale-rule">
+          <span class="rule-icon"><mat-icon>sell</mat-icon></span>
+          <span class="rule-copy">
+            <strong>Precio de venta</strong><small>{{ baseVenta() === 'costo' ? 'Aumento sobre costo' : 'Aumento sobre venta actual' }}</small>
+            <span class="rule-base" role="group" aria-label="Base para precio de venta">
+              <button type="button" [class.active]="baseVenta()==='costo'" (click)="baseVenta.set('costo')" [disabled]="seleccionadosCount() === 0">Costo</button>
+              <button type="button" [class.active]="baseVenta()==='actual'" (click)="baseVenta.set('actual')" [disabled]="seleccionadosCount() === 0">Venta actual</button>
+            </span>
           </span>
-        </span>
-        <span class="rule-input"><input type="number" min="0" max="1000" step="0.1" placeholder="—" appAutoSelect [ngModel]="porcentajeVentaCosto()" (ngModelChange)="porcentajeVentaCosto.set($event)" [disabled]="seleccionadosCount() === 0" [attr.aria-label]="baseVenta() === 'costo' ? 'Porcentaje de venta sobre costo' : 'Incremento sobre precio de venta actual'"><b>%</b></span>
-      </div>
-      <div class="cost-rule minimum-rule">
-        <span class="rule-icon"><mat-icon>verified</mat-icon></span>
-        <span class="rule-copy">
-          <strong>Precio mínimo</strong><small>{{ baseMinimo() === 'costo' ? 'Aumento sobre costo' : 'Aumento sobre mínimo actual' }}</small>
-          <span class="rule-base" role="group" aria-label="Base para precio mínimo">
-            <button type="button" [class.active]="baseMinimo()==='costo'" (click)="baseMinimo.set('costo')" [disabled]="seleccionadosCount() === 0">Costo</button>
-            <button type="button" [class.active]="baseMinimo()==='actual'" (click)="baseMinimo.set('actual')" [disabled]="seleccionadosCount() === 0">Mínimo actual</button>
+          <span class="rule-input"><input type="number" min="0" max="1000" step="0.1" placeholder="—" appAutoSelect [ngModel]="porcentajeVentaCosto()" (ngModelChange)="porcentajeVentaCosto.set($event)" [disabled]="seleccionadosCount() === 0" [attr.aria-label]="baseVenta() === 'costo' ? 'Porcentaje de venta sobre costo' : 'Incremento sobre precio de venta actual'"><b>%</b></span>
+        </div>
+        <div class="cost-rule minimum-rule">
+          <span class="rule-icon"><mat-icon>verified</mat-icon></span>
+          <span class="rule-copy">
+            <strong>Precio mínimo</strong><small>{{ baseMinimo() === 'costo' ? 'Aumento sobre costo' : 'Aumento sobre mínimo actual' }}</small>
+            <span class="rule-base" role="group" aria-label="Base para precio mínimo">
+              <button type="button" [class.active]="baseMinimo()==='costo'" (click)="baseMinimo.set('costo')" [disabled]="seleccionadosCount() === 0">Costo</button>
+              <button type="button" [class.active]="baseMinimo()==='actual'" (click)="baseMinimo.set('actual')" [disabled]="seleccionadosCount() === 0">Mínimo actual</button>
+            </span>
           </span>
-        </span>
-        <span class="rule-input"><input type="number" min="0" max="1000" step="0.1" placeholder="—" appAutoSelect [ngModel]="porcentajeMinimoCosto()" (ngModelChange)="porcentajeMinimoCosto.set($event)" [disabled]="seleccionadosCount() === 0" [attr.aria-label]="baseMinimo() === 'costo' ? 'Porcentaje mínimo sobre costo' : 'Incremento sobre precio mínimo actual'"><b>%</b></span>
-      </div>
+          <span class="rule-input"><input type="number" min="0" max="1000" step="0.1" placeholder="—" appAutoSelect [ngModel]="porcentajeMinimoCosto()" (ngModelChange)="porcentajeMinimoCosto.set($event)" [disabled]="seleccionadosCount() === 0" [attr.aria-label]="baseMinimo() === 'costo' ? 'Porcentaje mínimo sobre costo' : 'Incremento sobre precio mínimo actual'"><b>%</b></span>
+        </div>
+      </ng-container>
+
+      <ng-container *ngIf="modoAjuste()==='fijo'">
+        <div class="cost-rule sale-rule">
+          <span class="rule-icon"><mat-icon>sell</mat-icon></span>
+          <span class="rule-copy">
+            <strong>Precio de venta</strong><small>Mismo precio para todas las seleccionadas</small>
+          </span>
+          <span class="rule-input"><b>Bs</b><input type="number" min="0" step="0.01" placeholder="—" appAutoSelect [ngModel]="precioVentaFijo()" (ngModelChange)="precioVentaFijo.set($event)" [disabled]="seleccionadosCount() === 0" aria-label="Precio de venta fijo para todas las seleccionadas"></span>
+        </div>
+        <div class="cost-rule minimum-rule">
+          <span class="rule-icon"><mat-icon>verified</mat-icon></span>
+          <span class="rule-copy">
+            <strong>Precio mínimo</strong><small>Mismo mínimo para todas las seleccionadas</small>
+          </span>
+          <span class="rule-input"><b>Bs</b><input type="number" min="0" step="0.01" placeholder="—" appAutoSelect [ngModel]="precioMinimoFijo()" (ngModelChange)="precioMinimoFijo.set($event)" [disabled]="seleccionadosCount() === 0" aria-label="Precio mínimo fijo para todas las seleccionadas"></span>
+        </div>
+      </ng-container>
+
       <div class="cost-rules-actions">
-        <select class="rounding-select" [ngModel]="redondeo()" (ngModelChange)="redondeo.set($event)" title="Regla de redondeo" [disabled]="seleccionadosCount() === 0" aria-label="Regla de redondeo">
+        <select class="rounding-select" *ngIf="modoAjuste()==='porcentaje'" [ngModel]="redondeo()" (ngModelChange)="redondeo.set($event)" title="Regla de redondeo" [disabled]="seleccionadosCount() === 0" aria-label="Regla de redondeo">
           <option value="centavos">2 decimales</option>
           <option value="entero">Al entero superior</option>
           <option value="cincuenta">Terminar en .00 o .50</option>
           <option value="noventa">Terminar en .90</option>
         </select>
-        <button type="button" class="cost-rules-preview" (click)="prepararReglasCosto()" [disabled]="seleccionadosCount() === 0"><mat-icon>preview</mat-icon><span>Vista previa</span></button>
+        <button type="button" class="cost-rules-preview" (click)="prepararAjustes()" [disabled]="seleccionadosCount() === 0"><mat-icon>preview</mat-icon><span>Vista previa</span></button>
       </div>
     </section>
 
@@ -191,7 +242,7 @@
       </table>
     </div>
 
-    <footer class="pagination" *ngIf="total() > 0">
+    <footer class="pagination" *ngIf="total() > 0 && !grupoActivoId()">
       <label>Mostrar <select [ngModel]="porPagina()" (ngModelChange)="cambiarTamano($event)"><option [value]="25">25</option><option [value]="50">50</option><option [value]="100">100</option><option [value]="200">200</option></select></label>
       <span>Página {{ pagina() }} de {{ totalPaginas() }}</span>
       <div><button type="button" (click)="irPagina(pagina()-1)" [disabled]="pagina()===1"><mat-icon>chevron_left</mat-icon></button><button type="button" (click)="irPagina(pagina()+1)" [disabled]="pagina()===totalPaginas()"><mat-icon>chevron_right</mat-icon></button></div>

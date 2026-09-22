@@ -39,6 +39,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
   navItems = [
     { label: 'Dashboard', icon: 'dashboard', link: '/vendedor/dashboard', perms: ['dashboard'] },
     { label: 'Punto de Venta', icon: 'point_of_sale', link: '/vendedor/ventas', perms: ['ventas'] },
+    { label: 'Cobros', icon: 'payments', link: '/vendedor/cobros', perms: ['cajero'] },
     { label: 'Caja / Arqueo', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
     { label: 'Historial Ventas', icon: 'receipt_long', link: '/vendedor/historial-ventas', perms: ['ventas_historial'] },
     { label: 'Buzón', icon: 'inbox', link: '/vendedor/solicitudes', perms: ['solicitudes'] },
@@ -50,6 +51,7 @@ export class VendedorLayout implements OnInit, OnDestroy {
   mobileNavItems = [
     { label: 'Inicio', icon: 'dashboard', link: '/vendedor/dashboard', perms: ['dashboard'] },
     { label: 'Ventas', icon: 'point_of_sale', link: '/vendedor/ventas', perms: ['ventas'] },
+    { label: 'Cobros', icon: 'payments', link: '/vendedor/cobros', perms: ['cajero'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/vendedor/caja', perms: ['caja'] },
     { label: 'Stock', icon: 'inventory_2', link: '/vendedor/stock', perms: ['inventario'] },
     { label: 'Más', icon: 'menu', link: '/vendedor/ordenes-inventario', perms: ['operaciones'] },

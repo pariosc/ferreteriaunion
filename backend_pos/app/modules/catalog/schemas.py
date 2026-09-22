@@ -40,6 +40,11 @@ class CategoriaGlobalResponse(CategoriaGlobalBase):
         from_attributes = True
 
 
+class CategoriaGlobalListResponse(BaseModel):
+    items: list[CategoriaGlobalResponse]
+    total: int
+
+
 class ProveedorGlobalBase(BaseModel):
     codigo: Optional[str] = Field(default=None, max_length=50)
     nombre: str = Field(min_length=1, max_length=160)
@@ -123,6 +128,11 @@ class CatalogoProductoResponse(CatalogoProductoBase):
 
     class Config:
         from_attributes = True
+
+
+class CatalogoProductoListResponse(BaseModel):
+    items: list[CatalogoProductoResponse]
+    total: int
 
 
 class CatalogoTraerRequest(BaseModel):

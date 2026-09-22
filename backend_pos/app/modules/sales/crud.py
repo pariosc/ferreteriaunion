@@ -8,16 +8,58 @@ from app.modules.sales import models, schemas
 from app.modules.inventory.models import Almacen, Stock, MovimientoStock, Sucursal, Lote, LoteItem, ProductoComponenteVenta, ProductoPresentacion, SucursalProducto, SucursalPresentacionPrecio
 from app.modules.inventory import crud as inventory_crud
 from app.modules.config.models import ConfiguracionSistema
-from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado
+from app.modules.interadmin.reservas import reservas_activas_por_lote_item, stock_reservado, stock_reservado_pos_session_producto
 from app.core.scope import is_admin
 from app.core.timezone import utc_now
 
 
-def _consumir_lotes_fifo(db, producto_id: UUID, almacen_id: UUID, cantidad_requerida: Decimal, producto_id_str: str = "") -> list[dict]:
+def _consumir_lotes_fifo(
+    db,
+    producto_id: UUID,
+    almacen_id: UUID,
+    cantidad_requerida: Decimal,
+    producto_id_str: str = "",
+    reservas_session_id: UUID | None = None,
+) -> list[dict]:
     """
     Consume stock from oldest active lote items (FIFO), respecting interadmin reservations.
     Returns [{lote_item_id, cantidad, costo_unitario}].
     """
+    if reservas_session_id:
+        reservas = db.query(models.PosSessionReserva).join(
+            LoteItem, LoteItem.id == models.PosSessionReserva.lote_item_id
+        ).join(
+            Lote, Lote.id == LoteItem.lote_id
+        ).filter(
+            models.PosSessionReserva.session_id == reservas_session_id,
+            models.PosSessionReserva.estado == "reservada",
+            models.PosSessionReserva.expira_en > utc_now(),
+            LoteItem.producto_id == producto_id,
+            Lote.almacen_id == almacen_id,
+        ).order_by(Lote.creado_en.asc(), LoteItem.id.asc()).with_for_update().all()
+        required = Decimal(str(cantidad_requerida))
+        consumido = []
+        for reserva in reservas:
+            if required <= 0:
+                break
+            pendiente = Decimal(str(reserva.cantidad_reservada)) - Decimal(str(reserva.cantidad_consumida or 0))
+            if pendiente <= 0:
+                continue
+            tomar = min(required, pendiente)
+            reserva.cantidad_consumida = Decimal(str(reserva.cantidad_consumida or 0)) + tomar
+            if reserva.cantidad_consumida >= reserva.cantidad_reservada:
+                reserva.estado = "consumida"
+            reserva.actualizado_en = utc_now()
+            consumido.append({
+                "lote_item_id": reserva.lote_item_id,
+                "cantidad": tomar,
+                "costo_unitario": reserva.costo_unitario_snapshot,
+            })
+            required -= tomar
+        if required > 0:
+            raise HTTPException(status_code=409, detail=f"La reserva de stock para '{producto_id_str or producto_id}' ya no está completa")
+        return consumido
+
     from app.modules.interadmin.reservas import reservas_activas_por_lote_item as _reservas_por_lote
     items = db.query(LoteItem).join(Lote).filter(
         LoteItem.producto_id == producto_id,
@@ -418,6 +460,10 @@ def crear_venta(
     commit: bool = True,
     venta_original_id: UUID = None,
     credito_aplicado: Decimal = None,
+    cajero_id: UUID | None = None,
+    sesion_caja_id: UUID | None = None,
+    validar_minimo: bool | None = None,
+    reservas_session_id: UUID | None = None,
 ) -> models.Venta:
     """Crea una venta con protección contra race conditions en stock y link a caja activa.
 
@@ -427,12 +473,15 @@ def crear_venta(
     lo tanto no pasa por la validación de DESCUENTO_MAXIMO_PORCENTAJE).
     """
 
-    # Buscar sesión de caja abierta del usuario actual para la sucursal
-    sesion = db.query(models.SesionCaja).filter(
+    cajero_id = cajero_id or usuario_id
+    query_sesion = db.query(models.SesionCaja).filter(
         models.SesionCaja.sucursal_id == venta.sucursal_id,
-        models.SesionCaja.usuario_id == usuario_id,
+        models.SesionCaja.usuario_id == cajero_id,
         models.SesionCaja.estado == "abierta"
-    ).first()
+    )
+    if sesion_caja_id:
+        query_sesion = query_sesion.filter(models.SesionCaja.id == sesion_caja_id)
+    sesion = query_sesion.with_for_update().first()
 
     if not sesion:
         raise HTTPException(
@@ -473,12 +522,15 @@ def crear_venta(
             detail="El almacén seleccionado no pertenece a la sucursal de la venta o está inactivo"
         )
 
+    vendedor = db.query(models.Usuario).filter(models.Usuario.id == usuario_id).first()
+    if not vendedor:
+        raise HTTPException(status_code=404, detail="Vendedor no encontrado")
     detalles_autoritativos = _expandir_componentes_venta(db, venta.detalles)
     detalles_autoritativos, total_bruto = _preparar_detalles_autoritativos(
         db,
         detalles_autoritativos,
         venta.sucursal_id,
-        validar_minimo=not is_admin(sesion.usuario),
+        validar_minimo=(not is_admin(vendedor)) if validar_minimo is None else validar_minimo,
     )
     descuento = Decimal(str(venta.descuento or 0)).quantize(Decimal("0.01"))
     if descuento < 0:
@@ -527,6 +579,7 @@ def crear_venta(
     db_venta = models.Venta(
         numero_nota=numero,
         usuario_id=usuario_id,
+        cobrado_por_id=cajero_id,
         sucursal_id=venta.sucursal_id,
         almacen_id=almacen_id,
         cliente_id=venta.cliente_id,
@@ -572,13 +625,16 @@ def crear_venta(
 
             identificador = f"{producto.codigo} - {producto.nombre}" if producto else str(detalle.producto_id)
             reservado = stock_reservado(db, detalle.producto_id, almacen_id)
-            disponible = Decimal(str(stock.cantidad if stock else 0)) - reservado
+            reserva_propia = (
+                stock_reservado_pos_session_producto(db, reservas_session_id, detalle.producto_id, almacen_id)
+                if reservas_session_id else Decimal("0")
+            )
+            disponible = Decimal(str(stock.cantidad if stock else 0)) - reservado + reserva_propia
 
             if disponible < cantidad_stock:
-                db.rollback()
                 raise HTTPException(
-                    status_code=400,
-                    detail=f"Stock insuficiente para '{identificador}': disponible Bs {disponible.quantize(Decimal('0.01'))}"
+                    status_code=409,
+                    detail=f"Stock insuficiente para '{identificador}': disponible {disponible.quantize(Decimal('0.000001'))}"
                 )
 
             stock_antes = Decimal(str(stock.cantidad))
@@ -588,7 +644,7 @@ def crear_venta(
 
             # Consumir de lotes FIFO y calcular costo real ponderado
             lotes_consumidos = _consumir_lotes_fifo(
-                db, detalle.producto_id, almacen_id, cantidad_stock, identificador
+                db, detalle.producto_id, almacen_id, cantidad_stock, identificador, reservas_session_id
             )
 
             if lotes_consumidos:
@@ -643,14 +699,17 @@ def crear_venta(
             precio_venta=detalle.precio_unitario,
             stock_antes=stock_antes,
             stock_despues=stock_despues,
-            usuario_id=usuario_id,
+            usuario_id=cajero_id,
             nota=f"Venta POS #{numero}",
             numero_operacion=f"VTA-{numero}"
         )
         db.add(movimiento)
 
-    db.commit()
-    db.refresh(db_venta)
+    if commit:
+        db.commit()
+        db.refresh(db_venta)
+    else:
+        db.flush()
     return db_venta
 
 def get_venta_by_numero_nota(db: Session, numero_nota: int) -> models.Venta | None:

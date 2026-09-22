@@ -19,11 +19,13 @@ import { AuthService } from '../../services/auth.service';
 import { FilterPersistenceService } from '../../services/filter-persistence.service';
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { PosSession, PosSessionService } from '../../services/pos-session.service';
+import { CajeroService, OrdenCobro } from '../../services/cajero.service';
 import { SyncStatusService } from '../../services/sync-status.service';
 import { WebSocketService } from '../../services/websocket.service';
 import { BarcodeScannerSession, listScannerCameras, refocusScannerCamera, startBarcodeScanner } from '../../utils/barcode-camera';
 import { ScannerWedgeService } from '../../services/scanner-wedge.service';
 import { getErrorMessage } from '../../utils/http-error';
+import { normalizarTexto } from '../../utils/normalizar-texto';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { forkJoin, Subscription, of } from 'rxjs';
@@ -638,16 +640,27 @@ export interface OrdenEnEspera {
         Imprimir cotización
       </button>
 
-      <!-- Botón cobrar -->
-      <button class="cobrar-btn"
+      <!-- Cobro directo: solo administradores y vendedores-cajeros -->
+      <button class="cobrar-btn" *ngIf="canCobrarDirecto()"
         [disabled]="!canVender() || carrito.length === 0"
         (click)="abrirCobrarModal()">
         <mat-icon>point_of_sale</mat-icon>
         COBRAR Bs {{ total | number:'1.2-2' }}
       </button>
 
+      <!-- El vendedor normal prepara la nota; el dinero lo recibe Caja. -->
+      <button class="cobrar-btn enviar-caja-btn" *ngIf="canEnviarCaja()"
+        [disabled]="!canVender() || carrito.length === 0 || syncingCart || !!correccionVentaId || !!intercambioVentaId"
+        (click)="enviarACaja()">
+        <mat-icon>send</mat-icon>
+        ENVIAR A CAJA · Bs {{ total | number:'1.2-2' }}
+      </button>
+
       <!-- Guardar/cargar proformas permanentes -->
       <div class="ordenes-row">
+        <button class="cargar-btn" *ngIf="canEnviarCaja()" (click)="abrirMisNotasCaja()">
+          <mat-icon>receipt_long</mat-icon> Mis notas en caja
+        </button>
         <button class="cargar-btn" (click)="abrirOrdenesModal()" [matBadge]="ordenesCount" matBadgeColor="warn" matBadgeSize="small" [matBadgeHidden]="ordenesCount === 0">
           <mat-icon>list_alt</mat-icon> Cargar proforma
         </button>
@@ -789,6 +802,36 @@ export interface OrdenEnEspera {
         <mat-icon>download</mat-icon>
         Traer carrito compartido
       </button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ SEGUIMIENTO DE NOTAS EN CAJA ═══ -->
+<div class="modal-overlay" *ngIf="showMisNotasCaja" (click)="showMisNotasCaja = false">
+  <div class="mis-notas-modal" (click)="$event.stopPropagation()">
+    <header>
+      <div><h3>Mis notas en caja</h3><p>Entrega el producto solo cuando figure como cobrada.</p></div>
+      <button type="button" (click)="showMisNotasCaja = false" aria-label="Cerrar"><mat-icon>close</mat-icon></button>
+    </header>
+    <div class="mis-notas-toolbar">
+      <span>{{ misNotasCaja.length }} notas recientes</span>
+      <button type="button" (click)="cargarMisNotasCaja()" [disabled]="cargandoMisNotasCaja"><mat-icon>refresh</mat-icon> Actualizar</button>
+    </div>
+    <div class="mis-notas-lista">
+      <p *ngIf="!cargandoMisNotasCaja && misNotasCaja.length === 0">Aún no enviaste notas a caja.</p>
+      <article *ngFor="let orden of misNotasCaja" class="mis-notas-fila">
+        <div>
+          <strong>Caja {{ orden.codigo_cobro }}</strong>
+          <span [class.orden-cobrada]="orden.estado === 'cobrada'">{{ etiquetaEstadoCaja(orden.estado) }}</span>
+          <small>{{ orden.enviado_caja_en | date:'short' }} · {{ orden.cliente_nombre || 'Consumidor final' }}</small>
+          <small *ngIf="orden.motivo_rechazo">Motivo: {{ orden.motivo_rechazo }}</small>
+        </div>
+        <div class="mis-notas-acciones">
+          <strong>Bs {{ orden.total | number:'1.2-2' }}</strong>
+          <button type="button" *ngIf="orden.estado === 'pendiente_cobro'" [disabled]="cancelandoNotaCaja === orden.id" (click)="cancelarMiNotaCaja(orden)">Cancelar</button>
+          <button type="button" *ngIf="orden.estado === 'rechazada'" (click)="recuperarNotaRechazada(orden)"><mat-icon>restore</mat-icon> Cargar al carrito</button>
+        </div>
+      </article>
     </div>
   </div>
 </div>
@@ -1127,6 +1170,7 @@ export interface OrdenEnEspera {
 export class VentaRapida implements AfterViewInit, OnDestroy {
   private ventasService = inject(VentasService);
   private posSessionService = inject(PosSessionService);
+  private cajeroService = inject(CajeroService);
   private inventarioService = inject(InventarioService);
   private syncStatus = inject(SyncStatusService);
   private dialog = inject(MatDialog);
@@ -1155,9 +1199,21 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   private posSessionSubs: Subscription[] = [];
   private syncRefreshSub: Subscription | null = null;
   private wsSubs: Subscription[] = [];
+  showMisNotasCaja = false;
+  cargandoMisNotasCaja = false;
+  cancelandoNotaCaja: string | null = null;
+  misNotasCaja: OrdenCobro[] = [];
   private clienteSearchSub: Subscription | null = null;
   private liveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   canVender(): boolean { return true; }
+
+  canCobrarDirecto(): boolean {
+    return this.authService.canModuleAction(['cajero', 'caja'], 'caja_cobrar');
+  }
+
+  canEnviarCaja(): boolean {
+    return this.authService.canModuleAction('ventas', 'ventas_enviar_caja');
+  }
 
   private carritoStorageKey(): string { return 'pos_carrito'; }
 
@@ -1651,6 +1707,10 @@ productos = signal<Producto[]>([]);
       this.ws.on('orden_espera_creada').subscribe(() => this.refreshOrdenesLive()),
       this.ws.on('orden_espera_enviada').subscribe(() => this.refreshOrdenesLive()),
       this.ws.on('orden_espera_eliminada').subscribe(() => this.refreshOrdenesLive()),
+      this.ws.on('orden_cobro_cobrada').subscribe(message => this.onOrdenCobroActualizada(message.data, 'cobrada')),
+      this.ws.on('orden_cobro_rechazada').subscribe(message => this.onOrdenCobroActualizada(message.data, 'rechazada')),
+      this.ws.on('orden_cobro_cancelada').subscribe(message => this.onOrdenCobroActualizada(message.data, 'cancelada')),
+      this.ws.on('orden_cobro_vencida').subscribe(message => this.onOrdenCobroActualizada(message.data, 'vencida')),
       this.ws.on('venta_creada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('venta_anulada').subscribe(() => this.refreshCatalogoLive()),
       this.ws.on('stock_actualizado').subscribe(() => this.refreshCatalogoLive()),
@@ -1675,6 +1735,113 @@ productos = signal<Producto[]>([]);
       onScan: code => this._buscarPorBarcodeScanner(code),
     });
     this._crearSesionScannerRemoto();
+  }
+
+  private onOrdenCobroActualizada(data: any, estado: string) {
+    const usuarioId = this.authService.getUser()?.id;
+    if (!usuarioId || data?.vendedor_id !== usuarioId) return;
+    const codigo = data?.codigo_cobro ? ` #${data.codigo_cobro}` : '';
+    const mensajes: Record<string, string> = {
+      cobrada: `Nota${codigo} cobrada. Ya puede entregar el producto`,
+      rechazada: `Nota${codigo} devuelta por Caja`,
+      cancelada: `Nota${codigo} cancelada`,
+      vencida: `La reserva de la nota${codigo} venció`,
+    };
+    this.mostrarToast(mensajes[estado] || `Nota${codigo} actualizada`, estado === 'cobrada' ? 'check_circle' : 'warning');
+    if (this.showMisNotasCaja) this.cargarMisNotasCaja();
+    this.refreshCatalogoLive();
+  }
+
+  abrirMisNotasCaja() {
+    this.showMisNotasCaja = true;
+    this.cargarMisNotasCaja();
+  }
+
+  cargarMisNotasCaja() {
+    if (this.cargandoMisNotasCaja) return;
+    this.cargandoMisNotasCaja = true;
+    this.cajeroService.mias().subscribe({
+      next: notas => {
+        this.misNotasCaja = notas;
+        this.cargandoMisNotasCaja = false;
+      },
+      error: err => {
+        this.cargandoMisNotasCaja = false;
+        this.mostrarToast(getErrorMessage(err, 'No se pudieron consultar las notas'), 'error');
+      },
+    });
+  }
+
+  etiquetaEstadoCaja(estado: OrdenCobro['estado']): string {
+    return ({
+      pendiente_cobro: 'Pendiente de cobro', en_cobro: 'En atención',
+      cobrada: 'Cobrada · se puede entregar', rechazada: 'Devuelta por Caja',
+      cancelada: 'Cancelada', vencida: 'Reserva vencida',
+    })[estado];
+  }
+
+  recuperarNotaRechazada(orden: OrdenCobro) {
+    if (orden.estado !== 'rechazada') return;
+
+    let omitidos = 0;
+    const items: CarritoItem[] = [];
+    for (const item of orden.items) {
+      const producto = this.productos().find(p => p.id === item.producto_id);
+      if (!producto) { omitidos++; continue; }
+      items.push({
+        producto,
+        cantidad: item.cantidad,
+        subtotal: item.subtotal,
+        precioUnitario: item.precio_unitario,
+        costoUnitario: producto.costo || 0,
+        nota_adicional: item.nota_adicional,
+      });
+    }
+
+    this.carrito = this.ensureLineIds(items);
+
+    if (orden.cliente_id) {
+      const found = this.clientes().find(c => c.id === orden.cliente_id);
+      this.clienteSeleccionado = found || { id: orden.cliente_id, nombre_completo: orden.cliente_nombre || '' };
+    } else {
+      this.clienteSeleccionado = null;
+    }
+
+    this.descuento = orden.descuento;
+    this.descuentoTipo = orden.descuento_tipo as 'bs' | '%';
+    this.sincronizarDescuentoInput();
+
+    this.showMisNotasCaja = false;
+    this.mostrarToast(
+      omitidos > 0 ? `Nota cargada, ${omitidos} producto(s) ya no disponibles fueron omitidos` : 'Nota cargada al carrito',
+      omitidos > 0 ? 'warning' : 'check_circle'
+    );
+    this.openMobileCart();
+    this.guardarEstadoCarrito();
+    this.reemplazarPosSessionConCarritoActual('Nota rechazada recuperada');
+  }
+
+  cancelarMiNotaCaja(orden: OrdenCobro) {
+    if (orden.estado !== 'pendiente_cobro' || this.cancelandoNotaCaja) return;
+    this.dialog.open(ConfirmDialog, {
+      width: '420px',
+      data: { title: 'Cancelar nota en caja', message: `¿Cancelar la nota #${orden.codigo_cobro} y liberar sus productos?`, confirmText: 'Cancelar nota', icon: 'warning' },
+    }).afterClosed().subscribe(confirmed => {
+      if (!confirmed) return;
+      this.cancelandoNotaCaja = orden.id;
+      this.cajeroService.cancelar(orden).subscribe({
+        next: () => {
+          this.cancelandoNotaCaja = null;
+          this.cargarMisNotasCaja();
+          this.refreshCatalogoLive();
+        },
+        error: err => {
+          this.cancelandoNotaCaja = null;
+          this.mostrarToast(getErrorMessage(err, 'No se pudo cancelar la nota'), 'error');
+          this.cargarMisNotasCaja();
+        },
+      });
+    });
   }
 
   ngOnDestroy() {
@@ -2430,14 +2597,14 @@ return {
       }
       lista = lista.filter(p => !!p.categoria_id && ids.has(p.categoria_id));
     }
-    const b = this.busqueda.trim().toLowerCase();
+    const b = normalizarTexto(this.busqueda.trim());
     if (b) {
       lista = lista
         .filter(p =>
-          p.nombre.toLowerCase().includes(b) ||
-          p.codigo.toLowerCase().includes(b) ||
-          (p.codigo_barras || '').toLowerCase().includes(b) ||
-          (p.marca || '').toLowerCase().includes(b)
+          normalizarTexto(p.nombre).includes(b) ||
+          normalizarTexto(p.codigo).includes(b) ||
+          normalizarTexto(p.codigo_barras).includes(b) ||
+          normalizarTexto(p.marca).includes(b)
         )
         // Ordenar por relevancia: código/barras exacto primero, luego prefijos,
         // luego coincidencia dentro del nombre. Así productosFiltrados[0] es
@@ -2453,10 +2620,10 @@ return {
   }
 
   private puntajeRelevancia(p: Producto, b: string): number {
-    const cod = (p.codigo || '').toLowerCase();
-    const bar = (p.codigo_barras || '').toLowerCase();
-    const nom = (p.nombre || '').toLowerCase();
-    const marca = (p.marca || '').toLowerCase();
+    const cod = normalizarTexto(p.codigo);
+    const bar = normalizarTexto(p.codigo_barras);
+    const nom = normalizarTexto(p.nombre);
+    const marca = normalizarTexto(p.marca);
     if (cod === b || bar === b) return 0;
     if (cod.startsWith(b) || bar.startsWith(b)) return 1;
     if (nom.startsWith(b)) return 2;
@@ -3423,6 +3590,10 @@ return {
   }
 
   abrirCobrarModal() {
+    if (!this.canCobrarDirecto()) {
+      this.mostrarToast('Este usuario no está autorizado para manejar dinero', 'error');
+      return;
+    }
     if (this.carrito.length === 0) return;
     if (this.pagos.length === 0 && this.total > 0) {
       // Comodidad: precarga efectivo por el total completo, como antes —
@@ -3432,6 +3603,57 @@ return {
       this.montoRecibido = this.total;
     }
     this.showCobrarModal = true;
+  }
+
+  enviarACaja() {
+    if (!this.canEnviarCaja() || !this.posSession || this.carrito.length === 0) return;
+    if (this.correccionVentaId || this.intercambioVentaId) {
+      this.mostrarToast('Las correcciones e intercambios no se envían a la cola de cobros', 'warning');
+      return;
+    }
+    this.dialog.open(ConfirmDialog, {
+      width: '460px',
+      data: {
+        title: 'Enviar nota a caja',
+        message: `Se reservarán los productos durante 30 minutos.\nTotal: Bs ${this.total.toFixed(2)}\nEl cajero registrará el medio de pago.`,
+        confirmText: 'Enviar a caja',
+        icon: 'send'
+      }
+    }).afterClosed().subscribe(confirmed => {
+      if (confirmed) this.ejecutarEnviarACaja();
+    });
+  }
+
+  private ejecutarEnviarACaja() {
+    if (!this.posSession) return;
+    const session = this.posSession;
+    this.syncingCart = true;
+    this.posSessionService.replace(session.id, {
+      cliente_id: this.clienteSeleccionado?.id || null,
+      metodo_pago: 'efectivo',
+      descuento: this.descuento,
+      descuento_tipo: this.descuentoTipo,
+      version: session.version,
+      items: this.carrito.map(item => this.posItemPayload(item)),
+    } as any).pipe(
+      switchMap(actualizada => this.posSessionService.sendToCashier(actualizada.id, actualizada.version))
+    ).subscribe({
+      next: orden => {
+        this.syncingCart = false;
+        this.filterPersistence.clear(this.carritoStorageKey());
+        this.posSession = null;
+        this.resetVenta(false);
+        this.numeroOrden = orden.codigo_cobro || '';
+        this.mostrarToast(`Código de caja ${orden.codigo_cobro} · nota enviada`, 'check_circle');
+        this.recargarPosSession();
+        this.focusSearchInput(150);
+      },
+      error: err => {
+        this.syncingCart = false;
+        this.mostrarToast(getErrorMessage(err, 'No se pudo enviar la nota a caja'), 'error');
+        if (err?.status === 409) this.recargarPosSession();
+      },
+    });
   }
 
   confirmarCobro() {

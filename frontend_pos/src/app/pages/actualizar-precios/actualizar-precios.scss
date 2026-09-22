@@ -159,6 +159,54 @@ button { cursor: pointer; }
   box-shadow: var(--fu-shadow-sm);
 }
 
+.groups-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 9px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--price-border);
+  background: var(--price-surface);
+}
+
+.grupo-field { flex: 0 1 240px; }
+
+.btn-grupo-guardar {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--price-accent);
+  border-radius: 9px;
+  color: var(--price-on-accent);
+  background: var(--price-accent);
+  font-size: .8rem;
+  font-weight: 750;
+  white-space: nowrap;
+
+  mat-icon { width: 19px; height: 19px; font-size: 19px; }
+  &:hover:not(:disabled) { background: var(--price-accent-dark); }
+  &:disabled { cursor: not-allowed; opacity: .55; border-color: var(--price-border); background: var(--price-surface-hover); color: var(--price-muted); }
+}
+
+.grupo-activo-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--price-info) 45%, var(--price-border));
+  border-radius: 8px;
+  background: var(--price-info-soft);
+  color: var(--price-text-secondary);
+  font-size: .74rem;
+
+  mat-icon:first-child { width: 16px; height: 16px; font-size: 16px; color: var(--price-info); flex-shrink: 0; }
+  button { display: grid; place-items: center; margin-left: 4px; padding: 2px; border: 0; border-radius: 6px; color: var(--price-muted); background: transparent; }
+  button:hover { color: var(--price-danger, #d32f2f); }
+  button mat-icon { width: 16px; height: 16px; font-size: 16px; }
+}
+
 .filters-bar {
   display: flex;
   align-items: flex-end;
@@ -238,12 +286,53 @@ button { cursor: pointer; }
   align-items: center;
   gap: 9px;
   min-width: 0;
+  flex-wrap: wrap;
 
   > span { display: grid; place-items: center; width: 33px; height: 33px; flex: 0 0 33px; border-radius: 9px; color: var(--price-info); background: var(--price-info-soft); }
   mat-icon { width: 18px; height: 18px; font-size: 18px; }
-  > div { display: flex; min-width: 0; flex-direction: column; }
+  > div { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; }
   strong { font-size: .78rem; }
   small { margin-top: 2px; color: var(--price-muted); font-size: .64rem; }
+}
+
+.modo-ajuste-row {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: -2px 0 1px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--price-border);
+
+  > span:first-child { color: var(--price-muted); font-size: .68rem; font-weight: 750; letter-spacing: .04em; text-transform: uppercase; }
+}
+
+.modo-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--price-border);
+  border-radius: 10px;
+  background: var(--price-surface);
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 13px;
+    border: 0;
+    border-radius: 8px;
+    color: var(--price-muted);
+    background: transparent;
+    font-size: .76rem;
+    font-weight: 750;
+    white-space: nowrap;
+
+    mat-icon { width: 16px; height: 16px; font-size: 16px; }
+    &.active { color: var(--price-on-accent); background: var(--price-accent); }
+  }
 }
 
 .cost-rule {
@@ -760,10 +849,17 @@ button { cursor: pointer; }
   .kpi-grid { grid-template-columns: repeat(2, 1fr); }
   .kpi-card { padding: 10px; }
   .workspace-card { border-radius: 11px; }
+  .groups-bar { padding: 10px; }
+  .grupo-field { width: 100%; flex: 1 1 100%; }
+  .btn-grupo-guardar { width: 100%; justify-content: center; }
+  .grupo-activo-note { width: 100%; }
   .filters-bar { padding: 10px; }
   .filter-field { width: calc(50% - 5px); max-width: none; }
   .result-count { width: 100%; }
   .cost-rules-panel { grid-template-columns: 1fr; padding: 10px; }
+  .modo-ajuste-row { flex-wrap: wrap; }
+  .modo-toggle { width: 100%; }
+  .modo-toggle button { flex: 1; justify-content: center; height: 38px; }
   .cost-rules-title { grid-column: auto; }
   .cost-rules-actions { grid-column: auto; flex-direction: column; }
   .rounding-select { width: 100%; }

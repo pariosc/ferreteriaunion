@@ -37,6 +37,14 @@ export interface CuentaAdminConDuenoCreate {
   codigo: string;
   esta_activo: boolean;
   dueno: DuenoCuentaCreate;
+  clave_propietario?: string;
+}
+
+export interface EstadoLicencia {
+  max_cuentas: number;
+  cuentas_registradas: number;
+  requiere_clave: boolean;
+  clave_configurada: boolean;
 }
 
 export interface CuentaAdminConDuenoResponse {
@@ -141,7 +149,11 @@ export class SuperadminService {
     );
   }
 
-  createCuentaAdmin(data: { nombre: string; codigo: string; esta_activo: boolean }): Observable<CuentaAdminResumen> {
+  getLicencia(): Observable<EstadoLicencia> {
+    return this.http.get<EstadoLicencia>(`${this.apiUrl}/licencia`);
+  }
+
+  createCuentaAdmin(data: { nombre: string; codigo: string; esta_activo: boolean; clave_propietario?: string }): Observable<CuentaAdminResumen> {
     return this.http.post<CuentaAdminResumen>(`${this.apiUrl}/cuentas-admin`, data).pipe(tap(() => this.clearOverviewCache()));
   }
 
@@ -167,9 +179,22 @@ export class SuperadminService {
     return this.http.put<CuentaAdminResumen>(`${this.apiUrl}/cuentas-admin/${id}`, data).pipe(tap(() => this.clearOverviewCache()));
   }
 
-  getCatalogoProductos(incluirInactivos = true): Observable<CatalogoProductoGlobal[]> {
-    const params = new HttpParams().set('limit', '500').set('incluir_inactivos', String(incluirInactivos));
-    return this.http.get<CatalogoProductoGlobal[]>('/catalog/productos', { params });
+  getCatalogoProductos(opts: {
+    skip?: number;
+    limit?: number;
+    q?: string;
+    categoriaGlobalId?: string | null;
+    proveedorGlobalId?: string | null;
+    incluirInactivos?: boolean;
+  } = {}): Observable<{ items: CatalogoProductoGlobal[]; total: number }> {
+    let params = new HttpParams()
+      .set('skip', String(opts.skip ?? 0))
+      .set('limit', String(opts.limit ?? 100))
+      .set('incluir_inactivos', String(opts.incluirInactivos ?? true));
+    if (opts.q?.trim()) params = params.set('q', opts.q.trim());
+    if (opts.categoriaGlobalId) params = params.set('categoria_global_id', opts.categoriaGlobalId);
+    if (opts.proveedorGlobalId) params = params.set('proveedor_global_id', opts.proveedorGlobalId);
+    return this.http.get<{ items: CatalogoProductoGlobal[]; total: number }>('/catalog/productos', { params });
   }
 
   createCatalogoProducto(data: Partial<CatalogoProductoGlobal>): Observable<CatalogoProductoGlobal> {
@@ -191,8 +216,17 @@ export class SuperadminService {
     return this.http.post<any>('/catalog/productos/importar', form);
   }
 
-  getCategoriasGlobales(incluirInactivas = false): Observable<CategoriaGlobal[]> {
-    return this.http.get<CategoriaGlobal[]>('/catalog/categorias-globales', { params: { incluir_inactivas: incluirInactivas } });
+  getCategoriasGlobales(opts: { skip?: number; limit?: number; q?: string; incluirInactivas?: boolean } = {}): Observable<{ items: CategoriaGlobal[]; total: number }> {
+    let params = new HttpParams()
+      .set('skip', String(opts.skip ?? 0))
+      .set('limit', String(opts.limit ?? 100))
+      .set('incluir_inactivas', String(opts.incluirInactivas ?? false));
+    if (opts.q?.trim()) params = params.set('q', opts.q.trim());
+    return this.http.get<{ items: CategoriaGlobal[]; total: number }>('/catalog/categorias-globales', { params });
+  }
+
+  getTodasCategoriasGlobales(incluirInactivas = false): Observable<CategoriaGlobal[]> {
+    return this.getCategoriasGlobales({ limit: 500, incluirInactivas }).pipe(map(r => r.items));
   }
 
   createCategoriaGlobal(data: Partial<CategoriaGlobal>): Observable<CategoriaGlobal> {

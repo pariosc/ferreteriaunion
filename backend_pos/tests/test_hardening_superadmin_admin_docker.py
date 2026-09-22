@@ -367,6 +367,12 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
                 "telefono": "70000000",
             },
         }
+        licencia = self.client.get("/superadmin/licencia", headers=self.h_super).json()
+        if licencia["requiere_clave"]:
+            clave = os.getenv("TEST_CLAVE_PROPIETARIO")
+            if not clave:
+                self.skipTest("El servidor de QA ya está en el tope de cuentas: definir TEST_CLAVE_PROPIETARIO o subir MAX_CUENTAS_ADMIN")
+            payload["clave_propietario"] = clave
         creado = self.client.post("/superadmin/cuentas-admin/con-dueno", headers=self.h_super, json=payload)
         self.assertEqual(creado.status_code, 201, creado.text)
         data = creado.json()
@@ -390,6 +396,34 @@ class HardeningSuperadminAdminTests(unittest.TestCase):
         self.db.expire_all()
         self.assertIsNone(self.db.query(CuentaAdmin).filter(CuentaAdmin.codigo == payload_duplicado["codigo"]).first())
         self.summary["J"] = "cuenta+dueño 201, clave temporal obliga cambio; colisión revierte cuenta completa"
+
+    def test_j2_tope_de_cuentas_exige_clave_del_propietario(self):
+        licencia = self.client.get("/superadmin/licencia", headers=self.h_super)
+        self.assertEqual(licencia.status_code, 200, licencia.text)
+        estado = licencia.json()
+        self.assertEqual(set(estado), {"max_cuentas", "cuentas_registradas", "requiere_clave", "clave_configurada"})
+        # Un admin de cuenta no puede consultar la licencia ni crear cuentas.
+        self.assertEqual(self.client.get("/superadmin/licencia", headers=self.h_admin).status_code, 403)
+        if not estado["requiere_clave"]:
+            self.skipTest("El servidor de QA todavía tiene cupo: no se puede probar el bloqueo")
+        codigo = f"{self.prefix}_ctope".lower()
+        base = {"nombre": f"{self.prefix} Cuenta tope", "codigo": codigo, "esta_activo": True}
+        # Sin clave y con clave incorrecta: 403 y no queda ninguna cuenta creada.
+        for extra in ({}, {"clave_propietario": "clave-incorrecta-qa"}):
+            r = self.client.post("/superadmin/cuentas-admin", headers=self.h_super, json={**base, **extra})
+            self.assertIn(r.status_code, (403, 429), r.text)
+        self.db.expire_all()
+        self.assertIsNone(self.db.query(CuentaAdmin).filter(CuentaAdmin.codigo == codigo).first())
+        con_dueno = {**base, "dueno": {
+            "nombre_usuario": f"{self.prefix}_tope",
+            "nombre_completo": "Dueño Tope",
+            "correo": f"{self.prefix}_tope@example.test",
+        }}
+        r = self.client.post("/superadmin/cuentas-admin/con-dueno", headers=self.h_super, json=con_dueno)
+        self.assertIn(r.status_code, (403, 429), r.text)
+        self.db.expire_all()
+        self.assertIsNone(self.db.query(CuentaAdmin).filter(CuentaAdmin.codigo == codigo).first())
+        self.summary["J2"] = "en el tope, crear cuenta sin clave o con clave mala -> 403 y no se crea nada"
 
     def test_k_crear_dueno_para_cuenta_existente_sin_dueno(self):
         cuenta = CuentaAdmin(

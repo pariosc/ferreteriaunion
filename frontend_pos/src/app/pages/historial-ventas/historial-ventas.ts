@@ -256,6 +256,7 @@ ngOnInit() {
           if (params['period'] === 'week') this.setSemana();
           if (params['period'] === 'month') this.setMes();
           if (params['search']) this.busqueda = params['search'];
+          if (params['detalle_id']) this.verDetalle({ id: params['detalle_id'] });
           if (params['accion'] === 'devolucion' && params['venta_id'] && params['solicitud_id']) {
             this.solicitudEjecucionId = params['solicitud_id'];
             this.abrirDevolucionAutorizada(params['venta_id']);
@@ -797,7 +798,8 @@ imprimirTicket(venta: any) {
 <div class="fiscal-label">Recibo sin valor fiscal</div>
 <div class="nota-label">— ${this.escapeHtml(detalle.numero_nota)} —</div>
 <div class="info-row"><strong>Fecha:</strong><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-<div class="info-row"><strong>Atendido:</strong><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || '-')}</span></div>
+<div class="info-row"><strong>Vendedor:</strong><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || '-')}</span></div>
+${detalle.cobrado_por_id && detalle.cobrado_por_id !== detalle.usuario_id ? `<div class="info-row"><strong>Cajero:</strong><span>${this.escapeHtml(detalle.cajero_nombre_completo || detalle.cajero_nombre || '-')}</span></div>` : ''}
 ${detalle.cliente_nombre ? `<div class="info-row"><strong>Cliente:</strong><span>${this.escapeHtml(detalle.cliente_nombre)}</span></div>` : ''}
 ${detalle.cliente_nit ? `<div class="info-row"><strong>NIT:</strong><span>${this.escapeHtml(detalle.cliente_nit)}</span></div>` : ''}
 <div class="divider"></div>
@@ -877,7 +879,8 @@ ${items.map((i: any) => `
 <div class="doc-subtitle">N. ${this.escapeHtml(detalle.numero_nota)}${detalle.anulada ? ' — ANULADA' : ''}</div>
 <div class="meta-grid">
   <div class="meta-box"><label>Fecha y Hora</label><span>${new Date(detalle.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</span></div>
-  <div class="meta-box"><label>Atendido por</label><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema')}</span></div>
+  <div class="meta-box"><label>Vendedor</label><span>${this.escapeHtml(detalle.usuario_nombre_completo || detalle.usuario_nombre || 'Sistema')}</span></div>
+  ${detalle.cobrado_por_id && detalle.cobrado_por_id !== detalle.usuario_id ? `<div class="meta-box"><label>Cajero</label><span>${this.escapeHtml(detalle.cajero_nombre_completo || detalle.cajero_nombre || '-')}</span></div>` : ''}
   <div class="meta-box"><label>Metodo de Pago</label><span>${this.escapeHtml(this.formatMetodoPagoVenta(detalle))}</span></div>
 </div>
 ${detalle.cliente_nombre ? `

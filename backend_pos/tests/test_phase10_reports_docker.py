@@ -144,12 +144,12 @@ class Phase10ReportsDockerTests(unittest.TestCase):
         self.db.flush()
 
         venta_a = sales_models.Venta(
-            numero_nota=self._next_sale_number(), sucursal_id=self.sucursal_a.id, usuario_id=self.admin_a.id,
+            numero_nota=self._next_sale_number(), sucursal_id=self.sucursal_a.id, usuario_id=self.admin_a.id, cobrado_por_id=self.admin_a.id,
             almacen_id=self.almacen_a.id, cliente_id=self.cliente_a.id, total_bruto=Decimal("30"), total=Decimal("30"),
             metodo_pago="efectivo", anulada=False,
         )
         venta_b = sales_models.Venta(
-            numero_nota=self._next_sale_number(), sucursal_id=self.sucursal_b.id, usuario_id=self.admin_b.id,
+            numero_nota=self._next_sale_number(), sucursal_id=self.sucursal_b.id, usuario_id=self.admin_b.id, cobrado_por_id=self.admin_b.id,
             almacen_id=self.almacen_b.id, cliente_id=self.cliente_b.id, total_bruto=Decimal("70"), total=Decimal("70"),
             metodo_pago="efectivo", anulada=False,
         )

@@ -3393,6 +3393,7 @@ def listar_centro_precios(
     proveedor_id: UUID | None = None,
     marca: str | None = None,
     estado: str = "todos",
+    grupo_id: UUID | None = None,
     ordenar_por: str = "producto",
     orden: str = "asc",
     pagina: int = Query(1, ge=1),
@@ -3405,6 +3406,20 @@ def listar_centro_precios(
     if not sucursal:
         raise HTTPException(status_code=404, detail="Sucursal no encontrada")
     assert_sucursal_record_access(current_user, sucursal)
+
+    grupo_activo = None
+    presentacion_ids_grupo: list[UUID] | None = None
+    if grupo_id is not None:
+        grupo_activo = db.query(models.GrupoPrecio).filter(
+            models.GrupoPrecio.id == grupo_id, models.GrupoPrecio.cuenta_admin_id == sucursal.cuenta_admin_id
+        ).first()
+        if not grupo_activo:
+            raise HTTPException(status_code=404, detail="Grupo no encontrado")
+        presentacion_ids_grupo = [
+            row[0] for row in db.query(models.GrupoPrecioItem.presentacion_id).filter(
+                models.GrupoPrecioItem.grupo_id == grupo_activo.id
+            ).all()
+        ]
 
     query = db.query(
         models.Producto,
@@ -3432,34 +3447,40 @@ def listar_centro_precios(
         models.ProductoPresentacion.esta_activo == True,
         models.ProductoPresentacion.permite_venta == True,
     )
-    if categoria_id:
-        query = query.filter(models.Producto.categoria_id == categoria_id)
-    if proveedor_id:
-        query = query.filter(or_(
-            models.Producto.proveedor_id == proveedor_id,
-            models.Producto.proveedores_asignados.any(and_(
-                models.ProductoProveedor.proveedor_id == proveedor_id,
-                models.ProductoProveedor.esta_activo == True,
-            )),
-        ))
-    marca_filter = (marca or "").strip()
-    if marca_filter:
-        query = query.filter(or_(
-            models.Producto.marca.ilike(marca_filter),
-            models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(marca_filter)),
-        ))
-    search = (q or "").strip()
-    if search:
-        pattern = f"%{search}%"
-        query = query.filter(or_(
-            models.Producto.nombre.ilike(pattern),
-            models.Producto.codigo.ilike(pattern),
-            models.Producto.marca.ilike(pattern),
-            models.Producto.catalogo_producto.has(CatalogoProducto.nombre.ilike(pattern)),
-            models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(pattern)),
-            models.ProductoPresentacion.nombre.ilike(pattern),
-            models.ProductoPresentacion.codigo_barras.ilike(pattern),
-        ))
+    if grupo_activo is not None:
+        # Un grupo es una lista curada a propósito -- se ve completo, sin
+        # mezclarse con filtros de categoría/proveedor/marca/búsqueda/estado
+        # que podrían dejar fuera a algún miembro.
+        query = query.filter(models.ProductoPresentacion.id.in_(presentacion_ids_grupo or []))
+    else:
+        if categoria_id:
+            query = query.filter(models.Producto.categoria_id == categoria_id)
+        if proveedor_id:
+            query = query.filter(or_(
+                models.Producto.proveedor_id == proveedor_id,
+                models.Producto.proveedores_asignados.any(and_(
+                    models.ProductoProveedor.proveedor_id == proveedor_id,
+                    models.ProductoProveedor.esta_activo == True,
+                )),
+            ))
+        marca_filter = (marca or "").strip()
+        if marca_filter:
+            query = query.filter(or_(
+                models.Producto.marca.ilike(marca_filter),
+                models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(marca_filter)),
+            ))
+        search = (q or "").strip()
+        if search:
+            pattern = f"%{search}%"
+            query = query.filter(or_(
+                models.Producto.nombre.ilike(pattern),
+                models.Producto.codigo.ilike(pattern),
+                models.Producto.marca.ilike(pattern),
+                models.Producto.catalogo_producto.has(CatalogoProducto.nombre.ilike(pattern)),
+                models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(pattern)),
+                models.ProductoPresentacion.nombre.ilike(pattern),
+                models.ProductoPresentacion.codigo_barras.ilike(pattern),
+            ))
 
     resultados = query.all()
     costos_sucursal = _costos_vigentes_sucursal(
@@ -3568,7 +3589,7 @@ def listar_centro_precios(
     }
     if estado not in {"todos", *filtros_estado.keys()}:
         raise HTTPException(status_code=400, detail="Filtro de estado no válido")
-    if estado != "todos":
+    if estado != "todos" and grupo_activo is None:
         rows = [row for row in rows if filtros_estado[estado](row)]
 
     sort_keys = {
@@ -3581,7 +3602,9 @@ def listar_centro_precios(
         raise HTTPException(status_code=400, detail="Orden no válido")
     rows.sort(key=sort_keys[ordenar_por], reverse=orden.lower() == "desc")
     total_filtrado = len(rows)
-    inicio = (pagina - 1) * por_pagina
+    # Un grupo es una lista chica y curada a propósito -- se devuelve completo,
+    # sin paginar, para que "aplicar a todo el grupo" no deje afuera a nadie.
+    items = rows if grupo_activo is not None else rows[(pagina - 1) * por_pagina:(pagina - 1) * por_pagina + por_pagina]
     return {
         "sucursal": {"id": str(sucursal.id), "nombre": sucursal.nombre},
         "politica_sugerencia": {
@@ -3593,7 +3616,8 @@ def listar_centro_precios(
         "total": total_filtrado,
         "pagina": pagina,
         "por_pagina": por_pagina,
-        "items": rows[inicio:inicio + por_pagina],
+        "grupo_activo": {"id": str(grupo_activo.id), "nombre": grupo_activo.nombre} if grupo_activo is not None else None,
+        "items": items,
     }
 
 
@@ -3694,6 +3718,118 @@ def listar_lotes_centro_precios(
             "vigente": Decimal(str(item.cantidad_restante or 0)) > 0,
         } for item, lote, almacen, compra, proveedor in capas],
     }
+
+
+@router.get("/grupos-precio")
+def listar_grupos_precio(
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Grupos curados de presentaciones para aplicar un precio fijo a todas de
+    una vez (ej. "Sintéticos Monopol 0.9L") -- los filtros normales mezclan
+    tamaños/variantes y no pueden aislar un conjunto así."""
+    _require_perm(current_user, "inventario", "No autorizado: precios")
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    filas = (
+        db.query(models.GrupoPrecio, func.count(models.GrupoPrecioItem.id))
+        .outerjoin(models.GrupoPrecioItem, models.GrupoPrecioItem.grupo_id == models.GrupoPrecio.id)
+        .filter(models.GrupoPrecio.cuenta_admin_id == cuenta_admin_id)
+        .group_by(models.GrupoPrecio.id)
+        .order_by(models.GrupoPrecio.nombre.asc())
+        .all()
+    )
+    return [{
+        "id": str(grupo.id),
+        "nombre": grupo.nombre,
+        "total_items": int(total),
+        "creado_en": to_local_iso(grupo.creado_en),
+    } for grupo, total in filas]
+
+
+def _presentaciones_de_la_cuenta(db: Session, cuenta_admin_id, presentacion_ids: list[UUID]) -> list:
+    presentaciones = db.query(models.ProductoPresentacion).filter(
+        models.ProductoPresentacion.cuenta_admin_id == cuenta_admin_id,
+        models.ProductoPresentacion.id.in_(presentacion_ids),
+    ).all()
+    encontrados = {p.id for p in presentaciones}
+    faltantes = set(presentacion_ids) - encontrados
+    if faltantes:
+        raise HTTPException(status_code=400, detail="Alguna presentación seleccionada no pertenece a tu cuenta")
+    return presentaciones
+
+
+@router.post("/grupos-precio", status_code=status.HTTP_201_CREATED)
+def crear_grupo_precio(
+    data: schemas.GrupoPrecioRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_perm(current_user, "inventario", "No autorizado: precios")
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    nombre = data.nombre.strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="El nombre del grupo es obligatorio")
+    if not data.presentacion_ids:
+        raise HTTPException(status_code=400, detail="Selecciona al menos una presentación")
+    ids = list(dict.fromkeys(data.presentacion_ids))
+    _presentaciones_de_la_cuenta(db, cuenta_admin_id, ids)
+
+    grupo = models.GrupoPrecio(cuenta_admin_id=cuenta_admin_id, nombre=nombre)
+    db.add(grupo)
+    db.flush()
+    for presentacion_id in ids:
+        db.add(models.GrupoPrecioItem(grupo_id=grupo.id, presentacion_id=presentacion_id))
+    db.commit()
+    return {"id": str(grupo.id), "nombre": grupo.nombre, "total_items": len(ids), "creado_en": to_local_iso(grupo.creado_en)}
+
+
+@router.put("/grupos-precio/{grupo_id}")
+def actualizar_grupo_precio(
+    grupo_id: UUID,
+    data: schemas.GrupoPrecioUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_perm(current_user, "inventario", "No autorizado: precios")
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    grupo = db.query(models.GrupoPrecio).filter(
+        models.GrupoPrecio.id == grupo_id, models.GrupoPrecio.cuenta_admin_id == cuenta_admin_id
+    ).first()
+    if not grupo:
+        raise HTTPException(status_code=404, detail="Grupo no encontrado")
+    if data.nombre is not None:
+        nombre = data.nombre.strip()
+        if not nombre:
+            raise HTTPException(status_code=400, detail="El nombre del grupo es obligatorio")
+        grupo.nombre = nombre
+    if data.presentacion_ids is not None:
+        if not data.presentacion_ids:
+            raise HTTPException(status_code=400, detail="Selecciona al menos una presentación")
+        ids = list(dict.fromkeys(data.presentacion_ids))
+        _presentaciones_de_la_cuenta(db, cuenta_admin_id, ids)
+        db.query(models.GrupoPrecioItem).filter(models.GrupoPrecioItem.grupo_id == grupo.id).delete()
+        for presentacion_id in ids:
+            db.add(models.GrupoPrecioItem(grupo_id=grupo.id, presentacion_id=presentacion_id))
+    db.commit()
+    total = db.query(func.count(models.GrupoPrecioItem.id)).filter(models.GrupoPrecioItem.grupo_id == grupo.id).scalar() or 0
+    return {"id": str(grupo.id), "nombre": grupo.nombre, "total_items": int(total), "creado_en": to_local_iso(grupo.creado_en)}
+
+
+@router.delete("/grupos-precio/{grupo_id}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_grupo_precio(
+    grupo_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_perm(current_user, "inventario", "No autorizado: precios")
+    cuenta_admin_id = require_user_cuenta_admin(current_user)
+    grupo = db.query(models.GrupoPrecio).filter(
+        models.GrupoPrecio.id == grupo_id, models.GrupoPrecio.cuenta_admin_id == cuenta_admin_id
+    ).first()
+    if not grupo:
+        raise HTTPException(status_code=404, detail="Grupo no encontrado")
+    db.delete(grupo)
+    db.commit()
 
 
 @router.post("/precios/centro/actualizar")
@@ -4950,7 +5086,46 @@ def editar_operacion(
     
     primer = movimientos[0]
     tipo_op = primer.tipo
-    
+
+    # Lotes creados por las entradas originales (Lote.movimiento_id) -- se
+    # anulan/recrean los MovimientoStock pero el Lote/LoteItem asociado debe
+    # seguir reflejando la cantidad/costo corregidos, o el Centro de Precios
+    # ("Ver costos por lote") se queda mostrando siempre el primer ingreso.
+    lotes_por_producto: dict[str, tuple[models.Lote, models.LoteItem]] = {}
+    if tipo_op == 'entrada':
+        for m in movimientos:
+            lote = db.query(models.Lote).filter(
+                models.Lote.movimiento_id == m.id,
+                models.Lote.esta_activo == True,
+            ).first()
+            if not lote:
+                continue
+            item = next((it for it in lote.items if it.producto_id == m.producto_id), None)
+            if item:
+                lotes_por_producto[str(m.producto_id)] = (lote, item)
+
+        # Validar ANTES de anular nada: si una corrección reduce la cantidad
+        # por debajo de lo que ese lote ya reporta consumido (vendido/usado
+        # vía FIFO), abortar sin tocar la base -- no se puede representar un
+        # lote con menos unidades originales que las ya consumidas.
+        if body.items:
+            for item_data in body.items:
+                par = lotes_por_producto.get(str(item_data['producto_id']))
+                if not par:
+                    continue
+                lote, lote_item = par
+                nueva_cantidad = Decimal(str(item_data['cantidad']))
+                consumido = lote_item.cantidad_original - lote_item.cantidad_restante
+                nueva_restante = lote_item.cantidad_restante + (nueva_cantidad - lote_item.cantidad_original)
+                if nueva_restante < 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"No se puede corregir la cantidad del lote {lote.numero_lote or ''} a "
+                            f"{nueva_cantidad}: ya se consumieron {consumido} unidades de ese lote."
+                        ),
+                    )
+
     # Revertir stock original
     if tipo_op in ('entrada', 'transferencia_in'):
         for m in movimientos:
@@ -5075,7 +5250,20 @@ def editar_operacion(
                 else:
                     nuevo_mov.stock_antes = 0
                     nuevo_mov.stock_despues = float(item_data['cantidad'])
-    
+
+                if tipo_op == 'entrada':
+                    par = lotes_por_producto.get(str(item_data['producto_id']))
+                    if par:
+                        lote, lote_item = par
+                        nueva_cantidad = cantidad
+                        if item_data.get('precio_compra') is not None:
+                            lote_item.costo_unitario = Decimal(str(item_data['precio_compra']))
+                        if item_data.get('precio_venta') is not None:
+                            lote_item.precio_venta = Decimal(str(item_data['precio_venta']))
+                        lote_item.cantidad_restante = lote_item.cantidad_restante + (nueva_cantidad - lote_item.cantidad_original)
+                        lote_item.cantidad_original = nueva_cantidad
+                        lote.movimiento_id = nuevo_mov.id
+
     # Actualizar metadata de movimientos originales (ya anulados)
     for m in movimientos:
         if body.nota is not None:
@@ -6574,7 +6762,7 @@ def crear_conteo(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     assert_almacen_access(db, current_user, data.almacen_id)
 
     almacen = db.query(models.Almacen).filter(models.Almacen.id == data.almacen_id).first()
@@ -6601,7 +6789,7 @@ def listar_conteos(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     query = db.query(models.ConteoFisico)
     if almacen_id:
         assert_almacen_access(db, current_user, almacen_id)
@@ -6620,7 +6808,7 @@ def obtener_conteo(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     conteo = db.query(models.ConteoFisico).filter(models.ConteoFisico.id == conteo_id).first()
     if not conteo:
         raise HTTPException(status_code=404, detail="Conteo no encontrado")
@@ -6635,7 +6823,7 @@ def iniciar_conteo(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     conteo = db.query(models.ConteoFisico).filter(models.ConteoFisico.id == conteo_id).first()
     if not conteo:
         raise HTTPException(status_code=404, detail="Conteo no encontrado")
@@ -6741,7 +6929,7 @@ def guardar_lineas_conteo(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_perm(current_user, "inventario", "No autorizado: inventario")
     conteo = db.query(models.ConteoFisico).filter(models.ConteoFisico.id == conteo_id).first()
     if not conteo:
         raise HTTPException(status_code=404, detail="Conteo no encontrado")
@@ -6804,7 +6992,7 @@ def completar_conteo(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     conteo = db.query(models.ConteoFisico).filter(models.ConteoFisico.id == conteo_id).with_for_update().first()
     if not conteo:
         raise HTTPException(status_code=404, detail="Conteo no encontrado")
@@ -6901,7 +7089,7 @@ def anular_conteo(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
-    assert_admin(current_user)
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     conteo = db.query(models.ConteoFisico).filter(models.ConteoFisico.id == conteo_id).first()
     if not conteo:
         raise HTTPException(status_code=404, detail="Conteo no encontrado")

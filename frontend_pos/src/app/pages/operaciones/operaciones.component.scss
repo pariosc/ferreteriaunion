@@ -1539,6 +1539,10 @@ textarea.form-input {
   .search-input, .form-input, textarea.form-input, .table-input { font-size: 16px; }
   .scanner-btn, .search-box .btn-sm, .toolbar .btn-primary, .toolbar .btn-secondary, .toolbar .btn-success, .toolbar .btn-danger { min-height: 42px; }
   .toolbar .btn-primary, .toolbar .btn-secondary, .toolbar .btn-success, .toolbar .btn-danger { width: 100%; justify-content: center; }
+  // El botón "agregar" (ícono) vive dentro de .search-box, anidado en .toolbar --
+  // la regla de arriba lo ensancha a 100% y aplasta/superpone el input de
+  // búsqueda. Revertir solo para botones dentro del buscador.
+  .search-box .btn-primary, .search-box .btn-sm { width: auto; flex-shrink: 0; }
   .entry-import-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
   .entry-import-actions .btn-secondary { width: 100%; justify-content: center; }
   .entry-import-result { margin: 10px 12px; }

@@ -340,6 +340,33 @@ class ProductoPresentacion(Base):
     cuenta_admin = relationship("CuentaAdmin")
 
 
+class GrupoPrecio(Base):
+    """Lista curada de presentaciones para aplicar un precio fijo a todas de una vez
+    (ej. 'Sintéticos Monopol 0.9L') -- los filtros normales no pueden aislar un
+    conjunto así porque mezclan tamaños/variantes. Ver angets.md."""
+    __tablename__ = "grupos_precio"
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    nombre = Column(String(120), nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    actualizado_en = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    cuenta_admin = relationship("CuentaAdmin")
+    items = relationship("GrupoPrecioItem", cascade="all, delete-orphan", back_populates="grupo")
+
+
+class GrupoPrecioItem(Base):
+    __tablename__ = "grupo_precio_items"
+    __table_args__ = (
+        Index('uq_grupo_precio_item', 'grupo_id', 'presentacion_id', unique=True),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    grupo_id = Column(UUID(as_uuid=True), ForeignKey("grupos_precio.id", ondelete="CASCADE"), nullable=False)
+    presentacion_id = Column(UUID(as_uuid=True), ForeignKey("producto_presentaciones.id", ondelete="CASCADE"), nullable=False)
+
+    grupo = relationship("GrupoPrecio", back_populates="items")
+
+
 class SucursalProducto(Base):
     __tablename__ = "sucursal_productos"
     __table_args__ = (

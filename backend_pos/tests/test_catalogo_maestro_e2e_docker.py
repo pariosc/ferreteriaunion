@@ -700,7 +700,7 @@ class CatalogoMaestroE2ETests(unittest.TestCase):
         self.assertIsNotNone(self._find(body_a3, libre.id))
         self.summary["disponibles"] = "excluye vinculados; descarte es por cuenta y se puede deshacer"
 
-    def test_19_traer_crea_producto_local_desactivado(self):
+    def test_19_traer_crea_producto_local_activo_con_presentacion_base(self):
         cat = self._mk_catalogo(nombre=f"{self.prefix} ParaTraer", marca="ACME",
                                 creado_por_cuenta_id=self.cuenta_a.id)
         self.db.commit()
@@ -719,11 +719,22 @@ class CatalogoMaestroE2ETests(unittest.TestCase):
         ).first()
         self.assertIsNotNone(nuevo, "traer debe crear el producto local")
         self.created["productos"].append(nuevo.id)
-        self.assertFalse(nuevo.esta_activo, "debe nacer desactivado para completarlo antes de vender")
+        self.assertTrue(nuevo.esta_activo, "debe nacer activo, listo para operar en POS/Operaciones")
         self.assertEqual(nuevo.nombre, cat.nombre)
         self.assertEqual(nuevo.marca, "ACME")
         self.assertEqual(float(nuevo.precio_compra), 0.0)
         self.assertEqual(float(nuevo.precio_venta), 0.0)
+
+        # Sin una presentación base, el producto no aparece operable en POS/Operaciones
+        # aunque esta_activo sea true (ver traer_catalogo_productos, que ahora llama a
+        # _ensure_producto_comercial_defaults igual que el alta manual).
+        base = self.db.query(inv_models.ProductoPresentacion).filter(
+            inv_models.ProductoPresentacion.producto_id == nuevo.id,
+            inv_models.ProductoPresentacion.es_base == True,
+        ).first()
+        self.assertIsNotNone(base, "traer debe crear la presentación base (unidad)")
+        self.assertTrue(base.esta_activo)
+        self.assertEqual(base.nombre, nuevo.unidad or "unidad")
 
         # Repetir el mismo catálogo no duplica: se cuenta como omitido.
         res2 = self.client.post("/catalog/productos/traer", headers=self.h_a,
@@ -731,7 +742,7 @@ class CatalogoMaestroE2ETests(unittest.TestCase):
         self.assertEqual(res2.status_code, 200, res2.text)
         self.assertEqual(res2.json()["creados"], 0)
         self.assertEqual(res2.json()["omitidos"], 1)
-        self.summary["traer"] = "crea producto local desactivado; repetir el mismo catálogo se omite"
+        self.summary["traer"] = "crea producto local activo con presentación base; repetir el mismo catálogo se omite"
 
     def test_20_traer_preselecciona_proveedor_por_nombre(self):
         proveedor_global = ProveedorGlobal(codigo=f"{self.prefix}-PG", nombre=f"{self.prefix} Distribuidora", esta_activo=True)

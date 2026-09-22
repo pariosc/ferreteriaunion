@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import LogAuditoria, get_current_ip
 from app.core.database import get_db
 from app.core.deps import get_current_user
+from app.core.licencia import estado_licencia, exigir_autorizacion_nueva_cuenta
 from app.core.scope import assert_superadmin, is_superadmin
 from app.core.security import generate_temporary_password, get_password_hash, reset_password_temporarily, verify_totp_or_backup_code
 from app.core.security_policy import invalidar_sesiones_usuario, normalizar_whitelist
@@ -82,6 +83,7 @@ class CuentaAdminRequest(BaseModel):
     nombre: str
     codigo: str
     esta_activo: bool = True
+    clave_propietario: Optional[str] = Field(default=None, max_length=200)
 
 
 class CuentaAdminUpdate(BaseModel):
@@ -347,6 +349,13 @@ def inicio_superadmin(
     }
 
 
+@router.get("/licencia")
+def obtener_estado_licencia(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    """Cupo de cuentas admin y si crear otra exige la clave del propietario."""
+    assert_superadmin(current_user)
+    return estado_licencia(db)
+
+
 @router.get("/cuentas-admin")
 def listar_cuentas_admin(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     assert_superadmin(current_user)
@@ -365,6 +374,7 @@ def crear_cuenta_admin(data: CuentaAdminRequest, db: Session = Depends(get_db), 
     existe = db.query(CuentaAdmin).filter(CuentaAdmin.codigo == codigo).first()
     if existe:
         raise HTTPException(status_code=400, detail="El código ya existe")
+    exigir_autorizacion_nueva_cuenta(db, current_user.id, data.clave_propietario)
     cuenta = CuentaAdmin(nombre=nombre, codigo=codigo, esta_activo=data.esta_activo)
     db.add(cuenta)
     db.commit()
@@ -388,6 +398,7 @@ def crear_cuenta_admin_con_dueno(
         raise HTTPException(status_code=400, detail="Nombre y código son obligatorios")
     if db.query(CuentaAdmin).filter(func.lower(CuentaAdmin.codigo) == codigo).first():
         raise HTTPException(status_code=400, detail="El código ya existe")
+    exigir_autorizacion_nueva_cuenta(db, current_user.id, data.clave_propietario)
 
     try:
         cuenta = CuentaAdmin(nombre=nombre, codigo=codigo, esta_activo=data.esta_activo)

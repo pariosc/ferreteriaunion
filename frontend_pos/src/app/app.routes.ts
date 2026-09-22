@@ -44,6 +44,7 @@ export const routes: Routes = [
       children: [
         { path: 'dashboard', loadComponent: () => import('./pages/dashboard/dashboard.component').then(m => m.DashboardComponent), canActivate: [permissionGuard], data: { requiredPermissions: ['dashboard'] } },
         { path: 'ventas', loadComponent: () => import('./pages/venta-rapida/venta-rapida').then(m => m.VentaRapida), canActivate: [permissionGuard], data: { requiredPermissions: ['ventas'] } },
+        { path: 'cobros', loadComponent: () => import('./pages/cobros/cobros').then(m => m.Cobros), canActivate: [permissionGuard], data: { requiredPermissions: ['cajero'] } },
         { path: 'historial-ventas', loadComponent: () => import('./pages/historial-ventas/historial-ventas').then(m => m.HistorialVentas), canActivate: [permissionGuard], data: { requiredPermissions: ['ventas_historial'] } },
         { path: 'solicitudes', loadComponent: () => import('./pages/solicitudes/solicitudes').then(m => m.SolicitudesPage), canActivate: [permissionGuard], data: { requiredPermissions: ['solicitudes'] } },
          { path: 'operaciones', loadComponent: () => import('./pages/operaciones/operaciones.component').then(m => m.Operaciones), canActivate: [permissionGuard], data: { requiredPermissions: ['operaciones'] } },
@@ -68,6 +69,7 @@ export const routes: Routes = [
       children: [
         { path: 'dashboard', loadComponent: () => import('./pages/dashboard-vendedor/dashboard-vendedor').then(m => m.DashboardVendedor), canActivate: [permissionGuard], data: { requiredPermissions: ['dashboard'] } },
         { path: 'ventas', loadComponent: () => import('./pages/venta-rapida/venta-rapida').then(m => m.VentaRapida), canActivate: [permissionGuard], data: { requiredPermissions: ['ventas'] } },
+        { path: 'cobros', loadComponent: () => import('./pages/cobros/cobros').then(m => m.Cobros), canActivate: [permissionGuard], data: { requiredPermissions: ['cajero'] } },
         { path: 'caja', loadComponent: () => import('./pages/caja/caja').then(m => m.Caja), canActivate: [permissionGuard], data: { requiredPermissions: ['caja'] } },
         { path: 'ordenes-inventario', loadComponent: () => import('./pages/operaciones/operaciones.component').then(m => m.Operaciones), canActivate: [permissionGuard], data: { requiredPermissions: ['operaciones'] } },
         { path: 'inventario', redirectTo: 'stock', pathMatch: 'full' },

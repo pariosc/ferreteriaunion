@@ -1,4 +1,4 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatDialogModule, MatDialogRef } from '@angular/material/dialog';
@@ -16,7 +16,7 @@ import { getErrorMessage } from '../../utils/http-error';
   template: `
     <h2 mat-dialog-title>Traer del catálogo común</h2>
     <mat-dialog-content>
-      <p class="hint">Se crean como productos <strong>desactivados</strong> en tu inventario: completá precio, costo y stock antes de activarlos. Descartar solo los oculta de esta lista, no crea nada.</p>
+      <p class="hint">Se crean como productos <strong>activos</strong> en tu inventario, con presentación base lista: completá precio y costo cuando puedas. Descartar solo los oculta de esta lista, no crea nada.</p>
 
       <div class="toolbar">
         <input class="search" type="text" placeholder="Buscar por nombre, marca, código o proveedor..."
@@ -27,14 +27,29 @@ import { getErrorMessage } from '../../utils/http-error';
         </button>
       </div>
 
+      <div class="toolbar" *ngIf="!verDescartados()">
+        <select class="select-filtro" [ngModel]="filtroProveedor()" (ngModelChange)="filtroProveedor.set($event)">
+          <option value="">Todos los proveedores</option>
+          <option *ngFor="let p of proveedoresDisponibles()" [value]="p">{{ p }}</option>
+        </select>
+        <select class="select-filtro" [ngModel]="filtroCategoria()" (ngModelChange)="filtroCategoria.set($event)">
+          <option value="">Todas las categorías</option>
+          <option *ngFor="let c of categoriasDisponibles()" [value]="c">{{ c }}</option>
+        </select>
+        <label class="seleccionar-todo">
+          <input type="checkbox" [checked]="todoFiltradoSeleccionado()" (change)="toggleSeleccionarTodo()">
+          Seleccionar todo ({{ disponiblesFiltrados().length }})
+        </label>
+      </div>
+
       <div class="empty" *ngIf="cargando()">Cargando...</div>
 
       <ng-container *ngIf="!verDescartados()">
-        <div class="lista" *ngIf="!cargando() && disponibles().length; else vacioDisponibles">
-          <label class="fila" *ngFor="let item of disponibles()">
+        <div class="lista" *ngIf="!cargando() && disponiblesFiltrados().length; else vacioDisponibles">
+          <label class="fila" *ngFor="let item of disponiblesFiltrados()">
             <input type="checkbox" [checked]="seleccionados().has(item.id)" (change)="toggleSeleccion(item.id)">
             <span class="nombre">{{ item.nombre }}</span>
-            <span class="detalle">{{ item.marca || 'Sin marca' }}<ng-container *ngIf="item.proveedor_global_nombre"> · {{ item.proveedor_global_nombre }}</ng-container></span>
+            <span class="detalle">{{ item.marca || 'Sin marca' }}<ng-container *ngIf="item.proveedor_global_nombre"> · {{ item.proveedor_global_nombre }}</ng-container><ng-container *ngIf="item.categoria_global_nombre"> · {{ item.categoria_global_nombre }}</ng-container></span>
             <button mat-icon-button type="button" matTooltip="No me interesa" (click)="descartarUno(item)">
               <mat-icon>close</mat-icon>
             </button>
@@ -69,6 +84,8 @@ import { getErrorMessage } from '../../utils/http-error';
     .hint { margin: 0 0 14px; color: var(--fu-text-muted); font-size: 13px; }
     .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
     .search { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--fu-border); border-radius: 8px; background: var(--fu-surface-1); color: var(--fu-text-primary); }
+    .select-filtro { flex: 1 1 180px; min-width: 160px; padding: 8px 10px; border: 1px solid var(--fu-border); border-radius: 8px; background: var(--fu-surface-1); color: var(--fu-text-primary); }
+    .seleccionar-todo { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fu-text-secondary); white-space: nowrap; }
     .lista { display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow: auto; }
     .fila { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; }
     .fila:hover { background: var(--fu-surface-2); }
@@ -82,10 +99,36 @@ export class TraerCatalogoDialog implements OnInit {
   descartados = signal<{ catalogo_producto_id: string; nombre: string; marca?: string | null }[]>([]);
   seleccionados = signal<Set<string>>(new Set());
   busqueda = signal('');
+  filtroProveedor = signal('');
+  filtroCategoria = signal('');
   verDescartados = signal(false);
   cargando = signal(false);
   procesando = signal(false);
   private buscarTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  proveedoresDisponibles = computed(() => {
+    const nombres = new Set(this.disponibles().map(i => i.proveedor_global_nombre).filter((n): n is string => !!n));
+    return Array.from(nombres).sort((a, b) => a.localeCompare(b));
+  });
+
+  categoriasDisponibles = computed(() => {
+    const nombres = new Set(this.disponibles().map(i => i.categoria_global_nombre).filter((n): n is string => !!n));
+    return Array.from(nombres).sort((a, b) => a.localeCompare(b));
+  });
+
+  disponiblesFiltrados = computed(() => {
+    const proveedor = this.filtroProveedor();
+    const categoria = this.filtroCategoria();
+    return this.disponibles().filter(item =>
+      (!proveedor || item.proveedor_global_nombre === proveedor) &&
+      (!categoria || item.categoria_global_nombre === categoria)
+    );
+  });
+
+  todoFiltradoSeleccionado = computed(() => {
+    const filtrados = this.disponiblesFiltrados();
+    return filtrados.length > 0 && filtrados.every(item => this.seleccionados().has(item.id));
+  });
 
   constructor(
     private dialogRef: MatDialogRef<TraerCatalogoDialog>,
@@ -125,13 +168,24 @@ export class TraerCatalogoDialog implements OnInit {
     this.seleccionados.set(actuales);
   }
 
+  toggleSeleccionarTodo() {
+    const filtrados = this.disponiblesFiltrados();
+    const actuales = new Set(this.seleccionados());
+    if (this.todoFiltradoSeleccionado()) {
+      filtrados.forEach(item => actuales.delete(item.id));
+    } else {
+      filtrados.forEach(item => actuales.add(item.id));
+    }
+    this.seleccionados.set(actuales);
+  }
+
   traerSeleccionados() {
     const ids = Array.from(this.seleccionados());
     if (!ids.length) return;
     this.procesando.set(true);
     this.inventarioService.traerCatalogoProductos(ids).pipe(finalize(() => this.procesando.set(false))).subscribe({
       next: r => {
-        this.toast(`${r.creados} producto(s) traído(s) como desactivados${r.omitidos ? `, ${r.omitidos} ya existían` : ''}`);
+        this.toast(`${r.creados} producto(s) traído(s) y activado(s)${r.omitidos ? `, ${r.omitidos} ya existían` : ''}`);
         this.seleccionados.set(new Set());
         this.cargar();
       },

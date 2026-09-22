@@ -1,6 +1,7 @@
 export function getErrorMessage(error: any, fallback = 'Ocurrio un error'): string {
   const detail = error?.error?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (detail && typeof detail.message === 'string' && detail.message.trim()) return detail.message.trim();
   if (Array.isArray(detail) && detail.length > 0) {
     const first = detail[0];
     if (typeof first === 'string' && first.trim()) return first.trim();

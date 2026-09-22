@@ -101,6 +101,7 @@ class Venta(VentaBase):
     id: UUID
     numero_nota: int
     usuario_id: UUID
+    cobrado_por_id: UUID
     creado_en: datetime
     anulada: bool = False
     anulada_en: Optional[datetime] = None
@@ -120,6 +121,8 @@ class VentaConDetalles(Venta):
     cliente_nit: Optional[str] = None
     usuario_nombre: Optional[str] = None
     usuario_nombre_completo: Optional[str] = None
+    cajero_nombre: Optional[str] = None
+    cajero_nombre_completo: Optional[str] = None
     subtotal: Optional[Decimal] = None
     class Config(Venta.Config):
         from_attributes = True
@@ -217,6 +220,8 @@ class TicketVentaSchema(BaseModel):
     creado_en: str
     metodo_pago: str
     total: float
+    vendedor_nombre: Optional[str] = None
+    cajero_nombre: Optional[str] = None
     detalles: List[DetalleTicketVenta] = []
 
 
@@ -407,6 +412,13 @@ class PosSessionResponse(BaseModel):
     descuento_tipo: str = "bs"
     estado: str
     version: int
+    codigo_cobro: Optional[str] = None
+    enviado_caja_en: Optional[datetime] = None
+    expira_en: Optional[datetime] = None
+    tomado_por_id: Optional[UUID] = None
+    tomado_hasta: Optional[datetime] = None
+    motivo_rechazo: Optional[str] = None
+    venta_id: Optional[UUID] = None
     items: List[PosSessionItemResponse] = []
 
     class Config:
@@ -416,6 +428,54 @@ class PosSessionResponse(BaseModel):
 class PosSessionCheckout(BaseModel):
     version: Optional[int] = None
     pagos: Optional[List[PagoVentaCreate]] = None
+
+
+class OrdenCobroAccionVersion(BaseModel):
+    version: Optional[int] = None
+
+
+class OrdenCobroRechazar(OrdenCobroAccionVersion):
+    motivo: str
+
+
+class OrdenCobroCobrar(OrdenCobroAccionVersion):
+    pagos: List[PagoVentaCreate]
+
+
+class OrdenCobroItem(BaseModel):
+    id: UUID
+    producto_id: UUID
+    producto_nombre: str
+    producto_codigo: Optional[str] = None
+    presentacion_nombre_snapshot: Optional[str] = None
+    cantidad: Decimal
+    precio_unitario: Decimal
+    subtotal: Decimal
+    nota_adicional: Optional[str] = None
+
+
+class OrdenCobroResumen(BaseModel):
+    id: UUID
+    codigo_cobro: str
+    estado: str
+    version: int
+    sucursal_id: UUID
+    almacen_id: UUID
+    vendedor_id: UUID
+    vendedor_nombre: Optional[str] = None
+    cliente_id: Optional[UUID] = None
+    cliente_nombre: Optional[str] = None
+    total_bruto: Decimal
+    descuento: Decimal = Decimal("0")
+    descuento_tipo: str = "bs"
+    total: Decimal
+    enviado_caja_en: Optional[str] = None
+    expira_en: Optional[str] = None
+    tomado_por_id: Optional[UUID] = None
+    tomado_hasta: Optional[str] = None
+    motivo_rechazo: Optional[str] = None
+    venta_id: Optional[UUID] = None
+    items: List[OrdenCobroItem] = []
 
 
 class ReporteVentasDiarias(BaseModel):

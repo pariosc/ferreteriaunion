@@ -46,6 +46,7 @@ export class AdminLayout implements OnInit, OnDestroy {
     ]},
     { key: 'ventas', label: 'Ventas', icon: 'point_of_sale', items: [
       { label: 'Punto de Venta', icon: 'point_of_sale', link: '/admin/ventas', perms: ['ventas'] },
+      { label: 'Cobros', icon: 'payments', link: '/admin/cobros', perms: ['cajero'] },
       { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
       { label: 'Historial Ventas', icon: 'receipt_long', link: '/admin/historial-ventas', perms: ['ventas_historial'] },
     ]},
@@ -72,6 +73,7 @@ export class AdminLayout implements OnInit, OnDestroy {
   mobileNavItems = [
     { label: 'Inicio', icon: 'dashboard', link: '/admin/dashboard', perms: ['dashboard'] },
     { label: 'Ventas', icon: 'point_of_sale', link: '/admin/ventas', perms: ['ventas'] },
+    { label: 'Cobros', icon: 'payments', link: '/admin/cobros', perms: ['cajero'] },
     { label: 'Caja', icon: 'account_balance_wallet', link: '/admin/caja', perms: ['caja'] },
     { label: 'Buzón', icon: 'inbox', link: '/admin/solicitudes', perms: ['solicitudes'] },
     { label: 'Más', icon: 'menu', link: '/admin/operaciones', perms: ['operaciones'] },

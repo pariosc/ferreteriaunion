@@ -3,12 +3,13 @@ from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional
 from uuid import UUID
 from decimal import Decimal
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
+from sqlalchemy import or_
 import json
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
-from app.core.scope import assert_almacen_access, assert_catalog_entity_access, assert_cuenta_admin_access, assert_sesion_caja_access, assert_sucursal_access, assert_venta_access, filter_query_by_cuenta, get_target_cuenta_admin_id, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
+from app.core.scope import assert_almacen_access, assert_catalog_entity_access, assert_cuenta_admin_access, assert_sesion_caja_access, assert_sucursal_access, assert_sucursal_record_access, assert_venta_access, filter_query_by_cuenta, get_target_cuenta_admin_id, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_now, utc_to_local_date, utc_to_local_iso as to_local_iso
 from app.core.websocket_manager import manager
 from app.modules.sales import models, schemas
@@ -16,7 +17,7 @@ from app.modules.sales.crud import (
     get_sesion_caja, get_ventas_por_sesion, get_movimientos_por_sesion
 )
 from app.modules.auth.models import Rol, Usuario
-from app.modules.sales import models, schemas, crud
+from app.modules.sales import models, schemas, crud, cashier
 from app.modules.inventory import models as inv_models
 from app.modules.inventory.models import Lote, LoteItem
 from app.modules.inventory import crud as inventory_crud
@@ -110,6 +111,44 @@ def _emit_pos_cart(background_tasks: BackgroundTasks, user_id: UUID, session: mo
         "almacen_id": str(session.almacen_id),
         "version": session.version,
     })
+
+
+def _emit_orden_cobro(background_tasks: BackgroundTasks, session: models.PosSession, event_type: str):
+    cuenta_id = session.sucursal.cuenta_admin_id if session.sucursal else None
+    payload = {
+        "orden_id": str(session.id),
+        "codigo_cobro": session.codigo_cobro,
+        "estado": session.estado,
+        "sucursal_id": str(session.sucursal_id),
+        "vendedor_id": str(session.usuario_id),
+        "venta_id": str(session.venta_id) if session.venta_id else None,
+        "version": session.version,
+    }
+    if cuenta_id:
+        background_tasks.add_task(manager.broadcast_cuenta, str(cuenta_id), event_type, payload)
+    background_tasks.add_task(manager.send_to_user, str(session.usuario_id), event_type, payload)
+
+
+def _require_cajero(user: Usuario):
+    _require_module_action(user, ["cajero"], "caja_cobrar", "No autorizado: caja_cobrar")
+
+
+def _assert_orden_scope(user: Usuario, session: models.PosSession) -> None:
+    assert_sucursal_record_access(user, session.sucursal)
+
+
+def _require_caja_abierta_sucursal(db: Session, user: Usuario, sucursal_id: UUID) -> models.SesionCaja:
+    caja = db.query(models.SesionCaja).filter(
+        models.SesionCaja.usuario_id == user.id,
+        models.SesionCaja.sucursal_id == sucursal_id,
+        models.SesionCaja.estado == "abierta",
+    ).first()
+    if not caja:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "CAJA_NO_ABIERTA", "message": "Debe abrir su caja en esta sucursal antes de cobrar"},
+        )
+    return caja
 
 
 def _get_pos_session(db: Session, session_id: UUID, current_user: Usuario) -> models.PosSession:
@@ -497,8 +536,14 @@ def cobrar_pos_session(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user),
 ):
-    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_crear")
-    session = _get_pos_session(db, session_id, current_user)
+    _require_module_action(current_user, ["cajero", "caja"], "caja_cobrar", "No autorizado: caja_cobrar")
+    session = db.query(models.PosSession).options(selectinload(models.PosSession.items)).filter(
+        models.PosSession.id == session_id,
+        models.PosSession.usuario_id == current_user.id,
+        models.PosSession.estado == "abierta",
+    ).with_for_update().first()
+    if not session:
+        raise HTTPException(status_code=409, detail="El carrito ya fue cobrado o cancelado")
     _check_pos_version(session, data.version)
     if not session.items:
         raise HTTPException(status_code=400, detail="Carrito vacío")
@@ -562,8 +607,9 @@ def cobrar_pos_session(
             for item in session.items
         ],
     )
-    venta = crud.crear_venta(db, venta_data, current_user.id)
+    venta = crud.crear_venta(db, venta_data, current_user.id, commit=False)
     session.estado = "cobrada"
+    session.venta_id = venta.id
     _touch_pos_session(session)
     db.commit()
     db.refresh(venta)
@@ -575,6 +621,7 @@ def cobrar_pos_session(
         'sucursal_id': str(venta.sucursal_id),
         'almacen_id': str(venta.almacen_id) if venta.almacen_id else None,
         'usuario_id': str(venta.usuario_id),
+        'cobrado_por_id': str(venta.cobrado_por_id),
         'sesion_caja_id': str(venta.sesion_caja_id) if venta.sesion_caja_id else None,
         'total_bruto': float(venta.total_bruto or venta.total),
         'total': float(venta.total),
@@ -583,6 +630,286 @@ def cobrar_pos_session(
         'metodo_pago': venta.metodo_pago,
         'creado_en': to_local_iso(venta.creado_en),
         'anulada': False,
+    }
+
+
+@router.post("/pos-session/{session_id}/enviar-caja", response_model=schemas.OrdenCobroResumen)
+def enviar_pos_session_a_caja(
+    session_id: UUID,
+    data: schemas.OrdenCobroAccionVersion,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_module_action(current_user, ["ventas"], "ventas_enviar_caja", "No autorizado: ventas_enviar_caja")
+    session = cashier.enviar_a_caja(db, session_id, current_user, data.version)
+    _emit_orden_cobro(background_tasks, session, "orden_cobro_enviada")
+    return cashier.serializar_orden(session)
+
+
+@router.get("/ordenes-cobro/mias", response_model=List[schemas.OrdenCobroResumen])
+def listar_mis_ordenes_cobro(
+    background_tasks: BackgroundTasks,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    vencidas = cashier.vencer_ordenes(db, usuario_id=current_user.id)
+    for session in vencidas:
+        _emit_orden_cobro(background_tasks, session, "orden_cobro_vencida")
+    sesiones = cashier._orden_query(db).filter(
+        models.PosSession.usuario_id == current_user.id,
+        models.PosSession.codigo_cobro.is_not(None),
+    ).order_by(models.PosSession.enviado_caja_en.desc()).limit(_clamp_limit(limit, 100)).all()
+    return [cashier.serializar_orden(session) for session in sesiones]
+
+
+@router.post("/ordenes-cobro/{orden_id}/cancelar", response_model=schemas.OrdenCobroResumen)
+def cancelar_mi_orden_cobro(
+    orden_id: UUID,
+    data: schemas.OrdenCobroAccionVersion,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    session_previa = cashier.obtener_orden(db, orden_id)
+    _assert_orden_scope(current_user, session_previa)
+    session = cashier.cancelar_orden(db, orden_id, current_user, data.version)
+    _emit_orden_cobro(background_tasks, session, "orden_cobro_cancelada")
+    return cashier.serializar_orden(session)
+
+
+@router.get("/cajero/pendientes", response_model=List[schemas.OrdenCobroResumen])
+def listar_ordenes_pendientes_cajero(
+    sucursal_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_sucursal_record_access(current_user, sucursal)
+    _require_caja_abierta_sucursal(db, current_user, sucursal_id)
+    return [cashier.serializar_orden(session) for session in cashier.listar_pendientes(db, sucursal_id)]
+
+
+@router.get("/cajero/ordenes/{orden_id}", response_model=schemas.OrdenCobroResumen)
+def obtener_orden_cajero(
+    orden_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    session = cashier.obtener_orden(db, orden_id)
+    _assert_orden_scope(current_user, session)
+    _require_caja_abierta_sucursal(db, current_user, session.sucursal_id)
+    return cashier.serializar_orden(session)
+
+
+@router.post("/cajero/ordenes/{orden_id}/tomar", response_model=schemas.OrdenCobroResumen)
+def tomar_orden_cajero(
+    orden_id: UUID,
+    data: schemas.OrdenCobroAccionVersion,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    previa = cashier.obtener_orden(db, orden_id)
+    _assert_orden_scope(current_user, previa)
+    _require_caja_abierta_sucursal(db, current_user, previa.sucursal_id)
+    session = cashier.tomar_orden(db, orden_id, current_user.id, data.version)
+    _emit_orden_cobro(background_tasks, session, "orden_cobro_tomada")
+    return cashier.serializar_orden(session)
+
+
+@router.post("/cajero/ordenes/{orden_id}/liberar", response_model=schemas.OrdenCobroResumen)
+def liberar_orden_cajero(
+    orden_id: UUID,
+    data: schemas.OrdenCobroAccionVersion,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    previa = cashier.obtener_orden(db, orden_id)
+    _assert_orden_scope(current_user, previa)
+    session = cashier.liberar_orden(db, orden_id, current_user.id, data.version, permitir_admin=is_admin(current_user))
+    _emit_orden_cobro(background_tasks, session, "orden_cobro_liberada")
+    return cashier.serializar_orden(session)
+
+
+@router.post("/cajero/ordenes/{orden_id}/rechazar", response_model=schemas.OrdenCobroResumen)
+def rechazar_orden_cajero(
+    orden_id: UUID,
+    data: schemas.OrdenCobroRechazar,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    previa = cashier.obtener_orden(db, orden_id)
+    _assert_orden_scope(current_user, previa)
+    _require_caja_abierta_sucursal(db, current_user, previa.sucursal_id)
+    session = cashier.rechazar_orden(db, orden_id, current_user, data)
+    _emit_orden_cobro(background_tasks, session, "orden_cobro_rechazada")
+    return cashier.serializar_orden(session)
+
+
+@router.post("/cajero/ordenes/{orden_id}/cobrar")
+def cobrar_orden_cajero(
+    orden_id: UUID,
+    data: schemas.OrdenCobroCobrar,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    previa = cashier.obtener_orden(db, orden_id)
+    _assert_orden_scope(current_user, previa)
+    _require_caja_abierta_sucursal(db, current_user, previa.sucursal_id)
+    venta, cobro_nuevo = cashier.cobrar_orden_con_estado(db, orden_id, current_user, data)
+    session = cashier.obtener_orden(db, orden_id)
+    if cobro_nuevo:
+        _emit_orden_cobro(background_tasks, session, "orden_cobro_cobrada")
+        background_tasks.add_task(manager.broadcast_cuenta, str(session.sucursal.cuenta_admin_id), "venta_creada", {"venta_id": str(venta.id)})
+    return {
+        "id": str(venta.id),
+        "numero_nota": venta.numero_nota,
+        "sucursal_id": str(venta.sucursal_id),
+        "almacen_id": str(venta.almacen_id),
+        "usuario_id": str(venta.usuario_id),
+        "cobrado_por_id": str(venta.cobrado_por_id),
+        "sesion_caja_id": str(venta.sesion_caja_id),
+        "total_bruto": float(venta.total_bruto or venta.total),
+        "total": float(venta.total),
+        "descuento": float(venta.descuento or 0),
+        "descuento_tipo": venta.descuento_tipo or "bs",
+        "metodo_pago": venta.metodo_pago,
+        "creado_en": to_local_iso(venta.creado_en),
+        "anulada": False,
+    }
+
+
+@router.get("/cajero/cobradas")
+def listar_cobros_turno(
+    sucursal_id: UUID,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cajero(current_user)
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_sucursal_record_access(current_user, sucursal)
+    caja = _require_caja_abierta_sucursal(db, current_user, sucursal_id)
+    ventas = db.query(models.Venta).filter(
+        models.Venta.sesion_caja_id == caja.id,
+        models.Venta.cobrado_por_id == current_user.id,
+    ).order_by(models.Venta.creado_en.desc()).limit(_clamp_limit(limit, 200)).all()
+    return [
+        {
+            "id": str(venta.id),
+            "numero_nota": venta.numero_nota,
+            "vendedor_id": str(venta.usuario_id),
+            "vendedor_nombre": venta.usuario.nombre_completo or venta.usuario.nombre_usuario,
+            "total": float(venta.total),
+            "metodo_pago": venta.metodo_pago,
+            "creado_en": to_local_iso(venta.creado_en),
+        }
+        for venta in ventas
+    ]
+
+
+@router.get("/cajero/historial")
+def listar_historial_cobros(
+    sucursal_id: UUID,
+    fecha_inicio: date | None = None,
+    fecha_fin: date | None = None,
+    metodo_pago: str | None = None,
+    search: str | None = None,
+    skip: int = 0,
+    limit: int = 30,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Historial financiero de la sucursal, independiente de la caja abierta."""
+    _require_cajero(current_user)
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    assert_sucursal_record_access(current_user, sucursal)
+
+    hoy = utc_to_local_date(utc_now())
+    inicio = fecha_inicio or hoy - timedelta(days=29)
+    fin = fecha_fin or hoy
+    if inicio > fin:
+        raise HTTPException(status_code=400, detail="La fecha inicial no puede ser posterior a la final")
+    inicio_utc, _ = local_to_utc_range(inicio)
+    _, fin_utc = local_to_utc_range(fin)
+    query = db.query(models.Venta).filter(
+        models.Venta.sucursal_id == sucursal_id,
+        models.Venta.creado_en >= inicio_utc,
+        models.Venta.creado_en < fin_utc,
+    )
+    if not (is_admin(current_user) or is_superadmin(current_user)):
+        query = query.filter(models.Venta.cobrado_por_id == current_user.id)
+
+    if metodo_pago:
+        if metodo_pago not in {"efectivo", "qr", "transferencia", "tarjeta"}:
+            raise HTTPException(status_code=400, detail="Método de pago inválido")
+        query = query.filter(models.Venta.pagos.any(models.PagoVenta.metodo_pago == metodo_pago))
+
+    termino = (search or "").strip()[:100]
+    if termino:
+        patron = f"%{termino}%"
+        filtros = [
+            models.Venta.usuario.has(or_(Usuario.nombre_completo.ilike(patron), Usuario.nombre_usuario.ilike(patron))),
+            models.Venta.cobrado_por.has(or_(Usuario.nombre_completo.ilike(patron), Usuario.nombre_usuario.ilike(patron))),
+            models.Venta.cliente.has(models.Cliente.nombre_completo.ilike(patron)),
+            models.Venta.id.in_(
+                db.query(models.PosSession.venta_id).filter(models.PosSession.codigo_cobro.ilike(patron))
+            ),
+        ]
+        if termino.isdecimal():
+            filtros.append(models.Venta.numero_nota == int(termino))
+        query = query.filter(or_(*filtros))
+
+    total = query.count()
+    ventas = query.options(
+        selectinload(models.Venta.usuario),
+        selectinload(models.Venta.cobrado_por),
+        selectinload(models.Venta.cliente),
+        selectinload(models.Venta.pagos),
+    ).order_by(models.Venta.creado_en.desc(), models.Venta.id.desc()).offset(max(0, skip)).limit(_clamp_limit(limit, 100)).all()
+    codigos = dict(db.query(models.PosSession.venta_id, models.PosSession.codigo_cobro).filter(
+        models.PosSession.venta_id.in_([venta.id for venta in ventas])
+    ).all()) if ventas else {}
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": str(venta.id),
+                "numero_nota": venta.numero_nota,
+                "codigo_cobro": codigos.get(venta.id),
+                "creado_en": to_local_iso(venta.creado_en),
+                "vendedor_nombre": (venta.usuario.nombre_completo or venta.usuario.nombre_usuario) if venta.usuario else None,
+                "cajero_nombre": (venta.cobrado_por.nombre_completo or venta.cobrado_por.nombre_usuario) if venta.cobrado_por else None,
+                "cliente_nombre": venta.cliente.nombre_completo if venta.cliente else None,
+                "metodo_pago": venta.metodo_pago,
+                "total": float(venta.total),
+                "anulada": bool(venta.anulada),
+                "pagos": [
+                    {"metodo_pago": pago.metodo_pago, "monto": float(pago.monto), "referencia": pago.referencia}
+                    for pago in venta.pagos
+                ],
+            }
+            for venta in ventas
+        ],
     }
 
 @router.get("/clientes", response_model=List[schemas.Cliente])
@@ -824,7 +1151,7 @@ def eliminar_cliente(cliente_id: UUID, background_tasks: BackgroundTasks, db: Se
 
 @router.post("/ventas", status_code=status.HTTP_201_CREATED)
 def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
-    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas_crear")
+    _require_module_action(current_user, ["cajero", "caja"], "caja_cobrar", "No autorizado: caja_cobrar")
     if not is_admin(current_user):
         data.sucursal_id = require_user_sucursal(current_user)
     else:
@@ -868,6 +1195,7 @@ def crear_venta(data: schemas.VentaCreate, background_tasks: BackgroundTasks, db
         'sucursal_id': str(venta.sucursal_id),
         'almacen_id': str(venta.almacen_id) if venta.almacen_id else None,
         'usuario_id': str(venta.usuario_id),
+        'cobrado_por_id': str(venta.cobrado_por_id),
         'sesion_caja_id': str(venta.sesion_caja_id) if venta.sesion_caja_id else None,
         'total_bruto': float(venta.total_bruto or venta.total),
         'total': float(venta.total),
@@ -1039,6 +1367,7 @@ def listar_ventas(
     query = db.query(models.Venta).options(
         selectinload(models.Venta.cliente),
         selectinload(models.Venta.usuario),
+        selectinload(models.Venta.cobrado_por),
         selectinload(models.Venta.detalles),
         selectinload(models.Venta.reversion),
     )
@@ -1101,6 +1430,9 @@ def listar_ventas(
         if v.usuario:
             item['usuario_nombre'] = v.usuario.nombre_usuario
             item['usuario_nombre_completo'] = getattr(v.usuario, 'nombre_completo', None) or v.usuario.nombre_usuario
+        if v.cobrado_por:
+            item['cajero_nombre'] = v.cobrado_por.nombre_usuario
+            item['cajero_nombre_completo'] = getattr(v.cobrado_por, 'nombre_completo', None) or v.cobrado_por.nombre_usuario
         result_ventas.append(item)
     
     return {
@@ -1122,6 +1454,7 @@ def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: U
         selectinload(models.Venta.detalles).selectinload(models.DetalleVenta.producto),
         selectinload(models.Venta.cliente),
         selectinload(models.Venta.usuario),
+        selectinload(models.Venta.cobrado_por),
     ).filter(models.Venta.id == venta_id).first()
     if not venta:
         raise HTTPException(status_code=404, detail="Venta no encontrada")
@@ -1148,6 +1481,9 @@ def obtener_venta(venta_id: UUID, db: Session = Depends(get_db), current_user: U
     if venta.usuario:
         result['usuario_nombre'] = venta.usuario.nombre_usuario
         result['usuario_nombre_completo'] = getattr(venta.usuario, 'nombre_completo', None) or venta.usuario.nombre_usuario
+    if venta.cobrado_por:
+        result['cajero_nombre'] = venta.cobrado_por.nombre_usuario
+        result['cajero_nombre_completo'] = getattr(venta.cobrado_por, 'nombre_completo', None) or venta.cobrado_por.nombre_usuario
     
     result['subtotal'] = float(sum((d.subtotal or Decimal("0")) for d in venta.detalles))
     
@@ -1178,6 +1514,7 @@ def anular_venta(
     current_user: Usuario = Depends(get_current_user)
 ):
     venta = assert_venta_access(db, current_user, venta_id)
+    _require_module_action(current_user, ["caja", "cajero"], "caja_cobrar", "No autorizado: caja_cobrar")
     solicitud = None
     if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_anular"]):
         if body.solicitud_id:
@@ -1237,6 +1574,7 @@ def corregir_venta(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
+    _require_module_action(current_user, ["caja", "cajero"], "caja_cobrar", "No autorizado: caja_cobrar")
     venta = assert_venta_access(db, current_user, venta_id)
     solicitud = None
     if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_anular"]):
@@ -1301,6 +1639,7 @@ def crear_intercambio_venta(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
+    _require_module_action(current_user, ["caja", "cajero"], "caja_cobrar", "No autorizado: caja_cobrar")
     venta = assert_venta_access(db, current_user, venta_id)
     solicitud = None
     if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_devolucion"]):
@@ -1659,6 +1998,8 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
             creado_en=to_local_iso(v.creado_en),
             metodo_pago=v.metodo_pago,
             total=float(v.total),
+            vendedor_nombre=(v.usuario.nombre_completo or v.usuario.nombre_usuario) if v.usuario else None,
+            cajero_nombre=(v.cobrado_por.nombre_completo or v.cobrado_por.nombre_usuario) if v.cobrado_por else None,
             detalles=ticket_detalles
         ))
 
@@ -1931,6 +2272,7 @@ def historial_cajas(skip: int = 0, limit: int = 100, sucursal_id: Optional[UUID]
 # === DEVOLUCIONES ===
 @router.post("/devoluciones", status_code=status.HTTP_201_CREATED)
 def crear_devolucion(data: schemas.DevolucionCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+    _require_module_action(current_user, ["caja", "cajero"], "caja_cobrar", "No autorizado: caja_cobrar")
     assert_venta_access(db, current_user, data.venta_id)
     solicitud = None
     if _has_any_perm(current_user, ["ventas"]) and _has_any_perm(current_user, ["ventas_devolucion"]):
@@ -2113,6 +2455,7 @@ def anular_devolucion(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)
 ):
+    _require_module_action(current_user, ["caja", "cajero"], "caja_cobrar", "No autorizado: caja_cobrar")
     _require_module_action(current_user, ["ventas"], "ventas_devolucion", "No autorizado: ventas_devolucion")
 
     d = db.query(models.Devolucion).filter(models.Devolucion.id == devolucion_id).first()

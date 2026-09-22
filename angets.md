@@ -262,3 +262,13 @@ Helpers clave en `app.core.scope`:
 - Proxies/CSP/frontend limpios de calculator/prepared/delivery/whatsapp.
 - Tests backend completos incluyen Fase 10 reportes.
 - Migracion a head y seed idempotente validados en DB temporal limpia.
+
+## Licencia: Tope De Cuentas Admin (2026-09-20)
+
+- El sistema está licenciado para **2 cuentas administradoras** (`MAX_CUENTAS_ADMIN`, default 2; Ferretería Unión 1 y 2). Crear una cuenta por encima del tope exige la **clave del propietario**.
+- Lógica central en `app/core/licencia.py`; se aplica en `POST /superadmin/cuentas-admin` y `POST /superadmin/cuentas-admin/con-dueno` (únicos puntos que crean `CuentaAdmin`, aparte del seed). `GET /superadmin/licencia` informa `max_cuentas`, `cuentas_registradas`, `requiere_clave`, `clave_configurada`. La UI (`administradores-superadmin.ts`) muestra el campo de clave solo cuando `requiere_clave`.
+- **El hash de la clave vive solo en el `.env` del servidor** (`CLAVE_PROPIETARIO_HASH`), nunca en la BD: ni un superadmin ni nadie con acceso al panel puede cambiarlo. Formato `pbkdf2:sha256:iter:salt:hash` **sin `$`** a propósito (Docker Compose interpreta `$` como variable en `.env`; un hash bcrypt se corrompería). Generar con `docker compose exec backend python -m app.core.licencia`.
+- Sin hash configurado, el tope es infranqueable (nadie puede crear la tercera cuenta). Suspender una cuenta **no libera cupo** (se cuentan todas). Cuentas ya existentes por encima del tope quedan tal cual; solo se bloquean las nuevas.
+- Intentos fallidos: se registran en `log_auditoria` (`accion=DENEGADO`, `evento=clave_propietario_rechazada`) y tras 5 fallos se bloquea 15 min (contador en memoria del proceso).
+- Alcance real: frena a quien opera dentro del sistema, no a quien tenga acceso al servidor/`.env` ni a quien copie el código. Contra eso solo sirven lo contractual y no entregar el paquete completo.
+- Tests: `tests/test_licencia_cuentas.py` (unitarios) y `test_j2_*` en `test_hardening_superadmin_admin_docker.py` (integración; necesita `TEST_CLAVE_PROPIETARIO` o `MAX_CUENTAS_ADMIN` alto en el servidor QA para que `test_j_*` pueda crear cuentas).

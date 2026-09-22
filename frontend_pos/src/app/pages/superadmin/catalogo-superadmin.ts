@@ -56,15 +56,23 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
       </div>
 
       <div class="card taxonomy-card">
-        <div class="section-heading"><div><h2>Clasificación global</h2><p class="muted">Organiza el catálogo una sola vez. Los precios, stock y reglas operativas siguen siendo propios de cada tienda.</p></div><span class="section-count">{{ categoriasGlobales.length }} nodos</span></div>
+        <div class="section-heading"><div><h2>Clasificación global</h2><p class="muted">Organiza el catálogo una sola vez. Los precios, stock y reglas operativas siguen siendo propios de cada tienda.</p></div><span class="section-count">{{ categoriasTablaTotal }} nodos</span></div>
         <div class="form-row">
           <mat-form-field appearance="outline"><mat-label>Nombre</mat-label><input matInput [(ngModel)]="categoriaForm.nombre" maxlength="100"></mat-form-field>
           <mat-form-field appearance="outline"><mat-label>Padre opcional</mat-label><mat-select [(ngModel)]="categoriaForm.padre_id"><mat-option [value]="null">Categoría principal</mat-option><mat-option *ngFor="let cat of categoriasGlobalesRaiz" [value]="cat.id">{{ cat.codigo }} · {{ cat.nombre }}</mat-option></mat-select></mat-form-field>
           <button mat-raised-button color="primary" type="button" [disabled]="busy" (click)="guardarCategoriaGlobal()">Crear clasificación</button>
         </div>
         <small class="form-hint">El código interno se genera automáticamente y solo se usa para importaciones y sincronización.</small>
-        <mat-form-field appearance="outline" class="taxonomy-search"><mat-label>Buscar clasificación</mat-label><input matInput [(ngModel)]="categoriaGlobalBusqueda" placeholder="Nombre o código"></mat-form-field>
-        <div class="table-wrap"><table><thead><tr><th>Clasificación</th><th>Código interno</th><th>Nivel</th><th>Estado</th></tr></thead><tbody><tr *ngFor="let cat of categoriasGlobalesFiltradas"><td><strong>{{ cat.nombre }}</strong><br><span class="muted" *ngIf="cat.padre_id">{{ categoriaGlobalLabel(cat) }}</span></td><td><code>{{ cat.codigo }}</code></td><td>{{ cat.nivel === 0 ? 'Principal' : 'Subcategoría' }}</td><td><span class="status-dot" [class.off]="!cat.esta_activa"></span>{{ cat.esta_activa ? 'Activa' : 'Inactiva' }}</td></tr></tbody></table></div>
+        <mat-form-field appearance="outline" class="taxonomy-search"><mat-label>Buscar clasificación</mat-label><input matInput [ngModel]="categoriaGlobalBusqueda" (ngModelChange)="categoriaGlobalBusqueda = $event; onCategoriaBuscarChange()" placeholder="Nombre o código"></mat-form-field>
+        <div class="table-wrap"><table><thead><tr><th>Clasificación</th><th>Código interno</th><th>Nivel</th><th>Estado</th></tr></thead><tbody><tr *ngFor="let cat of categoriasTabla"><td><strong>{{ cat.nombre }}</strong><br><span class="muted" *ngIf="cat.padre_id">{{ categoriaGlobalLabel(cat) }}</span></td><td><code>{{ cat.codigo }}</code></td><td>{{ cat.nivel === 0 ? 'Principal' : 'Subcategoría' }}</td><td><span class="status-dot" [class.off]="!cat.esta_activa"></span>{{ cat.esta_activa ? 'Activa' : 'Inactiva' }}</td></tr></tbody></table></div>
+        <div class="pager" *ngIf="categoriasTablaTotal > 0">
+          <span class="pager-info">Mostrando {{ categoriasTablaDesde }}–{{ categoriasTablaHasta }} de {{ categoriasTablaTotal }}</span>
+          <div class="pager-controls">
+            <button mat-stroked-button type="button" [disabled]="categoriasTablaPagina <= 1" (click)="irPaginaCategorias(-1)"><mat-icon>chevron_left</mat-icon> Anterior</button>
+            <span class="pager-page">Página {{ categoriasTablaPagina }} de {{ categoriasTablaPaginas }}</span>
+            <button mat-stroked-button type="button" [disabled]="categoriasTablaPagina >= categoriasTablaPaginas" (click)="irPaginaCategorias(1)">Siguiente <mat-icon>chevron_right</mat-icon></button>
+          </div>
+        </div>
       </div>
 
       <div class="card taxonomy-card" style="margin-top:12px">
@@ -103,7 +111,7 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
         </div>
       </div>
 
-      <div class="card" style="margin-bottom:12px" *ngIf="catalogo.length > 1">
+      <div class="card" style="margin-bottom:12px" *ngIf="activosParaFusion.length > 1">
         <strong>Conciliar duplicados</strong>
         <p class="muted">La fusión solo redirige el vínculo maestro; no cambia IDs, stock, lotes ni movimientos.</p>
         <div class="form-row">
@@ -111,6 +119,12 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
           <mat-form-field appearance="outline"><mat-label>Registro que se conserva</mat-label><mat-select [(ngModel)]="fusion.destino"><mat-option *ngFor="let item of activos" [disabled]="item.id === fusion.origen" [value]="item.id">{{ item.nombre }} · {{ item.total_vinculos }} vínculo(s)</mat-option></mat-select></mat-form-field>
           <button mat-raised-button color="warn" [disabled]="busy || !fusion.origen || !fusion.destino" (click)="fusionar()">Fusionar</button>
         </div>
+      </div>
+
+      <div class="card producto-toolbar">
+        <mat-form-field appearance="outline" class="taxonomy-search"><mat-label>Buscar producto</mat-label><input matInput [ngModel]="productoBusqueda" (ngModelChange)="productoBusqueda = $event; onProductoBuscarChange()" placeholder="Nombre, código, marca, proveedor o barras"></mat-form-field>
+        <mat-form-field appearance="outline"><mat-label>Categoría</mat-label><mat-select [ngModel]="productoFiltroCategoriaId" (ngModelChange)="productoFiltroCategoriaId = $event; onProductoFiltroChange()"><mat-option [value]="null">Todas</mat-option><mat-option *ngFor="let cat of categoriasGlobales" [value]="cat.id">{{ categoriaGlobalLabel(cat) }}</mat-option></mat-select></mat-form-field>
+        <mat-form-field appearance="outline"><mat-label>Proveedor</mat-label><mat-select [ngModel]="productoFiltroProveedorId" (ngModelChange)="productoFiltroProveedorId = $event; onProductoFiltroChange()"><mat-option [value]="null">Todos</mat-option><mat-option *ngFor="let prov of proveedoresGlobales" [value]="prov.id">{{ prov.nombre }}</mat-option></mat-select></mat-form-field>
       </div>
 
       <div class="empty" *ngIf="loading">Cargando catálogo...</div>
@@ -128,6 +142,14 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
           </tr></tbody>
         </table>
         <div class="empty" *ngIf="!catalogo.length">Sin productos maestros.</div>
+        <div class="pager" *ngIf="catalogoTotal > 0">
+          <span class="pager-info">Mostrando {{ catalogoDesde }}–{{ catalogoHasta }} de {{ catalogoTotal }}</span>
+          <div class="pager-controls">
+            <button mat-stroked-button type="button" [disabled]="catalogoPagina <= 1" (click)="irPaginaProductos(-1)"><mat-icon>chevron_left</mat-icon> Anterior</button>
+            <span class="pager-page">Página {{ catalogoPagina }} de {{ catalogoPaginas }}</span>
+            <button mat-stroked-button type="button" [disabled]="catalogoPagina >= catalogoPaginas" (click)="irPaginaProductos(1)">Siguiente <mat-icon>chevron_right</mat-icon></button>
+          </div>
+        </div>
       </div>
     </section>
   `,
@@ -148,6 +170,12 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
     .section-heading h2 { margin:0; color:var(--fu-text-primary); }
     .section-count { background:var(--fu-primary-soft-bg); color:var(--fu-primary); border-radius:999px; padding:6px 10px; font-size:12px; font-weight:700; white-space:nowrap; }
     .taxonomy-search { width: min(420px, 100%); margin-top:12px; }
+    .producto-toolbar { display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start; margin-bottom:12px; }
+    .producto-toolbar mat-form-field { flex: 1 1 220px; min-width:180px; margin-top:0 !important; }
+    .pager { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding:12px 14px; border-top:1px solid var(--fu-border); background:var(--fu-surface-1); }
+    .pager-info { color:var(--fu-text-muted); font-size:13px; }
+    .pager-controls { display:flex; align-items:center; gap:10px; }
+    .pager-page { color:var(--fu-text-secondary); font-size:13px; white-space:nowrap; }
     .form-row { gap:16px; margin-top:14px; }
     .form-row + .form-row { margin-top:18px; }
     .image-actions { display:flex; flex-wrap:wrap; align-items:center; padding:14px 0 4px; border-top:1px solid var(--fu-border); }
@@ -168,6 +196,10 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
       .sa-page { padding:14px; }
       .sa-header { flex-direction:column; }
       .section-heading { flex-direction:column; }
+      .producto-toolbar { flex-direction:column; }
+      .producto-toolbar mat-form-field { width:100%; }
+      .pager { flex-direction:column; align-items:stretch; text-align:center; }
+      .pager-controls { justify-content:space-between; }
       .import-steps { padding:12px; gap:10px; }
       .import-step { width:100%; border-right:none; border-bottom:1px solid var(--fu-border); padding:0 0 12px; }
       .import-step:last-of-type { border-bottom:none; padding-bottom:0; }
@@ -182,10 +214,29 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
 export class CatalogoSuperadmin implements OnInit, OnDestroy {
   @ViewChild('catalogImageFile') catalogImageFile!: ElementRef<HTMLInputElement>;
   @ViewChild('catalogCameraVideo') catalogCameraVideo?: ElementRef<HTMLVideoElement>;
+  readonly PAGE_SIZE = 100;
+
+  // Tabla de productos maestros: página actual, no todo el catálogo (puede ser miles).
   catalogo: CatalogoProductoGlobal[] = [];
+  catalogoTotal = 0;
+  catalogoPagina = 1;
+  productoBusqueda = '';
+  productoFiltroCategoriaId: string | null = null;
+  productoFiltroProveedorId: string | null = null;
+  private productoBuscarTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  // Lista completa (sin paginar) solo para dropdowns/resolución de nombres --
+  // no se usa para pintar la tabla de categorías.
   categoriasGlobales: CategoriaGlobal[] = [];
   categoriaForm: Partial<CategoriaGlobal> = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 };
+
+  // Tabla de categorías: página actual.
+  categoriasTabla: CategoriaGlobal[] = [];
+  categoriasTablaTotal = 0;
+  categoriasTablaPagina = 1;
   categoriaGlobalBusqueda = '';
+  private categoriaBuscarTimeout: ReturnType<typeof setTimeout> | null = null;
+
   proveedoresGlobales: ProveedorGlobal[] = [];
   proveedorGlobalForm: Partial<ProveedorGlobal> = { nombre: '', esta_activo: true };
   proveedorGlobalBusqueda = '';
@@ -194,6 +245,10 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
   editando: CatalogoProductoGlobal | null = null;
   form: Partial<CatalogoProductoGlobal> = this.formVacio();
   fusion = { origen: '', destino: '' };
+  // Para "Conciliar duplicados": productos activos hasta un límite razonable,
+  // independiente de la paginación de la tabla (fusionar exige verlos todos
+  // en los mismos dos selects, no solo los de la página actual).
+  activosParaFusion: CatalogoProductoGlobal[] = [];
   imagenPendiente: File | null = null;
   camaraImagenAbierta = false;
   private camaraStream: MediaStream | null = null;
@@ -201,18 +256,21 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
   @ViewChild('archivoCategorias') archivoCategorias!: ElementRef<HTMLInputElement>;
   @ViewChild('archivoProveedores') archivoProveedores!: ElementRef<HTMLInputElement>;
 
-  get activos() { return this.catalogo.filter(item => item.estado !== 'inactivo'); }
+  get activos() { return this.activosParaFusion; }
   get categoriasGlobalesRaiz() { return this.categoriasGlobales.filter(cat => !cat.padre_id); }
-  get categoriasGlobalesFiltradas() {
-    const query = this.categoriaGlobalBusqueda.trim().toLowerCase();
-    if (!query) return this.categoriasGlobales;
-    return this.categoriasGlobales.filter(cat => `${cat.codigo} ${this.categoriaGlobalLabel(cat)}`.toLowerCase().includes(query));
-  }
   get proveedoresGlobalesFiltrados() {
     const query = this.proveedorGlobalBusqueda.trim().toLowerCase();
     if (!query) return this.proveedoresGlobales;
     return this.proveedoresGlobales.filter(prov => `${prov.codigo} ${prov.nombre}`.toLowerCase().includes(query));
   }
+
+  get catalogoPaginas() { return Math.max(1, Math.ceil(this.catalogoTotal / this.PAGE_SIZE)); }
+  get catalogoDesde() { return this.catalogoTotal === 0 ? 0 : (this.catalogoPagina - 1) * this.PAGE_SIZE + 1; }
+  get catalogoHasta() { return Math.min(this.catalogoPagina * this.PAGE_SIZE, this.catalogoTotal); }
+
+  get categoriasTablaPaginas() { return Math.max(1, Math.ceil(this.categoriasTablaTotal / this.PAGE_SIZE)); }
+  get categoriasTablaDesde() { return this.categoriasTablaTotal === 0 ? 0 : (this.categoriasTablaPagina - 1) * this.PAGE_SIZE + 1; }
+  get categoriasTablaHasta() { return Math.min(this.categoriasTablaPagina * this.PAGE_SIZE, this.categoriasTablaTotal); }
 
   constructor(private service: SuperadminService, private snack: MatSnackBar, private dialog: MatDialog) {}
 
@@ -221,13 +279,74 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
   ngOnDestroy() { this.cerrarCamaraImagen(); }
 
   cargar() {
+    this.cargarProductos();
+    this.cargarCategoriasTabla();
+    this.cargarActivosParaFusion();
+    this.service.getTodasCategoriasGlobales(true).subscribe({ next: rows => this.categoriasGlobales = rows || [], error: err => this.toast(getErrorMessage(err, 'No se pudo cargar la clasificación global')) });
+    this.service.getProveedoresGlobales(true).subscribe({ next: rows => this.proveedoresGlobales = rows || [], error: err => this.toast(getErrorMessage(err, 'No se pudo cargar los proveedores referenciales')) });
+  }
+
+  cargarProductos() {
     this.loading = true;
-    this.service.getCatalogoProductos(true).pipe(finalize(() => this.loading = false)).subscribe({
-      next: rows => this.catalogo = rows || [],
+    this.service.getCatalogoProductos({
+      skip: (this.catalogoPagina - 1) * this.PAGE_SIZE,
+      limit: this.PAGE_SIZE,
+      q: this.productoBusqueda,
+      categoriaGlobalId: this.productoFiltroCategoriaId,
+      proveedorGlobalId: this.productoFiltroProveedorId,
+      incluirInactivos: true,
+    }).pipe(finalize(() => this.loading = false)).subscribe({
+      next: r => { this.catalogo = r.items || []; this.catalogoTotal = r.total || 0; },
       error: err => this.toast(getErrorMessage(err, 'No se pudo cargar el catálogo')),
     });
-    this.service.getCategoriasGlobales().subscribe({ next: rows => this.categoriasGlobales = rows || [], error: err => this.toast(getErrorMessage(err, 'No se pudo cargar la clasificación global')) });
-    this.service.getProveedoresGlobales(true).subscribe({ next: rows => this.proveedoresGlobales = rows || [], error: err => this.toast(getErrorMessage(err, 'No se pudo cargar los proveedores referenciales')) });
+  }
+
+  cargarActivosParaFusion() {
+    this.service.getCatalogoProductos({ limit: 500, incluirInactivos: false }).subscribe({
+      next: r => this.activosParaFusion = r.items || [],
+      error: () => undefined,
+    });
+  }
+
+  onProductoBuscarChange() {
+    if (this.productoBuscarTimeout) clearTimeout(this.productoBuscarTimeout);
+    this.productoBuscarTimeout = setTimeout(() => { this.catalogoPagina = 1; this.cargarProductos(); }, 300);
+  }
+
+  onProductoFiltroChange() {
+    this.catalogoPagina = 1;
+    this.cargarProductos();
+  }
+
+  irPaginaProductos(delta: number) {
+    const nueva = this.catalogoPagina + delta;
+    if (nueva < 1 || nueva > this.catalogoPaginas) return;
+    this.catalogoPagina = nueva;
+    this.cargarProductos();
+  }
+
+  cargarCategoriasTabla() {
+    this.service.getCategoriasGlobales({
+      skip: (this.categoriasTablaPagina - 1) * this.PAGE_SIZE,
+      limit: this.PAGE_SIZE,
+      q: this.categoriaGlobalBusqueda,
+      incluirInactivas: true,
+    }).subscribe({
+      next: r => { this.categoriasTabla = r.items || []; this.categoriasTablaTotal = r.total || 0; },
+      error: err => this.toast(getErrorMessage(err, 'No se pudo cargar la clasificación global')),
+    });
+  }
+
+  onCategoriaBuscarChange() {
+    if (this.categoriaBuscarTimeout) clearTimeout(this.categoriaBuscarTimeout);
+    this.categoriaBuscarTimeout = setTimeout(() => { this.categoriasTablaPagina = 1; this.cargarCategoriasTabla(); }, 300);
+  }
+
+  irPaginaCategorias(delta: number) {
+    const nueva = this.categoriasTablaPagina + delta;
+    if (nueva < 1 || nueva > this.categoriasTablaPaginas) return;
+    this.categoriasTablaPagina = nueva;
+    this.cargarCategoriasTabla();
   }
 
   categoriaGlobalLabel(cat: CategoriaGlobal): string {
@@ -240,7 +359,7 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
     if (!nombre) { this.toast('El nombre es requerido'); return; }
     this.busy = true;
     this.service.createCategoriaGlobal({ ...this.categoriaForm, nombre }).pipe(finalize(() => this.busy = false)).subscribe({
-      next: row => { this.categoriasGlobales = [...this.categoriasGlobales, row]; this.categoriaForm = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 }; this.toast('Clasificación global creada'); },
+      next: row => { this.categoriasGlobales = [...this.categoriasGlobales, row]; this.cargarCategoriasTabla(); this.categoriaForm = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 }; this.toast('Clasificación global creada'); },
       error: err => this.toast(getErrorMessage(err, 'No se pudo crear la clasificación global')),
     });
   }

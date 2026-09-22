@@ -6,7 +6,7 @@ import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { Subscription, forkJoin } from 'rxjs';
 
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
-import { CentroPrecioItem, CentroPrecioLotesResponse, CentroPreciosResponse, InventarioService, Proveedor } from '../../services/inventario.service';
+import { CentroPrecioItem, CentroPrecioLotesResponse, CentroPreciosResponse, GrupoPrecioResumen, InventarioService, Proveedor } from '../../services/inventario.service';
 import { LiveRefreshService } from '../../services/live-refresh.service';
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { Sucursal, SucursalesService } from '../../services/sucursales.service';
@@ -16,6 +16,7 @@ type EstadoFiltro = 'todos' | 'sin_precio' | 'bajo_costo' | 'margen_bajo' | 'no_
 type OrdenCampo = 'producto' | 'costo' | 'precio' | 'margen';
 type Redondeo = 'centavos' | 'entero' | 'cincuenta' | 'noventa';
 type BaseCalculo = 'costo' | 'actual';
+type ModoAjuste = 'porcentaje' | 'fijo';
 
 interface CategoriaPrecio { id: string; nombre: string; }
 
@@ -92,9 +93,15 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
   selectedIds = signal<Set<string>>(new Set());
   borradores = signal<Record<string, PrecioBorrador>>({});
   remotePending = signal(false);
+  grupos = signal<GrupoPrecioResumen[]>([]);
+  grupoActivoId = signal<string | null>(null);
+  grupoActivoNombre = signal<string | null>(null);
 
+  modoAjuste = signal<ModoAjuste>('porcentaje');
   porcentajeVentaCosto = signal<number | null>(null);
   porcentajeMinimoCosto = signal<number | null>(null);
+  precioVentaFijo = signal<number | null>(null);
+  precioMinimoFijo = signal<number | null>(null);
   baseVenta = signal<BaseCalculo>('costo');
   baseMinimo = signal<BaseCalculo>('costo');
   redondeo = signal<Redondeo>('centavos');
@@ -151,14 +158,16 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
       categorias: this.inventario.getCategorias(),
       proveedores: this.inventario.getProveedores(),
       productos: this.inventario.getProductos(),
+      grupos: this.inventario.getGruposPrecio(),
     }).subscribe({
-      next: ({ sucursales, categorias, proveedores, productos }) => {
+      next: ({ sucursales, categorias, proveedores, productos, grupos }) => {
         this.sucursales.set(sucursales.filter(s => s.esta_activo !== false));
         this.categorias.set(categorias);
         this.proveedores.set(proveedores.filter(item => item.esta_activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre)));
         this.marcas.set(Array.from(new Set(
           productos.map(item => (item.catalogo_producto?.marca || item.marca || '').trim()).filter(Boolean)
         )).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })));
+        this.grupos.set(grupos || []);
         const actual = this.sucursalContext.ensureSucursal(this.sucursales());
         this.sucursalId.set(actual?.id || this.sucursales()[0]?.id || '');
         if (this.sucursalId()) this.cargarPrecios();
@@ -168,6 +177,13 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
         this.loading.set(false);
         this.toast(getErrorMessage(err, 'No se pudieron cargar los filtros de precios'), 'error');
       },
+    });
+  }
+
+  private cargarGrupos(): void {
+    this.inventario.getGruposPrecio().subscribe({
+      next: grupos => this.grupos.set(grupos || []),
+      error: () => undefined,
     });
   }
 
@@ -181,6 +197,7 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
       proveedorId: this.proveedorId(),
       marca: this.marca(),
       estado: this.estado(),
+      grupoId: this.grupoActivoId(),
       ordenarPor: this.ordenarPor(),
       orden: this.orden(),
       pagina: this.pagina(),
@@ -214,6 +231,10 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
     }));
     this.resumen.set(response.resumen);
     this.total.set(response.total);
+    this.grupoActivoNombre.set(response.grupo_activo?.nombre ?? null);
+    if (response.grupo_activo) {
+      this.selectedIds.set(new Set(this.filas().map(row => row.presentacion_id)));
+    }
     if (response.pagina > Math.max(1, Math.ceil(response.total / response.por_pagina))) this.pagina.set(1);
     this.loading.set(false);
     this.remotePending.set(false);
@@ -251,6 +272,7 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
     this.proveedorId.set('');
     this.marca.set('');
     this.estado.set('todos');
+    this.grupoActivoId.set(null);
     this.aplicarFiltro();
   }
 
@@ -297,6 +319,46 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
 
   limpiarSeleccion(): void {
     this.selectedIds.set(new Set());
+  }
+
+  seleccionarGrupo(id: string): void {
+    if (!this.confirmarDescartarSiNecesario()) return;
+    this.grupoActivoId.set(id || null);
+    this.pagina.set(1);
+    this.limpiarSeleccion();
+    this.cargarPrecios();
+  }
+
+  guardarSeleccionComoGrupo(): void {
+    const ids = Array.from(this.selectedIds());
+    if (!ids.length) {
+      this.toast('Selecciona las presentaciones que va a tener el grupo', 'error');
+      return;
+    }
+    const nombre = (window.prompt('Nombre del grupo (ej. "Sintéticos Monopol 0.9L")') || '').trim();
+    if (!nombre) return;
+    this.inventario.crearGrupoPrecio(nombre, ids).subscribe({
+      next: grupo => {
+        this.grupos.update(lista => [...lista, grupo].sort((a, b) => a.nombre.localeCompare(b.nombre)));
+        this.toast(`Grupo "${grupo.nombre}" guardado con ${grupo.total_items} presentaciones`);
+      },
+      error: err => this.toast(getErrorMessage(err, 'No se pudo guardar el grupo'), 'error'),
+    });
+  }
+
+  eliminarGrupoActivo(): void {
+    const id = this.grupoActivoId();
+    const nombre = this.grupoActivoNombre();
+    if (!id) return;
+    if (!window.confirm(`¿Eliminar el grupo "${nombre}"? Esto no borra los productos, solo la lista guardada.`)) return;
+    this.inventario.eliminarGrupoPrecio(id).subscribe({
+      next: () => {
+        this.grupos.update(lista => lista.filter(g => g.id !== id));
+        this.toast(`Grupo "${nombre}" eliminado`);
+        this.seleccionarGrupo('');
+      },
+      error: err => this.toast(getErrorMessage(err, 'No se pudo eliminar el grupo'), 'error'),
+    });
   }
 
   cambiarPrecio(row: PrecioFila, campo: 'precio_venta' | 'precio_minimo', value: number | null): void {
@@ -362,6 +424,59 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
   margenFila(row: PrecioFila): number | null {
     const costo = Number(row.costo);
     return costo > 0 ? ((Number(row.precio_venta) - costo) / costo) * 100 : null;
+  }
+
+  prepararAjustes(): void {
+    if (this.modoAjuste() === 'fijo') this.prepararValoresFijos();
+    else this.prepararReglasCosto();
+  }
+
+  private prepararValoresFijos(): void {
+    const rows = this.filas().filter(row => this.selectedIds().has(row.presentacion_id));
+    if (!rows.length) {
+      this.toast('Selecciona las presentaciones que recibirán el precio fijo', 'error');
+      return;
+    }
+    const aplicarVenta = this.porcentajeIngresado(this.precioVentaFijo());
+    const aplicarMinimo = this.porcentajeIngresado(this.precioMinimoFijo());
+    if (!aplicarVenta && !aplicarMinimo) {
+      this.toast('Escribe el precio de venta fijo, el mínimo fijo o ambos', 'error');
+      return;
+    }
+    const ventaFija = aplicarVenta ? this.redondear(Number(this.precioVentaFijo())) : null;
+    const minimoFijo = aplicarMinimo ? this.redondear(Number(this.precioMinimoFijo())) : null;
+    if ([ventaFija, minimoFijo].some(value => value !== null && (!Number.isFinite(value) || value < 0))) {
+      this.toast('Los precios fijos deben ser números válidos mayores o iguales a 0', 'error');
+      return;
+    }
+
+    const cambios: CambioPreview[] = [];
+    for (const row of rows) {
+      const ventaFinal = ventaFija ?? row.precio_venta;
+      const minimoFinal = minimoFijo ?? row.precio_minimo;
+      if (ventaFija !== null) {
+        cambios.push({
+          row,
+          campo: `Venta fija · Bs ${ventaFija}`,
+          destino: 'precio_venta',
+          anterior: row.precio_venta,
+          nuevo: ventaFija,
+          error: this.errorValores(ventaFinal, minimoFinal),
+        });
+      }
+      if (minimoFijo !== null) {
+        cambios.push({
+          row,
+          campo: `Mínimo fijo · Bs ${minimoFijo}`,
+          destino: 'precio_minimo',
+          anterior: row.precio_minimo,
+          nuevo: minimoFijo,
+          error: this.errorValores(ventaFinal, minimoFinal),
+        });
+      }
+    }
+    this.preview.set(cambios);
+    this.showPreview.set(true);
   }
 
   prepararReglasCosto(): void {
@@ -448,6 +563,8 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
     this.limpiarSeleccion();
     this.porcentajeVentaCosto.set(null);
     this.porcentajeMinimoCosto.set(null);
+    this.precioVentaFijo.set(null);
+    this.precioMinimoFijo.set(null);
     this.toast(`${cantidad} precios preparados. Revisa y guarda los cambios.`);
   }
 

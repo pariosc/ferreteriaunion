@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { EMPTY, Observable, expand, reduce, shareReplay, tap } from 'rxjs';
+import { EMPTY, Observable, expand, map, reduce, shareReplay, tap } from 'rxjs';
 import { CacheInvalidationService } from './cache-invalidation.service';
 
 export interface Producto {
@@ -50,7 +50,10 @@ export interface CatalogoProductoResumen {
   codigo?: string | null;
   nombre: string;
   marca?: string | null;
+  proveedor_global_id?: string | null;
   proveedor_global_nombre?: string | null;
+  categoria_global_id?: string | null;
+  categoria_global_nombre?: string | null;
   descripcion?: string | null;
   codigo_barras_global?: string | null;
   imagen_url?: string | null;
@@ -148,7 +151,15 @@ export interface CentroPreciosResponse {
   total: number;
   pagina: number;
   por_pagina: number;
+  grupo_activo?: { id: string; nombre: string } | null;
   items: CentroPrecioItem[];
+}
+
+export interface GrupoPrecioResumen {
+  id: string;
+  nombre: string;
+  total_items: number;
+  creado_en: string;
 }
 
 export interface CentroPrecioLoteItem {
@@ -639,11 +650,12 @@ export class InventarioService {
   getCatalogoProductos(q?: string): Observable<CatalogoProductoResumen[]> {
     let params = new HttpParams().set('limit', '500');
     if (q?.trim()) params = params.set('q', q.trim());
-    return this.http.get<CatalogoProductoResumen[]>('/catalog/productos', { params });
+    return this.http.get<{ items: CatalogoProductoResumen[]; total: number }>('/catalog/productos', { params })
+      .pipe(map(r => r.items));
   }
 
   getCatalogoDisponiblesParaTraer(q?: string): Observable<CatalogoProductoResumen[]> {
-    let params = new HttpParams().set('limit', '300');
+    let params = new HttpParams().set('limit', '500');
     if (q?.trim()) params = params.set('q', q.trim());
     return this.http.get<CatalogoProductoResumen[]>('/catalog/productos/disponibles', { params });
   }
@@ -755,7 +767,8 @@ export class InventarioService {
   }
 
   getCategoriasGlobales(): Observable<CategoriaGlobal[]> {
-    return this.http.get<CategoriaGlobal[]>('/catalog/categorias-globales');
+    return this.http.get<{ items: CategoriaGlobal[]; total: number }>('/catalog/categorias-globales', { params: { limit: '500' } })
+      .pipe(map(r => r.items));
   }
 
   createCategoria(categoria: Partial<Categoria>): Observable<Categoria> {
@@ -1008,6 +1021,7 @@ export class InventarioService {
     proveedorId?: string;
     marca?: string;
     estado?: string;
+    grupoId?: string | null;
     ordenarPor?: string;
     orden?: 'asc' | 'desc';
     pagina?: number;
@@ -1024,7 +1038,20 @@ export class InventarioService {
     if (filtros.categoriaId) params = params.set('categoria_id', filtros.categoriaId);
     if (filtros.proveedorId) params = params.set('proveedor_id', filtros.proveedorId);
     if (filtros.marca?.trim()) params = params.set('marca', filtros.marca.trim());
+    if (filtros.grupoId) params = params.set('grupo_id', filtros.grupoId);
     return this.http.get<CentroPreciosResponse>(`${this.apiUrl}/precios/centro`, { params });
+  }
+
+  getGruposPrecio(): Observable<GrupoPrecioResumen[]> {
+    return this.http.get<GrupoPrecioResumen[]>(`${this.apiUrl}/grupos-precio`);
+  }
+
+  crearGrupoPrecio(nombre: string, presentacionIds: string[]): Observable<GrupoPrecioResumen> {
+    return this.http.post<GrupoPrecioResumen>(`${this.apiUrl}/grupos-precio`, { nombre, presentacion_ids: presentacionIds });
+  }
+
+  eliminarGrupoPrecio(id: string): Observable<void> {
+    return this.http.delete<void>(`${this.apiUrl}/grupos-precio/${id}`);
   }
 
   getCentroPrecioLotes(sucursalId: string, productoId: string): Observable<CentroPrecioLotesResponse> {

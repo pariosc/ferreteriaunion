@@ -224,7 +224,6 @@
               <th class="hide-md">Clasificación global</th>
               <th class="hide-md">Proveedores</th>
               <th>P. Compra</th>
-              <th>Precios de venta</th>
               <th>Stock</th>
               <th>Disponibilidad</th>
               <th>Nivel stock</th>
@@ -269,11 +268,6 @@
               </td>
               <td class="hide-md text-muted text-sm" data-label="Proveedores">{{ getProductoProveedoresLabel(p) }}</td>
               <td class="mono text-sm" data-label="P. Compra">Bs {{ p.precio_compra }}</td>
-              <td data-label="Precios de venta">
-                <button type="button" class="btn-outline-xs" (click)="abrirPresentaciones(p, true)">
-                  <mat-icon>sell</mat-icon> Ver por presentación
-                </button>
-              </td>
               <td data-label="Stock">
                 <span class="stock-num"
                   [class.text-danger]="estadoProducto(p)==='agotado'"
@@ -298,12 +292,6 @@
                 <div class="row-actions">
                   <button class="action-btn btn-edit" matTooltip="Editar" (click)="abrirEditar(p)">
                     <mat-icon>edit</mat-icon>
-                  </button>
-                  <button class="action-btn btn-presentations" matTooltip="Administrar presentaciones y precios" (click)="abrirPresentaciones(p, true)">
-                    <mat-icon>sell</mat-icon>
-                  </button>
-                  <button class="action-btn btn-edit" matTooltip="Emparejar catalizador" (click)="abrirEditar(p)">
-                    <mat-icon>link</mat-icon>
                   </button>
                   <button *ngIf="canProductosEditar() && p.esta_activo === false" class="action-btn btn-activate"
                     matTooltip="Activar producto" (click)="toggleActivoProducto(p)">
@@ -1675,7 +1663,7 @@
           <button *ngIf="c.estado === 'completado'" class="btn-outline-sm" (click)="verConteo(c)">
             <mat-icon>visibility</mat-icon> Ver
           </button>
-          <button *ngIf="c.estado !== 'completado' && c.estado !== 'anulado'" class="btn-ghost-sm danger" (click)="anularConteo(c)">
+          <button *ngIf="c.estado !== 'completado' && c.estado !== 'anulado' && canStockAjustar()" class="btn-ghost-sm danger" (click)="anularConteo(c)">
             <mat-icon>block</mat-icon> Anular
           </button>
         </div>
@@ -1740,8 +1728,17 @@
         <button class="btn-outline-sm" *ngIf="conteo.estado === 'en_progreso'" (click)="guardarConteoProgreso()" [disabled]="conteoGuardando">
           <mat-icon>save</mat-icon> Guardar
         </button>
-        <button class="btn-primary-sm" *ngIf="conteo.estado === 'en_progreso'" (click)="completarConteo()" [disabled]="conteoGuardando">
+        <button class="btn-primary-sm" *ngIf="conteo.estado === 'en_progreso' && canStockAjustar()" (click)="completarConteo()" [disabled]="conteoGuardando">
           <mat-icon>check</mat-icon> Finalizar
+        </button>
+        <span class="conteo-activo-stats" *ngIf="conteo.estado === 'en_progreso' && !canStockAjustar()">
+          Guardado. Un administrador debe finalizar el conteo.
+        </span>
+        <button class="btn-outline-sm" matTooltip="Exportar a Excel" (click)="exportarConteoExcel()">
+          <mat-icon>grid_on</mat-icon>
+        </button>
+        <button class="btn-outline-sm" matTooltip="Exportar a PDF" (click)="exportarConteoPdf()">
+          <mat-icon>picture_as_pdf</mat-icon>
         </button>
         <button class="btn-icon" (click)="cerrarConteoActivo()"><mat-icon>close</mat-icon></button>
       </div>

@@ -783,7 +783,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   canVerAlertas(): boolean { return this.authService.canAccess(['inventario']); }
   canVerMovimientos(): boolean { return this.authService.canAccess(['inventario']); }
   canVerCategorias(): boolean { return this.authService.canAccess(['inventario']); }
-  canVerConteo(): boolean { return this.authService.isAdmin(); }
+  canVerConteo(): boolean { return this.authService.canAccess(['inventario']); }
   canActualizarPrecios(): boolean { return this.authService.canModuleAction('inventario', 'editar'); }
   canVerSugerenciaPedido(): boolean { return this.authService.canAccess(['inventario']); }
 
@@ -1731,6 +1731,61 @@ export class InventarioComponent implements OnInit, OnDestroy {
         error: err => { this.conteoGuardando = false; this.toast(getErrorMessage(err, 'Error al completar'), 'error'); }
       });
     });
+  }
+
+  private conteoReporteData(conteo: ConteoFisico) {
+    const header: DocHeader = {
+      title: `Conteo físico ${conteo.numero || ''}`.trim(),
+      subtitle: 'Ferretería Unión',
+      filters: [
+        { label: 'Almacén', value: conteo.almacen_nombre || '-' },
+        { label: 'Estado', value: this.conteoEstadoLabel(conteo.estado) },
+        { label: 'Responsable', value: conteo.usuario_nombre || '-' },
+      ]
+    };
+    const rows = conteo.detalles.map(d => ({
+      codigo: d.producto_codigo || '-',
+      nombre: d.producto_nombre,
+      marca: d.producto_marca || '-',
+      stock_sistema: d.stock_sistema,
+      cantidad_contada: d.cantidad_contada ?? '-',
+      diferencia: d.diferencia ?? '-',
+      costo_unitario: d.costo_unitario ?? '-',
+    }));
+    return { header, rows };
+  }
+
+  exportarConteoExcel() {
+    const conteo = this.conteoActivo();
+    if (!conteo) return;
+    const { header, rows } = this.conteoReporteData(conteo);
+    const columns = [
+      { key: 'codigo', header: 'Código' },
+      { key: 'nombre', header: 'Producto' },
+      { key: 'marca', header: 'Marca' },
+      { key: 'stock_sistema', header: 'Stock sistema' },
+      { key: 'cantidad_contada', header: 'Cantidad contada' },
+      { key: 'diferencia', header: 'Diferencia' },
+      { key: 'costo_unitario', header: 'Costo unitario' },
+    ];
+    this.reportingService.generarExcel(header, columns, rows, `conteo_${conteo.numero || conteo.id}_${this.formatDate(new Date())}.xlsx`);
+  }
+
+  exportarConteoPdf() {
+    const conteo = this.conteoActivo();
+    if (!conteo) return;
+    const { header, rows } = this.conteoReporteData(conteo);
+    const columns = [
+      { header: 'Código', width: 24 },
+      { header: 'Producto', width: 60 },
+      { header: 'Marca', width: 26 },
+      { header: 'Stock sistema', width: 22 },
+      { header: 'Cant. contada', width: 22 },
+      { header: 'Diferencia', width: 20 },
+      { header: 'Costo unitario', width: 22 },
+    ];
+    const data = rows.map(r => ({ 0: r.codigo, 1: r.nombre, 2: r.marca, 3: r.stock_sistema, 4: r.cantidad_contada, 5: r.diferencia, 6: r.costo_unitario }));
+    this.reportingService.generarPdf(header, columns, data, `conteo_${conteo.numero || conteo.id}_${this.formatDate(new Date())}.pdf`);
   }
 
   anularConteo(conteo: ConteoFisico) {

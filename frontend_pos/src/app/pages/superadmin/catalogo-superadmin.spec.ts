@@ -39,14 +39,15 @@ describe('CatalogoSuperadmin', () => {
 
   beforeEach(() => {
     service = {
-      getCatalogoProductos: vi.fn(() => of([row({ id: 'c1' }), row({ id: 'c2', nombre: 'Sierra' })])),
+      getCatalogoProductos: vi.fn(() => of({ items: [row({ id: 'c1' }), row({ id: 'c2', nombre: 'Sierra' })], total: 2 })),
       createCatalogoProducto: vi.fn(() => of(row({ id: 'nuevo' }))),
       updateCatalogoProducto: vi.fn(() => of(row({ id: 'c1' }))),
       uploadCatalogoImagen: vi.fn(() => of({ imagen_url: '/static/productos/x.webp' })),
       descargarPlantillaCatalogo: vi.fn(() => of(new Blob())),
       importarCatalogo: vi.fn(() => of({ creados: 2, actualizados: 1, total_errores: 0, errores: [] })),
       fusionarCatalogoProductos: vi.fn(() => of({ fusionados: 3 })),
-      getCategoriasGlobales: vi.fn(() => of([])),
+      getCategoriasGlobales: vi.fn(() => of({ items: [], total: 0 })),
+      getTodasCategoriasGlobales: vi.fn(() => of([])),
       getProveedoresGlobales: vi.fn(() => of([])),
     };
     snack = { open: vi.fn() };
@@ -54,10 +55,14 @@ describe('CatalogoSuperadmin', () => {
     build();
   });
 
-  it('carga el catálogo (incluir_inactivos=true) en ngOnInit', () => {
+  it('carga la página de productos (incluirInactivos=true) y la lista para fusión (incluirInactivos=false) en ngOnInit', () => {
     component.ngOnInit();
-    expect(service.getCatalogoProductos).toHaveBeenCalledWith(true);
+    // Dos llamadas: la tabla paginada y la lista aparte para "Conciliar duplicados".
+    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(2);
+    expect(service.getCatalogoProductos).toHaveBeenCalledWith(expect.objectContaining({ skip: 0, limit: 100, incluirInactivos: true }));
+    expect(service.getCatalogoProductos).toHaveBeenCalledWith(expect.objectContaining({ limit: 500, incluirInactivos: false }));
     expect(component.catalogo.length).toBe(2);
+    expect(component.catalogoTotal).toBe(2);
     expect(component.loading).toBe(false);
   });
 
@@ -72,7 +77,7 @@ describe('CatalogoSuperadmin', () => {
     expect(service.createCatalogoProducto.mock.calls[0][0].codigo).toBe('CEP-001');
     expect(service.createCatalogoProducto.mock.calls[0][0].nombre).toBe('Cepillo');
     expect(service.updateCatalogoProducto).not.toHaveBeenCalled();
-    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(1);
+    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(2);
     expect(component.editando).toBeNull();
   });
 
@@ -120,7 +125,7 @@ describe('CatalogoSuperadmin', () => {
 
     expect(service.fusionarCatalogoProductos).toHaveBeenCalledWith('c1', 'c2');
     expect(component.fusion).toEqual({ origen: '', destino: '' });
-    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(1);
+    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(2);
   });
 
   it('importar() sube el archivo elegido y refresca', () => {
@@ -132,7 +137,7 @@ describe('CatalogoSuperadmin', () => {
     component.importar(event);
 
     expect(service.importarCatalogo).toHaveBeenCalledWith(file);
-    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(1);
+    expect(service.getCatalogoProductos).toHaveBeenCalledTimes(2);
   });
 
   it('escanearCodigo() vuelca el código escaneado al formulario', () => {
@@ -153,8 +158,8 @@ describe('CatalogoSuperadmin', () => {
     expect(component.imagenPendiente).toBeNull();
   });
 
-  it('activos excluye los inactivos (usado en el selector de fusión)', () => {
-    component.catalogo = [row({ id: 'a', estado: 'verificado' }), row({ id: 'b', estado: 'inactivo' })];
+  it('activos refleja la lista cargada aparte para el selector de fusión', () => {
+    component.activosParaFusion = [row({ id: 'a', estado: 'verificado' })];
     expect(component.activos.map(x => x.id)).toEqual(['a']);
   });
 });

@@ -23,6 +23,7 @@ PERMISOS_BASE = [
     {"codigo": "personas", "nombre": "Personas", "descripcion": "Acceso a Usuarios, Roles y Clientes"},
     {"codigo": "sucursales", "nombre": "Sucursales", "descripcion": "Acceso a Sucursales"},
     {"codigo": "caja", "nombre": "Caja", "descripcion": "Acceso a Caja"},
+    {"codigo": "cajero", "nombre": "Cobros", "descripcion": "Acceso a la página de cobros"},
     {"codigo": "operaciones", "nombre": "Operaciones", "descripcion": "Acceso a Operaciones"},
     {"codigo": "configuracion", "nombre": "Configuración", "descripcion": "Acceso a Configuración"},
     {"codigo": "reportes", "nombre": "Reportes", "descripcion": "Acceso a Reportes"},
@@ -34,6 +35,8 @@ PERMISOS_BASE = [
     {"codigo": "stock_ajustar", "nombre": "Ajustar Stock", "descripcion": "Permite ajustar inventario"},
     {"codigo": "caja_abrir", "nombre": "Abrir Caja", "descripcion": "Permite abrir sesión de caja"},
     {"codigo": "caja_cerrar", "nombre": "Cerrar Caja", "descripcion": "Permite cerrar sesión de caja"},
+    {"codigo": "ventas_enviar_caja", "nombre": "Enviar Ventas a Caja", "descripcion": "Permite congelar y enviar una nota a caja"},
+    {"codigo": "caja_cobrar", "nombre": "Cobrar Notas", "descripcion": "Permite tomar y cobrar notas pendientes"},
     {"codigo": "ventas_anular", "nombre": "Anular Ventas", "descripcion": "Permite anular ventas"},
     {"codigo": "ventas_devolucion", "nombre": "Devoluciones", "descripcion": "Permite procesar devoluciones"},
 ]
@@ -41,17 +44,21 @@ PERMISOS_BASE = [
 ROLES_BASE = [
     {"nombre": "admin", "descripcion": "Administrador del sistema", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
-        "caja", "operaciones", "configuracion", "reportes", "solicitudes", "notas",
-        "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular", "ventas_devolucion",
+        "caja", "cajero", "operaciones", "configuracion", "reportes", "solicitudes", "notas",
+        "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_enviar_caja", "caja_cobrar", "ventas_anular", "ventas_devolucion",
     ]},
     {"nombre": "vendedor", "descripcion": "Vendedor de piso", "permisos": [
-        "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "caja_abrir", "caja_cerrar",
-        "operaciones", "solicitudes", "notas",
+        "dashboard", "ventas", "clientes", "ventas_historial", "inventario",
+        "operaciones", "solicitudes", "notas", "ventas_enviar_caja",
+    ]},
+    {"nombre": "vendedor_cajero", "descripcion": "Vendedor autorizado para operar caja y cobrar notas", "permisos": [
+        "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "caja", "cajero", "caja_abrir", "caja_cerrar",
+        "operaciones", "solicitudes", "notas", "ventas_enviar_caja", "caja_cobrar",
     ]},
     {"nombre": "superadmin", "descripcion": "Superadministrador global", "permisos": [
         "dashboard", "ventas", "clientes", "ventas_historial", "inventario", "personas", "sucursales",
-        "caja", "operaciones", "configuracion", "reportes", "solicitudes", "notas",
-        "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_anular", "ventas_devolucion",
+        "caja", "cajero", "operaciones", "configuracion", "reportes", "solicitudes", "notas",
+        "editar", "eliminar", "stock_ajustar", "caja_abrir", "caja_cerrar", "ventas_enviar_caja", "caja_cobrar", "ventas_anular", "ventas_devolucion",
     ]},
 ]
 

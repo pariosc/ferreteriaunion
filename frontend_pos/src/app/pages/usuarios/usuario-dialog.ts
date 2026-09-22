@@ -55,7 +55,7 @@ import { MatCheckboxModule } from '@angular/material/checkbox';
           <mat-label>Rol</mat-label>
           <mat-select formControlName="rol_id" required>
             <mat-option *ngFor="let rol of roles" [value]="rol.id">
-              {{ rol.nombre | titlecase }}
+              {{ rol.nombre === 'vendedor_cajero' ? 'Vendedor cajero (autorizado para cobrar)' : (rol.nombre | titlecase) }}
             </mat-option>
           </mat-select>
           @if (form.get('rol_id')?.invalid && form.get('rol_id')?.touched) {
@@ -139,7 +139,8 @@ export class UsuarioDialog implements OnInit {
     const rolId = this.form.get('rol_id')?.value;
     const rol = this.roles.find(r => r.id === rolId);
     const nombreRol = (rol?.nombre || '').toLowerCase();
-    this.showSucursal = ['vendedor', 'admin'].includes(nombreRol);
+    // Los roles personalizados y vendedor_cajero también operan en una sucursal.
+    this.showSucursal = !!rol && nombreRol !== 'superadmin';
     if (!this.showSucursal) {
       this.form.get('sucursal_id')?.setValue(null);
     }

@@ -823,6 +823,16 @@ class CentroPreciosUpdateRequest(BaseModel):
     items: list[CentroPrecioUpdateItem]
 
 
+class GrupoPrecioRequest(BaseModel):
+    nombre: str = Field(min_length=1, max_length=120)
+    presentacion_ids: list[UUID] = Field(min_length=1, max_length=500)
+
+
+class GrupoPrecioUpdateRequest(BaseModel):
+    nombre: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    presentacion_ids: Optional[list[UUID]] = Field(default=None, max_length=500)
+
+
 class ConteoFisicoCreate(BaseModel):
     almacen_id: UUID
     incluir_sin_stock: bool = False

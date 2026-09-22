@@ -35,6 +35,10 @@ export interface PosSession {
   descuento_tipo: string;
   estado: string;
   version: number;
+  codigo_cobro?: string | null;
+  enviado_caja_en?: string | null;
+  expira_en?: string | null;
+  venta_id?: string | null;
   items: PosSessionItem[];
 }
 
@@ -113,5 +117,9 @@ export class PosSessionService {
 
   checkout(sessionId: string, version?: number, pagos?: { metodo_pago: string; monto: number; monto_recibido?: number; referencia?: string }[]): Observable<any> {
     return this.http.post<any>(`${this.apiUrl}/${sessionId}/checkout`, { version, pagos });
+  }
+
+  sendToCashier(sessionId: string, version?: number): Observable<any> {
+    return this.http.post<any>(`${this.apiUrl}/${sessionId}/enviar-caja`, { version });
   }
 }

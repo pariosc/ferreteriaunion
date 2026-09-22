@@ -24,6 +24,7 @@ export class AuthService {
   private readonly adminDefaultRoutes = [
     { permission: 'dashboard', route: '/admin/dashboard' },
     { permission: 'ventas', route: '/admin/ventas' },
+    { permission: 'cajero', route: '/admin/cobros' },
     { permission: 'caja', route: '/admin/caja' },
     { permission: 'ventas_historial', route: '/admin/historial-ventas' },
     { permission: 'solicitudes', route: '/admin/solicitudes' },
@@ -41,6 +42,7 @@ export class AuthService {
   private readonly vendedorDefaultRoutes = [
     { permission: 'dashboard', route: '/vendedor/dashboard' },
     { permission: 'ventas', route: '/vendedor/ventas' },
+    { permission: 'cajero', route: '/vendedor/cobros' },
     { permission: 'caja', route: '/vendedor/caja' },
     { permission: 'ventas_historial', route: '/vendedor/historial-ventas' },
     { permission: 'solicitudes', route: '/vendedor/solicitudes' },

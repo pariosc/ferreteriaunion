@@ -172,9 +172,38 @@ export class DashboardComponent implements OnInit, OnDestroy, AfterViewInit {
       this.selectedPeriod = value;
       this.usingCustomRange = false;
       this.heroGrowthLabel = this.getGrowthLabel(value);
+      const rango = this.computePeriodRange(value);
+      this.fechaInicioModel = rango.desde;
+      this.fechaFinModel = rango.hasta;
       this.loadData(value);
       this.cargarVendedores();
     }
+  }
+
+  // Misma semántica que _get_period_range en dashboard_router.py (backend), solo
+  // para reflejar el rango real en los inputs de fecha manual -- el backend sigue
+  // resolviendo las fechas de negocio a partir de `period`, esto es solo display.
+  private computePeriodRange(period: string): { desde: string; hasta: string } {
+    const today = new Date();
+    let start: Date;
+    switch (period) {
+      case 'today':
+        start = today;
+        break;
+      case 'week': {
+        const dow = (today.getDay() + 6) % 7; // lunes = 0
+        start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - dow);
+        break;
+      }
+      case 'year':
+        start = new Date(today.getFullYear(), 0, 1);
+        break;
+      case 'month':
+      default:
+        start = new Date(today.getFullYear(), today.getMonth(), 1);
+        break;
+    }
+    return { desde: this.formatDate(start), hasta: this.formatDate(today) };
   }
 
   private getGrowthLabel(period: string): string {

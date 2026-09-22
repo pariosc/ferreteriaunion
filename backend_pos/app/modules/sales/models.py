@@ -93,11 +93,13 @@ class Venta(Base):
         Index('ix_ventas_sucursal_creado_en', 'sucursal_id', 'creado_en'),
         Index('ix_ventas_almacen_creado_en', 'almacen_id', 'creado_en'),
         Index('ix_ventas_cliente_id', 'cliente_id'),
+        Index('ix_ventas_cobrado_por_creado_en', 'cobrado_por_id', 'creado_en'),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     numero_nota = Column(Integer, Sequence('venta_numero_seq'), unique=True, nullable=False)
     sucursal_id = Column(UUID(as_uuid=True), ForeignKey("sucursales.id"), nullable=False)
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    cobrado_por_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
     almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
     cliente_id = Column(UUID(as_uuid=True), ForeignKey("clientes.id"))
     sesion_caja_id = Column(UUID(as_uuid=True), ForeignKey("sesiones_caja.id"))
@@ -116,6 +118,7 @@ class Venta(Base):
 
     cliente = relationship("Cliente", foreign_keys=[cliente_id])
     usuario = relationship("Usuario", foreign_keys=[usuario_id])
+    cobrado_por = relationship("Usuario", foreign_keys=[cobrado_por_id])
     anulador = relationship("Usuario", foreign_keys=[anulada_por])
     almacen = relationship("Almacen", foreign_keys=[almacen_id])
     sucursal = relationship("Sucursal", foreign_keys=[sucursal_id])
@@ -352,6 +355,9 @@ class PosSession(Base):
     __tablename__ = "pos_sessions"
     __table_args__ = (
         Index('ix_pos_sessions_usuario_scope_estado', 'usuario_id', 'sucursal_id', 'almacen_id', 'estado'),
+        Index('ix_pos_sessions_sucursal_estado_enviado', 'sucursal_id', 'estado', 'enviado_caja_en'),
+        Index('ix_pos_sessions_usuario_estado_enviado', 'usuario_id', 'estado', 'enviado_caja_en'),
+        Index('ix_pos_sessions_expira_estado', 'expira_en', 'estado'),
     )
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
@@ -363,14 +369,28 @@ class PosSession(Base):
     descuento_tipo = Column(String(10), default="bs")
     estado = Column(String(20), default="abierta", nullable=False)
     version = Column(Integer, default=1, nullable=False)
+    codigo_cobro = Column(String(12), unique=True, nullable=True)
+    enviado_caja_en = Column(DateTime(timezone=True), nullable=True)
+    expira_en = Column(DateTime(timezone=True), nullable=True)
+    tomado_por_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
+    tomado_en = Column(DateTime(timezone=True), nullable=True)
+    tomado_hasta = Column(DateTime(timezone=True), nullable=True)
+    rechazado_por_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
+    rechazado_en = Column(DateTime(timezone=True), nullable=True)
+    motivo_rechazo = Column(String(500), nullable=True)
+    venta_id = Column(UUID(as_uuid=True), ForeignKey("ventas.id"), unique=True, nullable=True)
     creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     actualizado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
-    usuario = relationship("Usuario")
+    usuario = relationship("Usuario", foreign_keys=[usuario_id])
     sucursal = relationship("Sucursal")
     almacen = relationship("Almacen")
     cliente = relationship("Cliente")
     items = relationship("PosSessionItem", back_populates="session", cascade="all, delete-orphan")
+    reservas = relationship("PosSessionReserva", back_populates="session", cascade="all, delete-orphan")
+    tomado_por = relationship("Usuario", foreign_keys=[tomado_por_id])
+    rechazado_por = relationship("Usuario", foreign_keys=[rechazado_por_id])
+    venta = relationship("Venta", foreign_keys=[venta_id])
 
 
 class PosSessionItem(Base):
@@ -405,3 +425,29 @@ class PosSessionItem(Base):
     producto = relationship("Producto", foreign_keys=[producto_id])
     presentacion = relationship("ProductoPresentacion", foreign_keys=[presentacion_id])
     producto_principal = relationship("Producto", foreign_keys=[producto_principal_id])
+    reservas = relationship("PosSessionReserva", back_populates="session_item", cascade="all, delete-orphan")
+
+
+class PosSessionReserva(Base):
+    __tablename__ = "pos_session_reservas"
+    __table_args__ = (
+        Index('ix_pos_reserva_lote_estado', 'lote_item_id', 'estado'),
+        Index('ix_pos_reserva_session_estado', 'session_id', 'estado'),
+        Index('ix_pos_reserva_expira_estado', 'expira_en', 'estado'),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    session_id = Column(UUID(as_uuid=True), ForeignKey("pos_sessions.id", ondelete="CASCADE"), nullable=False)
+    session_item_id = Column(UUID(as_uuid=True), ForeignKey("pos_session_items.id", ondelete="CASCADE"), nullable=False)
+    lote_item_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id", ondelete="RESTRICT"), nullable=False)
+    cantidad_reservada = Column(Numeric(18, 6), nullable=False)
+    cantidad_consumida = Column(Numeric(18, 6), nullable=False, default=Decimal("0"))
+    costo_unitario_snapshot = Column(Numeric(12, 2), nullable=False)
+    estado = Column(String(20), nullable=False, default="reservada")
+    expira_en = Column(DateTime(timezone=True), nullable=False)
+    creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    actualizado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    session = relationship("PosSession", back_populates="reservas")
+    session_item = relationship("PosSessionItem", back_populates="reservas")
+    lote_item = relationship("LoteItem")

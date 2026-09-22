@@ -11,7 +11,16 @@
           "/manifest.webmanifest",
           "/icon-192x192.png",
           "/icon-512x512.png",
-          "/*.css",
+          "/*.css"
+        ]
+      }
+    },
+    {
+      "name": "app-js",
+      "installMode": "lazy",
+      "updateMode": "prefetch",
+      "resources": {
+        "files": [
           "/*.js"
         ]
       }

@@ -12,6 +12,7 @@ import { finalize, switchMap } from 'rxjs/operators';
 import {
   CuentaAdminResumen,
   DuenoCuentaCreate,
+  EstadoLicencia,
   SuperadminService,
 } from '../../services/superadmin.service';
 import { getErrorMessage } from '../../utils/http-error';
@@ -84,6 +85,18 @@ import { TempPasswordDialog } from '../usuarios/temp-password-dialog';
               <input matInput [(ngModel)]="duenoForm.telefono">
             </mat-form-field>
           </div>
+        </div>
+
+        <div class="license-block" *ngIf="!editando && licencia?.requiere_clave">
+          <p class="muted">
+            Ya existen {{ licencia?.cuentas_registradas }} de {{ licencia?.max_cuentas }} cuentas administradoras permitidas.
+            <ng-container *ngIf="licencia?.clave_configurada; else sinClave">Para crear otra ingrese la clave del propietario del sistema.</ng-container>
+            <ng-template #sinClave>Solo el propietario puede ampliar este límite en la configuración del servidor.</ng-template>
+          </p>
+          <mat-form-field appearance="outline" *ngIf="licencia?.clave_configurada">
+            <mat-label>Clave del propietario</mat-label>
+            <input matInput type="password" [(ngModel)]="clavePropietario" autocomplete="off">
+          </mat-form-field>
         </div>
 
         <div class="form-actions">
@@ -176,6 +189,8 @@ import { TempPasswordDialog } from '../usuarios/temp-password-dialog';
     .section-heading h2 { font-size: 1.08rem; }
     .owner-block { border-top: 1px solid var(--fu-border); margin-top: 4px; padding-top: 16px; }
     .owner-block h3 { font-size: .98rem; }
+    .license-block { border-top: 1px solid var(--fu-border); margin-top: 4px; padding: 16px 0 4px; }
+    .license-block mat-form-field { max-width: 320px; }
     .form-grid { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(180px, 1fr) auto; gap: 12px; align-items: center; }
     .owner-grid { grid-template-columns: repeat(2, minmax(220px, 1fr)); }
     .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -196,6 +211,8 @@ export class AdministradoresSuperadmin implements OnInit {
   editando: CuentaAdminResumen | null = null;
   creandoDuenoPara: CuentaAdminResumen | null = null;
   form = { nombre: '', codigo: '', esta_activo: true };
+  licencia: EstadoLicencia | null = null;
+  clavePropietario = '';
   duenoForm = this.nuevoDueno();
   duenoExistenteForm = this.nuevoDueno();
 
@@ -210,6 +227,10 @@ export class AdministradoresSuperadmin implements OnInit {
   cargar() {
     this.loading = true;
     this.error = '';
+    this.superadmin.getLicencia().subscribe({
+      next: l => this.licencia = l,
+      error: () => this.licencia = null,
+    });
     this.superadmin.getCuentasAdmin().pipe(finalize(() => this.loading = false)).subscribe({
       next: r => this.cuentas = r || [],
       error: e => {
@@ -236,6 +257,7 @@ export class AdministradoresSuperadmin implements OnInit {
 
   cancelarEdicion() {
     this.editando = null;
+    this.clavePropietario = '';
     this.form = { nombre: '', codigo: '', esta_activo: true };
     this.duenoForm = this.nuevoDueno();
   }
@@ -270,8 +292,13 @@ export class AdministradoresSuperadmin implements OnInit {
 
     const dueno = this.normalizarDueno(this.duenoForm);
     if (!this.duenoValido(dueno)) return;
+    const clave = this.licencia?.requiere_clave ? this.clavePropietario : '';
+    if (this.licencia?.requiere_clave && this.licencia.clave_configurada && !clave) {
+      this.toast('Ingrese la clave del propietario para crear otra cuenta');
+      return;
+    }
     this.busy = true;
-    this.superadmin.createCuentaAdminConDueno({ ...this.form, nombre, codigo, dueno })
+    this.superadmin.createCuentaAdminConDueno({ ...this.form, nombre, codigo, dueno, ...(clave ? { clave_propietario: clave } : {}) })
       .pipe(finalize(() => this.busy = false))
       .subscribe({
         next: res => {
