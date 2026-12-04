@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_admin, assert_almacen_access, assert_catalog_entity_access, assert_cuenta_admin_access, assert_sucursal_access, assert_sucursal_record_access, assert_transferencia_origin_access, filter_query_by_cuenta, get_allowed_almacen_ids, get_target_cuenta_admin_id, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.websocket_manager import manager
+from app.core.search import contains_text_without_accents, search_relevance, search_terms
 from app.modules.inventory import models, schemas, crud
 from app.modules.inventory.barcodes import assert_barcode_available
 from app.modules.inventory.image_storage import (
@@ -565,6 +566,35 @@ def _consumir_fifo_salida(db: Session, producto_id: UUID, almacen_id: UUID, cant
         consumo.append((item, tomar))
         restante -= tomar
     return consumo
+
+
+def _distribuir_cantidad_conversion(cantidad_resultado: Decimal, cantidades_origen: list[Decimal], total_origen: Decimal) -> list[Decimal]:
+    """Distribuye el rendimiento entre las capas FIFO y conserva el total a seis decimales."""
+    asignadas: list[Decimal] = []
+    acumulado = Decimal("0")
+    for index, cantidad_origen in enumerate(cantidades_origen):
+        cantidad_resultado_capa = (
+            cantidad_resultado - acumulado
+            if index == len(cantidades_origen) - 1
+            else (cantidad_resultado * cantidad_origen / total_origen).quantize(Decimal("0.000001"))
+        )
+        if cantidad_resultado_capa <= 0:
+            raise HTTPException(status_code=400, detail="La cantidad resultante es demasiado pequeña para conservar la trazabilidad FIFO")
+        asignadas.append(cantidad_resultado_capa)
+        acumulado += cantidad_resultado_capa
+    return asignadas
+
+
+def _normalizar_cantidad_conversion(cantidad: Decimal) -> Decimal:
+    if not cantidad.is_finite():
+        raise HTTPException(status_code=400, detail="Las cantidades deben ser valores finitos")
+    try:
+        normalizada = cantidad.quantize(Decimal("0.000001"))
+    except InvalidOperation:
+        raise HTTPException(status_code=400, detail="Las cantidades superan el rango admitido")
+    if normalizada <= 0 or normalizada >= Decimal("1000000000000"):
+        raise HTTPException(status_code=400, detail="Las cantidades deben ser positivas y representables en stock")
+    return normalizada
 
 
 def _capas_fifo_ajuste(db: Session, producto_id: UUID, almacen_id: UUID, cantidad_base: Decimal) -> list[tuple]:
@@ -3258,6 +3288,8 @@ def _actualizar_precio_venta_desde_operacion(
     almacen: models.Almacen,
     presentacion: models.ProductoPresentacion,
     precio_venta,
+    precio_minimo=None,
+    actualizar_minimo: bool = False,
     usuario_id: UUID | None,
     origen: str,
 ) -> bool:
@@ -3273,7 +3305,7 @@ def _actualizar_precio_venta_desde_operacion(
         sucursal=sucursal,
         presentacion=presentacion,
         precio_venta=precio_venta,
-        precio_minimo=actual.precio_minimo if actual else None,
+        precio_minimo=precio_minimo if actualizar_minimo else (actual.precio_minimo if actual else None),
         esta_activo=Decimal(str(precio_venta or 0)) > 0,
         usuario_id=usuario_id,
         origen=origen,
@@ -3300,11 +3332,13 @@ def _costos_vigentes_sucursal(
         )
         .join(models.Lote, models.Lote.id == models.LoteItem.lote_id)
         .join(models.Almacen, models.Almacen.id == models.Lote.almacen_id)
+        .outerjoin(models.MovimientoStock, models.MovimientoStock.id == models.Lote.movimiento_id)
         .filter(
             models.LoteItem.producto_id.in_(producto_ids),
             models.Almacen.sucursal_id == sucursal.id,
             models.Almacen.cuenta_admin_id == sucursal.cuenta_admin_id,
             models.Lote.esta_activo == True,
+            or_(models.Lote.movimiento_id.is_(None), models.MovimientoStock.id.is_(None), models.MovimientoStock.anulado == False),
         )
         .order_by(
             models.LoteItem.producto_id.asc(),
@@ -3447,6 +3481,7 @@ def listar_centro_precios(
         models.ProductoPresentacion.esta_activo == True,
         models.ProductoPresentacion.permite_venta == True,
     )
+    search = (q or "").strip()
     if grupo_activo is not None:
         # Un grupo es una lista curada a propósito -- se ve completo, sin
         # mezclarse con filtros de categoría/proveedor/marca/búsqueda/estado
@@ -3466,21 +3501,28 @@ def listar_centro_precios(
         marca_filter = (marca or "").strip()
         if marca_filter:
             query = query.filter(or_(
-                models.Producto.marca.ilike(marca_filter),
-                models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(marca_filter)),
+                func.unaccent(func.lower(models.Producto.marca)) == func.unaccent(func.lower(marca_filter)),
+                models.Producto.catalogo_producto.has(
+                    func.unaccent(func.lower(CatalogoProducto.marca)) == func.unaccent(func.lower(marca_filter))
+                ),
             ))
-        search = (q or "").strip()
         if search:
-            pattern = f"%{search}%"
-            query = query.filter(or_(
-                models.Producto.nombre.ilike(pattern),
-                models.Producto.codigo.ilike(pattern),
-                models.Producto.marca.ilike(pattern),
-                models.Producto.catalogo_producto.has(CatalogoProducto.nombre.ilike(pattern)),
-                models.Producto.catalogo_producto.has(CatalogoProducto.marca.ilike(pattern)),
-                models.ProductoPresentacion.nombre.ilike(pattern),
-                models.ProductoPresentacion.codigo_barras.ilike(pattern),
-            ))
+            terminos = search_terms(search)
+            if terminos:
+                query = query.filter(and_(*[
+                    or_(
+                        contains_text_without_accents(models.Producto.nombre, termino),
+                        contains_text_without_accents(models.Producto.codigo, termino),
+                        contains_text_without_accents(models.Producto.marca, termino),
+                        models.Producto.catalogo_producto.has(or_(
+                            contains_text_without_accents(CatalogoProducto.nombre, termino),
+                            contains_text_without_accents(CatalogoProducto.marca, termino),
+                        )),
+                        contains_text_without_accents(models.ProductoPresentacion.nombre, termino),
+                        contains_text_without_accents(models.ProductoPresentacion.codigo_barras, termino),
+                    )
+                    for termino in terminos
+                ]))
 
     resultados = query.all()
     costos_sucursal = _costos_vigentes_sucursal(
@@ -3601,6 +3643,14 @@ def listar_centro_precios(
     if ordenar_por not in sort_keys:
         raise HTTPException(status_code=400, detail="Orden no válido")
     rows.sort(key=sort_keys[ordenar_por], reverse=orden.lower() == "desc")
+    if search and grupo_activo is None and ordenar_por == "producto":
+        # Mantener paginación server-side y priorizar resultados relevantes antes
+        # del orden alfabético estable de productos/presentaciones.
+        rows.sort(key=lambda row: search_relevance(search, [
+            [row["producto_codigo"]],
+            [row["producto_nombre"], row["presentacion_nombre"]],
+            [row["marca"], row["proveedor_nombre"]],
+        ]))
     total_filtrado = len(rows)
     # Un grupo es una lista chica y curada a propósito -- se devuelve completo,
     # sin paginar, para que "aplicar a todo el grupo" no deje afuera a nadie.
@@ -3652,6 +3702,7 @@ def listar_lotes_centro_precios(
         )
         .join(models.Lote, models.Lote.id == models.LoteItem.lote_id)
         .join(models.Almacen, models.Almacen.id == models.Lote.almacen_id)
+        .outerjoin(models.MovimientoStock, models.MovimientoStock.id == models.Lote.movimiento_id)
         .outerjoin(models.Compra, models.Compra.id == models.LoteItem.compra_id)
         .outerjoin(models.Proveedor, models.Proveedor.id == models.Compra.proveedor_id)
         .filter(
@@ -3659,6 +3710,7 @@ def listar_lotes_centro_precios(
             models.Almacen.sucursal_id == sucursal.id,
             models.Almacen.cuenta_admin_id == sucursal.cuenta_admin_id,
             models.Lote.esta_activo == True,
+            or_(models.Lote.movimiento_id.is_(None), models.MovimientoStock.id.is_(None), models.MovimientoStock.anulado == False),
         )
         .order_by(models.Lote.creado_en.asc(), models.LoteItem.id.asc())
         .all()
@@ -4441,12 +4493,21 @@ def registrar_entradas_bulk(
                         qty_in=cantidad_base,
                         cost_in=costo_unitario_base or item.precio_compra,
                     )
-                if item.precio_venta is not None:
+                actualizar_minimo = "precio_venta_minimo" in item.model_fields_set
+                if item.precio_venta is not None or actualizar_minimo:
+                    precio_actual = db.query(models.SucursalPresentacionPrecio).filter(
+                        models.SucursalPresentacionPrecio.sucursal_id == almacen.sucursal_id,
+                        models.SucursalPresentacionPrecio.presentacion_id == presentacion.id,
+                    ).first()
                     precios_cambiados = _actualizar_precio_venta_desde_operacion(
                         db,
                         almacen=almacen,
                         presentacion=presentacion,
-                        precio_venta=item.precio_venta,
+                        precio_venta=item.precio_venta if item.precio_venta is not None else (
+                            precio_actual.precio_venta if precio_actual else producto.precio_venta
+                        ),
+                        precio_minimo=item.precio_venta_minimo,
+                        actualizar_minimo=actualizar_minimo,
                         usuario_id=current_user.id,
                         origen="entrada_bulk",
                     ) or precios_cambiados
@@ -4701,6 +4762,193 @@ def registrar_salidas_bulk(
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Error en transacción: {str(e)}")
 
+
+@router.post("/conversiones", response_model=schemas.ConversionInventarioResponse, status_code=status.HTTP_201_CREATED)
+def crear_conversion_inventario(
+    data: schemas.ConversionInventarioCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Consume producto origen por FIFO y registra el rendimiento como lote nuevo, atómicamente."""
+    _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
+    if data.producto_origen_id == data.producto_resultado_id:
+        raise HTTPException(status_code=400, detail="El producto de origen y el resultante deben ser distintos")
+    cantidad_origen = _normalizar_cantidad_conversion(data.cantidad_origen)
+    cantidad_resultado = _normalizar_cantidad_conversion(data.cantidad_resultado)
+
+    almacen = db.query(models.Almacen).filter(models.Almacen.id == data.almacen_id).with_for_update().first()
+    if not almacen:
+        raise HTTPException(status_code=404, detail="Almacén no encontrado")
+    assert_almacen_access(db, current_user, data.almacen_id)
+
+    try:
+        productos = db.query(models.Producto).filter(
+            models.Producto.id.in_([data.producto_origen_id, data.producto_resultado_id])
+        ).order_by(models.Producto.id.asc()).with_for_update().all()
+        por_id = {p.id: p for p in productos}
+        origen = por_id.get(data.producto_origen_id)
+        resultado = por_id.get(data.producto_resultado_id)
+        if not origen or not resultado:
+            raise HTTPException(status_code=404, detail="No se encontró uno de los productos")
+        _assert_producto_almacen_cuenta(origen, almacen)
+        _assert_producto_almacen_cuenta(resultado, almacen)
+        if origen.esta_activo is False or resultado.esta_activo is False:
+            raise HTTPException(status_code=400, detail="Los productos de una conversión deben estar activos")
+        _assert_producto_fisico_con_equivalencia(origen)
+        _assert_producto_fisico_con_equivalencia(resultado)
+
+        stock_origen = db.query(models.Stock).filter(
+            models.Stock.producto_id == origen.id,
+            models.Stock.almacen_id == almacen.id,
+        ).with_for_update().first()
+        if not stock_origen or Decimal(str(stock_origen.cantidad or 0)) < cantidad_origen:
+            disponible = Decimal(str(stock_origen.cantidad or 0)) if stock_origen else Decimal("0")
+            raise HTTPException(status_code=409, detail=f"Stock insuficiente de {origen.nombre}: disponible {disponible}")
+
+        capas_origen = _consumir_fifo_salida(db, origen.id, almacen.id, cantidad_origen)
+        costo_total = sum(
+            (Decimal(str(item.costo_unitario)) * cantidad for item, cantidad in capas_origen),
+            Decimal("0"),
+        ).quantize(Decimal("0.01"))
+        costo_unitario_resultado = (costo_total / cantidad_resultado).quantize(Decimal("0.01"))
+        if costo_total >= Decimal("10000000000000000") or costo_unitario_resultado >= Decimal("10000000000"):
+            raise HTTPException(status_code=400, detail="El costo calculado supera el rango admitido para lotes")
+
+        base_resultado = db.query(models.ProductoPresentacion).filter(
+            models.ProductoPresentacion.producto_id == resultado.id,
+            models.ProductoPresentacion.es_base == True,
+            models.ProductoPresentacion.esta_activo == True,
+        ).with_for_update().first()
+        if not base_resultado:
+            raise HTTPException(status_code=409, detail="El producto resultante no tiene una presentación base activa")
+
+        if data.actualizar_precios:
+            if "precio_venta" not in data.model_fields_set:
+                raise HTTPException(status_code=400, detail="Ingrese el precio de venta o desactive la actualización de precios")
+            _actualizar_precio_venta_desde_operacion(
+                db,
+                almacen=almacen,
+                presentacion=base_resultado,
+                precio_venta=data.precio_venta,
+                precio_minimo=data.precio_minimo,
+                actualizar_minimo="precio_minimo" in data.model_fields_set,
+                usuario_id=current_user.id,
+                origen="conversion_inventario",
+            )
+
+        db.connection().execute(text("SELECT pg_advisory_xact_lock(hashtext('operacion_conversion_inventario'))"))
+        siguiente = db.connection().execute(text(
+            "SELECT COALESCE(MAX(CAST(SPLIT_PART(numero, '-', 2) AS INTEGER)), 0) + 1 "
+            "FROM operaciones_secuencia WHERE tipo = 'conversion'"
+        )).scalar()
+        numero = f"CON-{int(siguiente or 1):05d}"
+        conversion = models.ConversionInventario(
+            cuenta_admin_id=almacen.cuenta_admin_id,
+            almacen_id=almacen.id,
+            producto_origen_id=origen.id,
+            producto_resultado_id=resultado.id,
+            cantidad_origen=cantidad_origen,
+            cantidad_resultado=cantidad_resultado,
+            costo_total=costo_total,
+            precio_venta_aplicado=data.precio_venta if data.actualizar_precios else None,
+            precio_minimo_aplicado=data.precio_minimo if data.actualizar_precios and "precio_minimo" in data.model_fields_set else None,
+            precios_actualizados=data.actualizar_precios,
+            usuario_id=current_user.id,
+            numero_operacion=numero,
+            nota=(data.nota or "").strip() or None,
+        )
+        db.add(conversion)
+        db.flush()
+        db.add(models.OperacionSecuencia(operacion_id=conversion.id, tipo="conversion", numero=numero))
+
+        stock_destino = db.query(models.Stock).filter(
+            models.Stock.producto_id == resultado.id,
+            models.Stock.almacen_id == almacen.id,
+        ).with_for_update().first()
+        if not stock_destino:
+            stock_destino = models.Stock(producto_id=resultado.id, almacen_id=almacen.id, cantidad=Decimal("0"))
+            db.add(stock_destino)
+            db.flush()
+
+        stock_origen_antes = Decimal(str(stock_origen.cantidad))
+        stock_destino_antes = Decimal(str(stock_destino.cantidad))
+        stock_origen.cantidad = (stock_origen_antes - cantidad_origen).quantize(Decimal("0.000001"))
+        stock_destino.cantidad = (stock_destino_antes + cantidad_resultado).quantize(Decimal("0.000001"))
+        crud.sincronizar_stock_ubicacion(db, origen.id, almacen.id, -cantidad_origen)
+        crud.sincronizar_stock_ubicacion(db, resultado.id, almacen.id, cantidad_resultado)
+
+        movimiento_salida = models.MovimientoStock(
+            operacion_id=conversion.id, ref_id=conversion.id, tipo="conversion_out",
+            producto_id=origen.id, almacen_id=almacen.id, cantidad=-cantidad_origen,
+            precio_compra=(costo_total / cantidad_origen).quantize(Decimal("0.01")),
+            stock_antes=stock_origen_antes, stock_despues=stock_origen.cantidad,
+            usuario_id=current_user.id, nota=f"Conversión a {resultado.codigo} · {data.nota or ''}".strip(),
+            numero_operacion=numero,
+        )
+        movimiento_entrada = models.MovimientoStock(
+            operacion_id=conversion.id, ref_id=conversion.id, tipo="conversion_in",
+            producto_id=resultado.id, almacen_id=almacen.id, cantidad=cantidad_resultado,
+            precio_compra=costo_unitario_resultado,
+            precio_venta=data.precio_venta if data.actualizar_precios else None,
+            stock_antes=stock_destino_antes, stock_despues=stock_destino.cantidad,
+            usuario_id=current_user.id, nota=f"Conversión desde {origen.codigo} · {data.nota or ''}".strip(),
+            numero_operacion=numero,
+        )
+        db.add_all([movimiento_salida, movimiento_entrada])
+        db.flush()
+
+        lote = models.Lote(
+            almacen_id=almacen.id, numero_lote=numero, movimiento_id=movimiento_entrada.id,
+            usuario_id=current_user.id, nota=f"Conversión {numero}: {origen.nombre} → {resultado.nombre}",
+            esta_activo=True,
+        )
+        db.add(lote)
+        db.flush()
+        distribucion_resultado = _distribuir_cantidad_conversion(
+            cantidad_resultado,
+            [Decimal(str(cantidad)) for _, cantidad in capas_origen],
+            cantidad_origen,
+        )
+        for indice, (lote_item_origen, cantidad_origen_capa) in enumerate(capas_origen):
+            cantidad_resultado_capa = distribucion_resultado[indice]
+            if cantidad_resultado_capa <= 0 or cantidad_origen_capa <= 0:
+                raise HTTPException(status_code=400, detail="La cantidad resultante es demasiado pequeña para conservar la trazabilidad FIFO")
+            lote_item_resultado = models.LoteItem(
+                lote_id=lote.id, producto_id=resultado.id,
+                costo_unitario=costo_unitario_resultado, precio_venta=data.precio_venta if data.actualizar_precios else None,
+                cantidad_original=cantidad_resultado_capa, cantidad_restante=cantidad_resultado_capa,
+            )
+            db.add(lote_item_resultado)
+            db.flush()
+            db.add(models.ConversionInventarioCapa(
+                conversion_id=conversion.id,
+                lote_item_origen_id=lote_item_origen.id,
+                lote_item_resultado_id=lote_item_resultado.id,
+                cantidad_origen=cantidad_origen_capa,
+                cantidad_resultado=cantidad_resultado_capa,
+                costo_unitario_origen=lote_item_origen.costo_unitario,
+                costo_unitario_resultado=costo_unitario_resultado,
+            ))
+        movimiento_entrada.lote_item_id = db.query(models.LoteItem).filter(
+            models.LoteItem.lote_id == lote.id
+        ).order_by(models.LoteItem.id.asc()).first().id
+
+        db.commit()
+        background_tasks.add_task(manager.broadcast, "stock_actualizado", {"tipo": "conversion", "operacion_id": str(conversion.id)})
+        background_tasks.add_task(manager.broadcast_cuenta, str(almacen.cuenta_admin_id), "precios_actualizados", {"tipo": "conversion", "operacion_id": str(conversion.id)})
+        return schemas.ConversionInventarioResponse(
+            operacion_id=conversion.id, numero_operacion=numero,
+            cantidad_origen=cantidad_origen, cantidad_resultado=cantidad_resultado,
+            costo_total=costo_total, costo_unitario_resultado=costo_unitario_resultado,
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error al procesar conversión: {str(exc)}")
+
 # === AJUSTE MASIVO DE STOCK ===
 @router.post("/ajustes", response_model=schemas.AjusteResponse)
 def realizar_ajuste_masivo(
@@ -4863,7 +5111,10 @@ def listar_movimientos(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
-    query = db.query(models.MovimientoStock)
+    query = db.query(models.MovimientoStock).options(
+        selectinload(models.MovimientoStock.producto),
+        selectinload(models.MovimientoStock.almacen),
+    )
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
     if producto_id:
@@ -4901,16 +5152,45 @@ def listar_movimientos(
     
     return query.offset(skip).limit(limit).all()
 
-def _movimiento_to_dict(m):
+def _movimiento_to_dict(m, usuarios=None, proveedores=None, sucursales=None):
     d = schemas.MovimientoStock.model_validate(m).model_dump()
     d['creado_en'] = to_local_iso(m.creado_en)
+    d['anulado_en'] = to_local_iso(m.anulado_en)
     if m.producto:
         d['producto_nombre'] = m.producto.nombre
         d['producto_codigo'] = m.producto.codigo or ''
     else:
         d['producto_nombre'] = ''
         d['producto_codigo'] = ''
+    usuarios = usuarios or {}
+    proveedores = proveedores or {}
+    sucursales = sucursales or {}
+    usuario = usuarios.get(m.usuario_id)
+    anulador = usuarios.get(m.anulado_por)
+    proveedor = proveedores.get(m.proveedor_id)
+    almacen = m.almacen
+    sucursal = sucursales.get(almacen.sucursal_id) if almacen else None
+    d['usuario_nombre'] = (usuario.nombre_completo or usuario.nombre_usuario) if usuario else None
+    d['anulado_por_nombre'] = (anulador.nombre_completo or anulador.nombre_usuario) if anulador else None
+    d['proveedor_nombre'] = proveedor.nombre if proveedor else None
+    d['almacen_nombre'] = almacen.nombre if almacen else None
+    d['sucursal_id'] = almacen.sucursal_id if almacen else None
+    d['sucursal_nombre'] = sucursal.nombre if sucursal else None
+    d['venta_id'] = m.ref_id if (m.numero_operacion or '').startswith('VTA-') else None
     return d
+
+
+def _movimientos_to_dict(movimientos):
+    if not movimientos:
+        return []
+    session = object_session(movimientos[0])
+    usuario_ids = {value for m in movimientos for value in (m.usuario_id, m.anulado_por) if value}
+    proveedor_ids = {m.proveedor_id for m in movimientos if m.proveedor_id}
+    sucursal_ids = {m.almacen.sucursal_id for m in movimientos if m.almacen and m.almacen.sucursal_id}
+    usuarios = {u.id: u for u in session.query(Usuario).filter(Usuario.id.in_(usuario_ids)).all()} if usuario_ids else {}
+    proveedores = {p.id: p for p in session.query(models.Proveedor).filter(models.Proveedor.id.in_(proveedor_ids)).all()} if proveedor_ids else {}
+    sucursales = {s.id: s for s in session.query(models.Sucursal).filter(models.Sucursal.id.in_(sucursal_ids)).all()} if sucursal_ids else {}
+    return [_movimiento_to_dict(m, usuarios, proveedores, sucursales) for m in movimientos]
 
 @router.get("/movimientos/all")
 def listar_movimientos_all(
@@ -4926,7 +5206,10 @@ def listar_movimientos_all(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
-    query = db.query(models.MovimientoStock)
+    query = db.query(models.MovimientoStock).options(
+        selectinload(models.MovimientoStock.producto),
+        selectinload(models.MovimientoStock.almacen),
+    )
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
     if producto_id:
@@ -4963,7 +5246,7 @@ def listar_movimientos_all(
         query = query.order_by(ordenamiento.desc(), models.MovimientoStock.id.desc())
     
     movimientos = query.offset(skip).limit(limit).all()
-    return [_movimiento_to_dict(m) for m in movimientos]
+    return _movimientos_to_dict(movimientos)
 
 @router.get("/movimientos/flat")
 def listar_movimientos_flat(
@@ -4979,7 +5262,10 @@ def listar_movimientos_flat(
     db: Session = Depends(get_db),
     current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["inventario", "operaciones"], "No autorizado: movimientos")
-    query = db.query(models.MovimientoStock)
+    query = db.query(models.MovimientoStock).options(
+        selectinload(models.MovimientoStock.producto),
+        selectinload(models.MovimientoStock.almacen),
+    )
     if tipo:
         query = query.filter(models.MovimientoStock.tipo == tipo)
     if producto_id:
@@ -5016,7 +5302,7 @@ def listar_movimientos_flat(
         query = query.order_by(ordenamiento.desc(), models.MovimientoStock.id.desc())
     
     movimientos = query.offset(skip).limit(limit).all()
-    return [_movimiento_to_dict(m) for m in movimientos]
+    return _movimientos_to_dict(movimientos)
 
 @router.post("/movimientos/{movimiento_id}/anular", response_model=schemas.MovimientoStock)
 def anular_movimiento(
@@ -5028,6 +5314,8 @@ def anular_movimiento(
     mov_actual = db.query(models.MovimientoStock).filter(models.MovimientoStock.id == movimiento_id).first()
     if not mov_actual:
         raise HTTPException(status_code=404, detail="Movimiento no encontrado o ya anulado")
+    if mov_actual.tipo in {"conversion_in", "conversion_out"}:
+        raise HTTPException(status_code=409, detail="Anule la conversión completa desde el historial de Operaciones")
     assert_almacen_access(db, current_user, mov_actual.almacen_id)
     mov = crud.anular_movimiento(db, movimiento_id, current_user.id, body.motivo)
     if not mov:
@@ -5041,23 +5329,358 @@ def anular_grupo_movimientos(
     current_user: Usuario = Depends(get_current_user)):
     _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
     operacion_id = body.operacion_id
+
+    conversion = db.query(models.ConversionInventario).filter(
+        models.ConversionInventario.id == operacion_id
+    ).with_for_update().first()
+    if conversion:
+        if not body.motivo or not body.motivo.strip():
+            raise HTTPException(status_code=400, detail="El motivo de anulación es obligatorio")
+        assert_almacen_access(db, current_user, conversion.almacen_id)
+        if conversion.anulado:
+            raise HTTPException(status_code=409, detail="La conversión ya está anulada")
+        try:
+            capas = db.query(models.ConversionInventarioCapa).filter(
+                models.ConversionInventarioCapa.conversion_id == conversion.id
+            ).with_for_update().all()
+            if not capas:
+                raise HTTPException(status_code=409, detail="La conversión no tiene trazabilidad FIFO para anularse")
+            stock_origen = db.query(models.Stock).filter(
+                models.Stock.producto_id == conversion.producto_origen_id,
+                models.Stock.almacen_id == conversion.almacen_id,
+            ).with_for_update().first()
+            stock_resultado = db.query(models.Stock).filter(
+                models.Stock.producto_id == conversion.producto_resultado_id,
+                models.Stock.almacen_id == conversion.almacen_id,
+            ).with_for_update().first()
+            if not stock_origen or not stock_resultado or Decimal(str(stock_resultado.cantidad or 0)) < Decimal(str(conversion.cantidad_resultado)):
+                raise HTTPException(status_code=409, detail="No hay stock resultante suficiente para revertir la conversión")
+
+            resultado_items = [c.lote_item_resultado for c in capas]
+            reservations = reservas_activas_por_lote_item(db, [i.id for i in resultado_items])
+            for capa in capas:
+                restante = Decimal(str(capa.lote_item_resultado.cantidad_restante or 0))
+                reservado = Decimal(str(reservations.get(str(capa.lote_item_resultado_id), 0)))
+                if restante < Decimal(str(capa.cantidad_resultado)) or reservado > 0:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="No se puede anular: parte del lote convertido ya se vendió, trasladó o reservó",
+                    )
+
+            stock_origen_antes = Decimal(str(stock_origen.cantidad))
+            stock_resultado_antes = Decimal(str(stock_resultado.cantidad))
+            stock_origen.cantidad = (stock_origen_antes + Decimal(str(conversion.cantidad_origen))).quantize(Decimal("0.000001"))
+            stock_resultado.cantidad = (stock_resultado_antes - Decimal(str(conversion.cantidad_resultado))).quantize(Decimal("0.000001"))
+            crud.sincronizar_stock_ubicacion(db, conversion.producto_origen_id, conversion.almacen_id, conversion.cantidad_origen)
+            crud.sincronizar_stock_ubicacion(db, conversion.producto_resultado_id, conversion.almacen_id, -conversion.cantidad_resultado)
+            for capa in capas:
+                origen_item = db.query(models.LoteItem).filter(
+                    models.LoteItem.id == capa.lote_item_origen_id
+                ).with_for_update().first()
+                resultado_item = db.query(models.LoteItem).filter(
+                    models.LoteItem.id == capa.lote_item_resultado_id
+                ).with_for_update().first()
+                if not origen_item or not resultado_item:
+                    raise HTTPException(status_code=409, detail="No se pudo validar la trazabilidad de los lotes")
+                origen_item.cantidad_restante = (Decimal(str(origen_item.cantidad_restante)) + Decimal(str(capa.cantidad_origen))).quantize(Decimal("0.000001"))
+                resultado_item.cantidad_restante = (Decimal(str(resultado_item.cantidad_restante)) - Decimal(str(capa.cantidad_resultado))).quantize(Decimal("0.000001"))
+
+            movimientos = db.query(models.MovimientoStock).filter(
+                models.MovimientoStock.operacion_id == conversion.id,
+                models.MovimientoStock.anulado == False,
+            ).with_for_update().all()
+            if len(movimientos) != 2:
+                raise HTTPException(status_code=409, detail="La conversión no tiene sus dos movimientos de stock; no se puede revertir con seguridad")
+            ahora = utc_now()
+            for mov in movimientos:
+                mov.anulado = True
+                mov.anulado_en = ahora
+                mov.anulado_por = current_user.id
+                mov.anulado_motivo = body.motivo.strip()[:500]
+            conversion.anulado = True
+            conversion.anulado_en = ahora
+            conversion.anulado_por = current_user.id
+            conversion.anulado_motivo = body.motivo.strip()[:500]
+            db.commit()
+            return movimientos
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
     movimientos = db.query(models.MovimientoStock).filter(
         models.MovimientoStock.operacion_id == operacion_id,
         models.MovimientoStock.anulado == False
-    ).all()
+    ).with_for_update().all()
     
     if not movimientos:
         raise HTTPException(status_code=404, detail="No se encontraron movimientos para esta operación")
+    if not body.motivo or not body.motivo.strip():
+        raise HTTPException(status_code=400, detail="El motivo de anulación es obligatorio")
     for mov in movimientos:
         assert_almacen_access(db, current_user, mov.almacen_id)
-    
-    anulados = []
-    for mov in movimientos:
-        result = crud.anular_movimiento(db, mov.id, current_user.id, body.motivo)
-        if result:
+
+    try:
+        anulados = []
+        for mov in movimientos:
+            result = crud.anular_movimiento(db, mov.id, current_user.id, body.motivo.strip(), commit=False)
+            if not result:
+                raise HTTPException(status_code=409, detail="La operación cambió mientras se procesaba; no se anuló ningún movimiento")
             anulados.append(result)
-    
-    return anulados
+        db.commit()
+        return anulados
+    except Exception:
+        db.rollback()
+        raise
+
+def _editar_entrada_atomica(
+    db: Session,
+    operacion_id: UUID,
+    body: schemas.EditarOperacionRequest,
+    movimientos: list[models.MovimientoStock],
+    current_user: Usuario,
+):
+    """Reemplaza una entrada preservando las capas FIFO y el historial original."""
+    primer = movimientos[0]
+    almacen_id = primer.almacen_id
+    if any(m.almacen_id != almacen_id or m.tipo != "entrada" for m in movimientos):
+        raise HTTPException(status_code=409, detail="La operación no es una entrada homogénea y no puede corregirse automáticamente")
+    almacen = db.query(models.Almacen).filter(models.Almacen.id == almacen_id).first()
+    if not almacen:
+        raise HTTPException(status_code=404, detail="Almacén de la entrada no encontrado")
+
+    originales_por_producto: dict[UUID, models.MovimientoStock] = {}
+    lotes_por_movimiento: dict[UUID, tuple[models.Lote, models.LoteItem]] = {}
+    for mov in movimientos:
+        if mov.producto_id in originales_por_producto:
+            raise HTTPException(
+                status_code=409,
+                detail="La entrada contiene varias líneas del mismo producto; no se puede asociar cada lote con seguridad. Corrija las presentaciones por separado.",
+            )
+        originales_por_producto[mov.producto_id] = mov
+        lote_item = None
+        if mov.lote_item_id:
+            lote_item = db.query(models.LoteItem).filter(
+                models.LoteItem.id == mov.lote_item_id
+            ).with_for_update().first()
+        if lote_item is None:
+            lote_item = db.query(models.LoteItem).join(models.Lote).filter(
+                models.Lote.movimiento_id == mov.id,
+                models.LoteItem.producto_id == mov.producto_id,
+            ).with_for_update().first()
+        if lote_item:
+            lote = db.query(models.Lote).filter(models.Lote.id == lote_item.lote_id).with_for_update().first()
+            if lote:
+                lotes_por_movimiento[mov.id] = (lote, lote_item)
+
+    if body.items is None:
+        filas = [{
+            "producto_id": str(m.producto_id),
+            "cantidad": str(m.cantidad),
+            "precio_compra": str(m.precio_compra) if m.precio_compra is not None else None,
+            "precio_venta": str(m.precio_venta) if m.precio_venta is not None else None,
+        } for m in movimientos]
+    else:
+        filas = body.items
+    if not filas or len(filas) > 500:
+        raise HTTPException(status_code=400, detail="La entrada debe contener entre 1 y 500 productos")
+
+    normalizadas = []
+    ids_vistos: set[UUID] = set()
+    productos: dict[UUID, models.Producto] = {}
+    for fila in filas:
+        try:
+            producto_id = UUID(str(fila.get("producto_id")))
+            cantidad = Decimal(str(fila.get("cantidad")))
+            costo_raw = fila.get("precio_compra")
+            precio_raw = fila.get("precio_venta")
+            costo = Decimal(str(costo_raw)) if costo_raw is not None else None
+            precio_venta = Decimal(str(precio_raw)) if precio_raw is not None else None
+        except (ValueError, TypeError, InvalidOperation, AttributeError):
+            raise HTTPException(status_code=400, detail="Uno de los productos de la entrada tiene datos inválidos")
+        if producto_id in ids_vistos:
+            raise HTTPException(status_code=400, detail="No se permiten productos repetidos al corregir una entrada")
+        if not cantidad.is_finite() or cantidad <= 0:
+            raise HTTPException(status_code=400, detail="Las cantidades deben ser mayores a cero")
+        if costo is not None and (not costo.is_finite() or costo < 0):
+            raise HTTPException(status_code=400, detail="El costo de compra no puede ser negativo")
+        if precio_venta is not None and (not precio_venta.is_finite() or precio_venta < 0):
+            raise HTTPException(status_code=400, detail="El precio de venta no puede ser negativo")
+        producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
+        if not producto or producto.cuenta_admin_id != almacen.cuenta_admin_id:
+            raise HTTPException(status_code=400, detail="El producto no pertenece a la cuenta del almacén")
+        ids_vistos.add(producto_id)
+        productos[producto_id] = producto
+        original = originales_por_producto.get(producto_id)
+        normalizadas.append({
+            "producto_id": producto_id,
+            "cantidad": cantidad.quantize(Decimal("0.000001")),
+            "precio_compra": costo if costo is not None else (Decimal(str(original.precio_compra)) if original and original.precio_compra is not None else Decimal(str(producto.precio_compra or 0))),
+            "precio_venta": precio_venta if precio_venta is not None else (Decimal(str(original.precio_venta)) if original and original.precio_venta is not None else None),
+            "nota": (fila.get("nota") or body.nota or (original.nota if original else None)),
+        })
+
+    for mov in movimientos:
+        par = lotes_por_movimiento.get(mov.id)
+        if not par:
+            continue
+        lote, lote_item = par
+        consumido = Decimal(str(lote_item.cantidad_original or 0)) - Decimal(str(lote_item.cantidad_restante or 0))
+        reemplazo = next((row for row in normalizadas if row["producto_id"] == mov.producto_id), None)
+        if consumido > 0 and (reemplazo is None or reemplazo["cantidad"] < consumido):
+            raise HTTPException(
+                status_code=409,
+                detail=f"No se puede reducir o quitar {mov.producto.nombre if mov.producto else 'el producto'}: el lote ya tiene {consumido} unidades consumidas o transferidas.",
+            )
+
+    try:
+        stocks: dict[UUID, models.Stock | None] = {}
+        for mov in movimientos:
+            stock = db.query(models.Stock).filter(
+                models.Stock.producto_id == mov.producto_id,
+                models.Stock.almacen_id == almacen_id,
+            ).with_for_update().first()
+            if stock is None or Decimal(str(stock.cantidad or 0)) < Decimal(str(mov.cantidad)):
+                raise HTTPException(status_code=409, detail="El stock actual no permite revertir la entrada sin dejar cantidades negativas")
+            stock.cantidad = (Decimal(str(stock.cantidad)) - Decimal(str(mov.cantidad))).quantize(Decimal("0.000001"))
+            crud.sincronizar_stock_ubicacion(db, mov.producto_id, almacen_id, -Decimal(str(mov.cantidad)))
+            stocks[mov.producto_id] = stock
+
+        for mov in movimientos:
+            mov.anulado = True
+            mov.anulado_en = utc_now()
+            mov.anulado_por = current_user.id
+            motivo = (body.motivo or body.nota or "Corrección de entrada").strip()
+            mov.anulado_motivo = f"Editado - original: {motivo}"[:500]
+
+        lotes_activos: dict[UUID, models.Lote] = {}
+        for mov in movimientos:
+            par = lotes_por_movimiento.get(mov.id)
+            if par:
+                lote, lote_item = par
+                reemplazo = next((row for row in normalizadas if row["producto_id"] == mov.producto_id), None)
+                consumido = Decimal(str(lote_item.cantidad_original or 0)) - Decimal(str(lote_item.cantidad_restante or 0))
+                if reemplazo is None:
+                    lote_item.cantidad_restante = Decimal("0")
+                    lote.esta_activo = False
+                else:
+                    lote.esta_activo = True
+                    lote_item.cantidad_original = reemplazo["cantidad"]
+                    lote_item.cantidad_restante = reemplazo["cantidad"] - consumido
+                    lote_item.costo_unitario = reemplazo["precio_compra"]
+                    if reemplazo["precio_venta"] is not None:
+                        lote_item.precio_venta = reemplazo["precio_venta"]
+                    lotes_activos[lote.id] = lote
+
+        nuevos_por_lote: dict[UUID, list[models.MovimientoStock]] = {}
+        for fila in normalizadas:
+            producto_id = fila["producto_id"]
+            producto = productos[producto_id]
+            stock = stocks.get(producto_id)
+            if stock is None:
+                stock = db.query(models.Stock).filter(
+                    models.Stock.producto_id == producto_id,
+                    models.Stock.almacen_id == almacen_id,
+                ).with_for_update().first()
+            antes = Decimal(str(stock.cantidad or 0)) if stock else Decimal("0")
+            if stock:
+                stock.cantidad = (antes + fila["cantidad"]).quantize(Decimal("0.000001"))
+            else:
+                stock = models.Stock(producto_id=producto_id, almacen_id=almacen_id, cantidad=fila["cantidad"])
+                db.add(stock)
+            if Decimal(str(stock.cantidad or 0)) < stock_reservado(db, producto_id, almacen_id):
+                raise HTTPException(status_code=409, detail="La corrección dejaría el stock por debajo de las reservas activas")
+            crud.sincronizar_stock_ubicacion(db, producto_id, almacen_id, fila["cantidad"])
+
+            nuevo = models.MovimientoStock(
+                operacion_id=operacion_id,
+                tipo="entrada",
+                producto_id=producto_id,
+                almacen_id=almacen_id,
+                cantidad=fila["cantidad"],
+                precio_compra=fila["precio_compra"],
+                precio_venta=fila["precio_venta"],
+                stock_antes=antes,
+                stock_despues=stock.cantidad,
+                usuario_id=current_user.id,
+                nota=fila["nota"],
+                numero_operacion=primer.numero_operacion,
+                proveedor_id=body.proveedor_id if body.proveedor_id is not None else primer.proveedor_id,
+                numero_factura=body.numero_factura if body.numero_factura is not None else primer.numero_factura,
+                creado_en=utc_now(),
+            )
+            db.add(nuevo)
+            db.flush()
+
+            original = originales_por_producto.get(producto_id)
+            par = lotes_por_movimiento.get(original.id) if original else None
+            if par:
+                lote, lote_item = par
+            else:
+                lote = models.Lote(
+                    almacen_id=almacen_id,
+                    numero_lote=f"COR-{str(nuevo.id)[:8]}",
+                    movimiento_id=nuevo.id,
+                    usuario_id=current_user.id,
+                    nota=fila["nota"],
+                    esta_activo=True,
+                )
+                db.add(lote)
+                db.flush()
+                lote_item = models.LoteItem(
+                    lote_id=lote.id,
+                    producto_id=producto_id,
+                    costo_unitario=fila["precio_compra"],
+                    precio_venta=fila["precio_venta"],
+                    cantidad_original=fila["cantidad"],
+                    cantidad_restante=fila["cantidad"],
+                )
+                db.add(lote_item)
+                db.flush()
+            nuevo.lote_item_id = lote_item.id
+            lote.esta_activo = True
+            lotes_activos[lote.id] = lote
+            nuevos_por_lote.setdefault(lote.id, []).append(nuevo)
+
+        for lote_id, lote in lotes_activos.items():
+            activos = db.query(models.LoteItem.id).filter(
+                models.LoteItem.lote_id == lote_id,
+                models.LoteItem.cantidad_restante > 0,
+            ).first()
+            if not activos:
+                lote.esta_activo = False
+            elif nuevos_por_lote.get(lote_id):
+                lote.movimiento_id = nuevos_por_lote[lote_id][0].id
+
+        # Recalcular el costo global desde las capas restantes; los tickets
+        # conservan su snapshot en DetalleVentaLote.costo_unitario.
+        for producto_id in ids_vistos | set(originales_por_producto):
+            producto = productos.get(producto_id) or db.query(models.Producto).filter(models.Producto.id == producto_id).first()
+            if not producto:
+                continue
+            filas_costos = db.query(models.LoteItem.cantidad_restante, models.LoteItem.costo_unitario).join(
+                models.Lote, models.Lote.id == models.LoteItem.lote_id
+            ).join(models.Almacen, models.Almacen.id == models.Lote.almacen_id).filter(
+                models.LoteItem.producto_id == producto_id,
+                models.Lote.esta_activo == True,
+                models.LoteItem.cantidad_restante > 0,
+                models.Almacen.cuenta_admin_id == producto.cuenta_admin_id,
+            ).all()
+            total_cantidad = sum((Decimal(str(row[0])) for row in filas_costos), Decimal("0"))
+            if total_cantidad > 0:
+                promedio = sum((Decimal(str(row[0])) * Decimal(str(row[1])) for row in filas_costos), Decimal("0")) / total_cantidad
+                anterior = Decimal(str(producto.precio_compra or 0))
+                producto.precio_compra = promedio.quantize(Decimal("0.01"))
+                _registrar_historial_precio_si_cambia(db, producto, anterior, Decimal(str(producto.precio_venta or 0)), current_user.id)
+
+        db.commit()
+        return {"success": True, "mensaje": "Entrada corregida correctamente"}
+    except Exception:
+        db.rollback()
+        raise
+
 
 @router.put("/movimientos/operacion/{operacion_id}")
 def editar_operacion(
@@ -5067,17 +5690,20 @@ def editar_operacion(
     current_user: Usuario = Depends(get_current_user)):
 
     _require_module_action(current_user, ["inventario", "operaciones"], "stock_ajustar", "No autorizado: stock_ajustar")
+
+    if db.query(models.ConversionInventario.id).filter(models.ConversionInventario.id == operacion_id).first():
+        raise HTTPException(status_code=409, detail="Las conversiones no se editan; anule la operación y registre una nueva")
     
     movimientos = db.query(models.MovimientoStock).filter(
         models.MovimientoStock.operacion_id == operacion_id,
         models.MovimientoStock.anulado == False
-    ).all()
+    ).with_for_update().all()
 
     if not movimientos:
         movimientos = db.query(models.MovimientoStock).filter(
             models.MovimientoStock.ref_id == operacion_id,
             models.MovimientoStock.anulado == False
-        ).all()
+        ).with_for_update().all()
 
     if not movimientos:
         raise HTTPException(status_code=404, detail="No se encontraron movimientos para esta operación")
@@ -5086,6 +5712,9 @@ def editar_operacion(
     
     primer = movimientos[0]
     tipo_op = primer.tipo
+
+    if tipo_op == "entrada":
+        return _editar_entrada_atomica(db, operacion_id, body, movimientos, current_user)
 
     # Lotes creados por las entradas originales (Lote.movimiento_id) -- se
     # anulan/recrean los MovimientoStock pero el Lote/LoteItem asociado debe
@@ -5154,8 +5783,6 @@ def editar_operacion(
             m.anulado_por = current_user.id
             m.anulado_motivo = f"Editado - original"
 
-    db.commit()
-    
     es_transferencia = tipo_op in ('transferencia_out', 'transferencia_in')
     almacenes = {}
     if es_transferencia:
@@ -5264,15 +5891,6 @@ def editar_operacion(
                         lote_item.cantidad_original = nueva_cantidad
                         lote.movimiento_id = nuevo_mov.id
 
-    # Actualizar metadata de movimientos originales (ya anulados)
-    for m in movimientos:
-        if body.nota is not None:
-            m.nota = body.nota
-        if body.numero_factura is not None:
-            m.numero_factura = body.numero_factura
-        if body.proveedor_id is not None:
-            m.proveedor_id = body.proveedor_id
-    
     db.commit()
     
     return {"success": True, "mensaje": "Operación actualizada correctamente"}
@@ -5306,8 +5924,6 @@ def obtener_movimientos_agrupados(
         )
         if not is_superadmin(current_user):
             query = query.filter(models.MovimientoStock.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
-        if estado != 'anulado':
-            query = query.filter(models.MovimientoStock.anulado == False)
         if start_filter: query = query.filter(models.MovimientoStock.creado_en >= start_filter)
         if end_filter: query = query.filter(models.MovimientoStock.creado_en < end_filter)
         movs = query.order_by(models.MovimientoStock.creado_en.desc()).all()
@@ -5325,7 +5941,15 @@ def obtener_movimientos_agrupados(
         for num_op, items in grupos.items():
             if not num_op:
                 continue
-            primer = items[0]
+            editados = [i for i in items if i.anulado and (i.anulado_motivo or '').startswith('Editado')]
+            vigentes = [i for i in items if not i.anulado]
+            finales_anulados = [i for i in items if i.anulado and not (i.anulado_motivo or '').startswith('Editado')]
+            visibles = vigentes or finales_anulados or items
+            primer = visibles[0]
+            anulacion = next((i for i in items if i.anulado and not (i.anulado_motivo or '').startswith('Editado')), None)
+            editor_id = editados[0].anulado_por if editados else None
+            editor = db.query(Usuario).filter(Usuario.id == editor_id).first() if editor_id else None
+            anulador = db.query(Usuario).filter(Usuario.id == anulacion.anulado_por).first() if anulacion and anulacion.anulado_por else None
             es_devolucion = bool(primer.tipo == 'devolucion' or num_op.startswith('DEV-') or (primer.nota or '').lower().startswith('devolución'))
             if tipo_operacion == 'entrada' and es_devolucion:
                 continue
@@ -5336,8 +5960,8 @@ def obtener_movimientos_agrupados(
             prov = None
             if hasattr(primer, 'proveedor_id') and primer.proveedor_id:
                 prov = db.query(models.Proveedor).filter(models.Proveedor.id == primer.proveedor_id).first()
-            anulado = any(getattr(i, 'anulado', False) for i in items)
-            total = sum(float(i.precio_compra or 0) * float(i.cantidad) for i in items)
+            anulado = not vigentes and any(i.anulado for i in items)
+            total = sum(float(i.precio_compra or 0) * float(i.cantidad) for i in visibles)
             operaciones.append(schemas.OperacionAgrupada(
                 operacion_id=primer.operacion_id,
                 numero_operacion=num_op,
@@ -5348,18 +5972,25 @@ def obtener_movimientos_agrupados(
                 almacen_nombre=alm.nombre if alm else None,
                 nota=primer.nota,
                 usuario_id=primer.usuario_id,
-                usuario_nombre=usr.nombre_usuario if usr else None,
+                usuario_nombre=(usr.nombre_completo or usr.nombre_usuario) if usr else None,
                 proveedor_nombre=prov.nombre if prov else None,
                 total=Decimal(str(total)),
-                cantidad_total=sum(i.cantidad for i in items),
+                cantidad_total=sum(i.cantidad for i in visibles),
                 anulado=anulado,
+                anulado_en=to_local_iso(anulacion.anulado_en) if anulacion else None,
+                anulado_por=anulacion.anulado_por if anulacion else None,
+                anulado_por_nombre=(anulador.nombre_completo or anulador.nombre_usuario) if anulador else None,
+                anulado_motivo=anulacion.anulado_motivo if anulacion else None,
+                editado_en=to_local_iso(max((i.anulado_en for i in editados if i.anulado_en), default=None)),
+                editado_por=editor_id,
+                editado_por_nombre=(editor.nombre_completo or editor.nombre_usuario) if editor else None,
                 detalles=[{
                     'producto_id': i.producto_id,
                     'cantidad': float(i.cantidad),
                     'precio_compra': float(i.precio_compra) if i.precio_compra else 0,
                     'stock_antes': float(i.stock_antes) if i.stock_antes else 0,
                     'stock_despues': float(i.stock_despues) if i.stock_despues else 0,
-                } for i in items]
+                } for i in visibles]
             ))
     
     if not tipo_operacion or tipo_operacion == 'salida':
@@ -5385,10 +6016,18 @@ def obtener_movimientos_agrupados(
         for num_op, items in grupos.items():
             if not num_op:
                 continue
-            primer = items[0]
+            editados = [i for i in items if i.anulado and (i.anulado_motivo or '').startswith('Editado')]
+            vigentes = [i for i in items if not i.anulado]
+            finales_anulados = [i for i in items if i.anulado and not (i.anulado_motivo or '').startswith('Editado')]
+            visibles = vigentes or finales_anulados or items
+            primer = visibles[0]
+            anulacion = next((i for i in items if i.anulado and not (i.anulado_motivo or '').startswith('Editado')), None)
+            editor_id = editados[0].anulado_por if editados else None
+            editor = db.query(Usuario).filter(Usuario.id == editor_id).first() if editor_id else None
+            anulador = db.query(Usuario).filter(Usuario.id == anulacion.anulado_por).first() if anulacion and anulacion.anulado_por else None
             alm = db.query(models.Almacen).filter(models.Almacen.id == primer.almacen_id).first()
             usr = db.query(Usuario).filter(Usuario.id == primer.usuario_id).first()
-            anulado = any(getattr(i, 'anulado', False) for i in items)
+            anulado = not vigentes and any(i.anulado for i in items)
             operaciones.append(schemas.OperacionAgrupada(
                 operacion_id=primer.operacion_id,
                 numero_operacion=num_op,
@@ -5399,11 +6038,18 @@ def obtener_movimientos_agrupados(
                 almacen_nombre=alm.nombre if alm else None,
                 nota=primer.nota,
                 usuario_id=primer.usuario_id,
-                usuario_nombre=usr.nombre_usuario if usr else None,
+                usuario_nombre=(usr.nombre_completo or usr.nombre_usuario) if usr else None,
                 proveedor_nombre=None,
                 numero_factura=primer.numero_factura if hasattr(primer, 'numero_factura') else None,
-                cantidad_total=sum(i.cantidad for i in items),
+                cantidad_total=sum(i.cantidad for i in visibles),
                 anulado=anulado,
+                anulado_en=to_local_iso(anulacion.anulado_en) if anulacion else None,
+                anulado_por=anulacion.anulado_por if anulacion else None,
+                anulado_por_nombre=(anulador.nombre_completo or anulador.nombre_usuario) if anulador else None,
+                anulado_motivo=anulacion.anulado_motivo if anulacion else None,
+                editado_en=to_local_iso(max((i.anulado_en for i in editados if i.anulado_en), default=None)),
+                editado_por=editor_id,
+                editado_por_nombre=(editor.nombre_completo or editor.nombre_usuario) if editor else None,
                 detalles=[{
                     'producto_id': i.producto_id,
                     'cantidad': float(i.cantidad),
@@ -5411,9 +6057,60 @@ def obtener_movimientos_agrupados(
                     'stock_despues': float(i.stock_despues) if i.stock_despues else 0,
                     'nota': i.nota,
                     'numero_factura': i.numero_factura if hasattr(i, 'numero_factura') else None,
-                } for i in items]
+                } for i in visibles]
             ))
     
+    if not tipo_operacion or tipo_operacion == 'conversion':
+        query = db.query(models.ConversionInventario)
+        if not is_superadmin(current_user):
+            query = query.filter(models.ConversionInventario.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
+        if start_filter:
+            query = query.filter(models.ConversionInventario.creado_en >= start_filter)
+        if end_filter:
+            query = query.filter(models.ConversionInventario.creado_en < end_filter)
+        conversiones = query.order_by(models.ConversionInventario.creado_en.desc()).all()
+        for conversion in conversiones:
+            almacen = db.query(models.Almacen).filter(models.Almacen.id == conversion.almacen_id).first()
+            usuario = db.query(Usuario).filter(Usuario.id == conversion.usuario_id).first()
+            anulador = db.query(Usuario).filter(Usuario.id == conversion.anulado_por).first() if conversion.anulado_por else None
+            origen = db.query(models.Producto).filter(models.Producto.id == conversion.producto_origen_id).first()
+            resultado = db.query(models.Producto).filter(models.Producto.id == conversion.producto_resultado_id).first()
+            operaciones.append(schemas.OperacionAgrupada(
+                operacion_id=conversion.id,
+                numero_operacion=conversion.numero_operacion,
+                tipo="conversion",
+                tipo_operacion="conversion",
+                fecha=to_local_iso(conversion.creado_en),
+                almacen_id=conversion.almacen_id,
+                almacen_nombre=almacen.nombre if almacen else None,
+                nota=conversion.nota,
+                usuario_id=conversion.usuario_id,
+                usuario_nombre=(usuario.nombre_completo or usuario.nombre_usuario) if usuario else None,
+                total=conversion.costo_total,
+                cantidad_total=conversion.cantidad_resultado,
+                anulado=conversion.anulado,
+                anulado_en=to_local_iso(conversion.anulado_en) if conversion.anulado_en else None,
+                anulado_por=conversion.anulado_por,
+                anulado_por_nombre=(anulador.nombre_completo or anulador.nombre_usuario) if anulador else None,
+                anulado_motivo=conversion.anulado_motivo,
+                detalles=[
+                    {
+                        "producto_id": conversion.producto_origen_id,
+                        "tipo_linea": "Origen",
+                        "cantidad": -float(conversion.cantidad_origen),
+                        "precio_compra": float(conversion.costo_total / conversion.cantidad_origen),
+                        "producto_nombre_snapshot": origen.nombre if origen else None,
+                    },
+                    {
+                        "producto_id": conversion.producto_resultado_id,
+                        "tipo_linea": "Resultado",
+                        "cantidad": float(conversion.cantidad_resultado),
+                        "precio_compra": float(conversion.costo_total / conversion.cantidad_resultado),
+                        "producto_nombre_snapshot": resultado.nombre if resultado else None,
+                    },
+                ],
+            ))
+
     if not tipo_operacion or tipo_operacion == 'transferencia':
         query = db.query(models.Transferencia)
         if not is_superadmin(current_user):
@@ -5422,8 +6119,7 @@ def obtener_movimientos_agrupados(
                 (models.Transferencia.almacen_origen_id.in_(allowed_ids)) |
                 (models.Transferencia.almacen_destino_id.in_(allowed_ids))
             )
-        if estado != 'anulado':
-            query = query.filter(models.Transferencia.estado.in_(['completada', 'anulada']))
+        query = query.filter(models.Transferencia.estado.in_(['completada', 'cancelada', 'anulada']))
         if start_filter: query = query.filter(models.Transferencia.creado_en >= start_filter)
         if end_filter: query = query.filter(models.Transferencia.creado_en < end_filter)
         transferencias = query.order_by(models.Transferencia.creado_en.desc()).all()
@@ -5435,6 +6131,11 @@ def obtener_movimientos_agrupados(
             alm_orig = db.query(models.Almacen).filter(models.Almacen.id == t.almacen_origen_id).first()
             alm_dest = db.query(models.Almacen).filter(models.Almacen.id == t.almacen_destino_id).first()
             usr = db.query(Usuario).filter(Usuario.id == t.usuario_id).first()
+            audit_mov = db.query(models.MovimientoStock).filter(
+                models.MovimientoStock.ref_id == t.id,
+                models.MovimientoStock.anulado == True,
+            ).order_by(models.MovimientoStock.anulado_en.desc().nullslast()).first()
+            anulador = db.query(Usuario).filter(Usuario.id == audit_mov.anulado_por).first() if audit_mov and audit_mov.anulado_por else None
             
             anulado_t = t.estado in ('cancelada', 'anulada')
             detalles_agrupados = []
@@ -5469,13 +6170,21 @@ def obtener_movimientos_agrupados(
                 almacen_destino_nombre=alm_dest.nombre if alm_dest else None,
                 nota=t.nota,
                 usuario_id=t.usuario_id,
-                usuario_nombre=usr.nombre_usuario if usr else None,
+                usuario_nombre=(usr.nombre_completo or usr.nombre_usuario) if usr else None,
                 cantidad_total=sum(d.cantidad for d in detalles),
                 estado=t.estado,
                 anulado=anulado_t,
+                anulado_en=to_local_iso(audit_mov.anulado_en) if audit_mov else None,
+                anulado_por=audit_mov.anulado_por if audit_mov else None,
+                anulado_por_nombre=(anulador.nombre_completo or anulador.nombre_usuario) if anulador else None,
+                anulado_motivo=audit_mov.anulado_motivo if audit_mov else None,
                 detalles=detalles_agrupados
             ))
     
+    if estado == 'anulado':
+        operaciones = [op for op in operaciones if op.anulado]
+    elif estado == 'vigente':
+        operaciones = [op for op in operaciones if not op.anulado]
     operaciones.sort(key=lambda x: x.fecha, reverse=True)
     return operaciones[skip:skip+limit]
 
@@ -6502,7 +7211,7 @@ def listar_lotes(
     elif not is_superadmin(current_user):
         query = query.filter(models.Lote.almacen_id.in_(get_allowed_almacen_ids(db, current_user)))
     if search:
-        query = query.filter(models.Lote.numero_lote.ilike(f"%{search}%"))
+        query = query.filter(contains_text_without_accents(models.Lote.numero_lote, search))
     if fecha_desde:
         try:
             fd, _ = local_to_utc_range(fecha_desde)

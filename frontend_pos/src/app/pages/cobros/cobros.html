@@ -117,28 +117,74 @@
         <div class="payment-area">
           <div class="payment-title">
             <div><span class="eyebrow">Paso final</span><h3>Medios de pago</h3></div>
-            <button type="button" (click)="agregarPago()"><mat-icon>add</mat-icon> Agregar método</button>
           </div>
-        <div class="payment-row" *ngFor="let pago of pagos; let i = index">
-          <span class="payment-index">{{ i + 1 }}</span>
-          <select [(ngModel)]="pago.metodo_pago" aria-label="Método de pago">
-            <option value="efectivo">Efectivo</option>
-            <option value="qr">QR</option>
-            <option value="transferencia">Transferencia</option>
-            <option value="tarjeta">Tarjeta</option>
-          </select>
-          <label>Monto<input type="number" min="0.01" step="0.01" [(ngModel)]="pago.monto"></label>
-          <label *ngIf="pago.metodo_pago === 'efectivo'">Recibido<input type="number" min="0" step="0.01" [(ngModel)]="pago.monto_recibido"></label>
-          <label class="reference" *ngIf="pago.metodo_pago !== 'efectivo'">Referencia<input [(ngModel)]="pago.referencia"></label>
-          <button class="remove" type="button" (click)="quitarPago(pago.id)" [disabled]="pagos.length === 1" aria-label="Quitar método de pago"><mat-icon>delete_outline</mat-icon></button>
-        </div>
+          <div class="payment-methods" role="group" aria-label="Seleccionar método de pago">
+            <button class="payment-method" type="button" *ngFor="let metodo of metodosPago"
+              [class.active]="modoDividido ? tieneMetodoPago(metodo.id) : pagos[0]?.metodo_pago === metodo.id"
+              [attr.aria-pressed]="modoDividido ? tieneMetodoPago(metodo.id) : pagos[0]?.metodo_pago === metodo.id"
+              (click)="seleccionarMetodoPago(metodo.id)" [disabled]="procesando()">
+              <mat-icon>{{ metodo.icono }}</mat-icon><span>{{ metodo.nombre }}</span>
+            </button>
+          </div>
 
-        <div class="payment-summary">
+          <div class="simple-payment" *ngIf="!modoDividido && pagos[0] as pago">
+            <div class="simple-payment-summary">
+              <mat-icon>{{ metodoPagoIcono(pago.metodo_pago) }}</mat-icon>
+              <span>{{ metodoPagoNombre(pago.metodo_pago) }} · pago completo</span>
+              <strong>Bs {{ orden.total | number:'1.2-2' }}</strong>
+            </div>
+            <label class="reference" *ngIf="pago.metodo_pago !== 'efectivo'">Referencia *
+              <input required aria-required="true" placeholder="N.º de transacción" [(ngModel)]="pago.referencia" [disabled]="procesando()">
+            </label>
+            <button type="button" class="split-toggle-link" (click)="activarModoDividido()" [disabled]="procesando()">
+              <mat-icon>call_split</mat-icon> Dividir en más de un método de pago
+            </button>
+          </div>
+
+          <div class="split-payment" *ngIf="modoDividido">
+            <p class="split-help">Ajuste el monto de un medio para liberar el saldo y luego seleccione otro método.</p>
+            <div class="payment-row" *ngFor="let pago of pagos; let i = index">
+              <span class="payment-index">{{ i + 1 }}</span>
+              <div class="payment-method-label"><mat-icon>{{ metodoPagoIcono(pago.metodo_pago) }}</mat-icon><strong>{{ metodoPagoNombre(pago.metodo_pago) }}</strong></div>
+              <label>Este medio aporta<input type="number" min="0" step="0.01" [ngModel]="pago.monto" (ngModelChange)="actualizarMontoPago(pago.id, $event)" [disabled]="procesando()"></label>
+              <label class="reference" *ngIf="pago.metodo_pago !== 'efectivo'">Referencia *
+                <input required aria-required="true" placeholder="N.º de transacción" [(ngModel)]="pago.referencia" [disabled]="procesando()">
+              </label>
+              <button class="remove" type="button" (click)="quitarPago(pago.id)" [disabled]="pagos.length === 1 || procesando()" aria-label="Quitar método de pago"><mat-icon>delete_outline</mat-icon></button>
+            </div>
+            <button type="button" class="split-toggle-link" (click)="desactivarModoDividido()" [disabled]="procesando()">
+              <mat-icon>call_merge</mat-icon> Volver a un solo medio
+            </button>
+          </div>
+
+          <div class="cash-received" *ngIf="montoEfectivoTotal() > 0">
+            <div class="received-row">
+              <label for="cobros-efectivo-recibido">Recibido (efectivo)</label>
+              <input id="cobros-efectivo-recibido" type="number" min="0" step="0.01" inputmode="decimal"
+                [ngModel]="montoRecibidoEfectivo ?? ''" (ngModelChange)="actualizarRecibidoEfectivo($event)" [disabled]="procesando()">
+            </div>
+            <div class="received-shortcuts">
+              <button type="button" class="received-chip" *ngFor="let monto of getMontosRapidos()"
+                (click)="setMontoRecibido(monto)" [disabled]="procesando()">Bs {{ monto | number:'1.0-2' }}</button>
+            </div>
+            <div class="change-row">
+              <span>Cambio</span>
+              <strong [class.insufficient]="(montoRecibidoEfectivo ?? 0) < montoEfectivoTotal()">
+                {{ (montoRecibidoEfectivo ?? 0) < montoEfectivoTotal() ? 'Monto insuficiente' : ('Bs ' + (cambio() | number:'1.2-2')) }}
+              </strong>
+            </div>
+          </div>
+
+        <div class="payment-summary" [class.has-error]="pagosExcedenTotal()" [class.is-complete]="saldoPendiente() === 0 && !pagosExcedenTotal()">
           <span>Pagado: Bs {{ totalPagos() | number:'1.2-2' }}</span>
+          <strong class="payment-warning" *ngIf="saldoPendiente() > 0">Falta cubrir: Bs {{ saldoPendiente() | number:'1.2-2' }}</strong>
+          <strong class="payment-danger" *ngIf="pagosExcedenTotal()">Excede el total por: Bs {{ (totalPagos() - orden.total) | number:'1.2-2' }}</strong>
+          <strong class="payment-complete" *ngIf="saldoPendiente() === 0 && !pagosExcedenTotal()">Total cubierto</strong>
           <strong *ngIf="cambio() > 0">Cambio: Bs {{ cambio() | number:'1.2-2' }}</strong>
         </div>
+        <p class="payment-validation" *ngIf="errorPagoActual() as error">{{ error }}</p>
 
-        <button class="charge-btn" type="button" (click)="cobrar()" [disabled]="procesando()">
+        <button class="charge-btn" type="button" (click)="cobrar()" [disabled]="!puedeConfirmarCobro()">
           <mat-icon>check_circle</mat-icon> Confirmar cobro · Bs {{ orden.total | number:'1.2-2' }}
         </button>
 

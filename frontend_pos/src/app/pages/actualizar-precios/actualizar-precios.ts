@@ -364,8 +364,10 @@ export class ActualizarPrecios implements OnInit, OnDestroy {
   cambiarPrecio(row: PrecioFila, campo: 'precio_venta' | 'precio_minimo', value: number | null): void {
     const parsed = value == null || value === ('' as unknown as number) ? null : Number(value);
     if (campo === 'precio_venta') {
+      const precioAnterior = Number(row.precio_venta || 0);
       row.precio_venta = parsed ?? 0;
-      if (!row.tiene_precio && row.precio_venta > 0 && row.producto_habilitado) row.esta_activo = true;
+      if (row.precio_venta <= 0) row.esta_activo = false;
+      else if (precioAnterior <= 0 && row.producto_habilitado) row.esta_activo = true;
     }
     else row.precio_minimo = parsed;
     this.actualizarBorrador(row);

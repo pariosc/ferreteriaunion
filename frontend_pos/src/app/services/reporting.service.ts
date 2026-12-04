@@ -620,6 +620,11 @@ y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle'
 
      addRow('Total de Ventas:', `${rz.resumen_ventas.total_ventas || 0} ticket(s)`);
      addRow('TOTAL GENERAL:', `Bs ${(rz.resumen_ventas.total_general || 0).toFixed(2)}`, true);
+     addRow('Devoluciones (detalle informativo):', `Bs ${(rz.resumen_devoluciones?.total || 0).toFixed(2)}`);
+     addRow('Ventas netas después de devoluciones:', `Bs ${(rz.resumen_ventas.total_neto_despues_devoluciones || 0).toFixed(2)}`, true);
+     addRow('Ingresos manuales:', `Bs ${(rz.resumen_movimientos_caja?.ingresos_manuales || 0).toFixed(2)}`);
+     addRow('Egresos / devoluciones efectivas:', `Bs ${(rz.resumen_movimientos_caja?.egresos || 0).toFixed(2)}`);
+     addRow('Efectivo esperado:', `Bs ${(rz.efectivo_esperado || 0).toFixed(2)}`, true);
      y += 10;
  
      // AGREGAR LISTA DE PRODUCTOS CONSOLIDADOS EN MODO RESUMEN
@@ -726,6 +731,11 @@ y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle'
           doc.text(ticket.creado_en?.substring(11, 16) || '-', margin + 90, y);
           doc.text(`Bs ${(ticket.total || 0).toFixed(2)}`, pageW - margin, y, { align: 'right' });
           y += 5;
+          if (ticket.total_devuelto > 0) {
+            doc.setFontSize(7);
+            doc.text(`Devuelto Bs ${(ticket.total_devuelto || 0).toFixed(2)} · Neto Bs ${(ticket.total_neto || 0).toFixed(2)}`, margin + 4, y);
+            y += 4;
+          }
 
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(7.5);
@@ -736,6 +746,10 @@ y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle'
             doc.text(`${nombre}  ${(d.cantidad || 0).toFixed(2)} x ${unitario.toFixed(2)} =`, margin + 4, y);
             doc.text(`Bs ${(d.subtotal || 0).toFixed(2)}`, pageW - margin, y, { align: 'right' });
             y += 4.5;
+            if (d.monto_devuelto > 0) {
+              doc.text(`Devolución: ${d.cantidad_devuelta || 0} ud. · Bs ${(d.monto_devuelto || 0).toFixed(2)}`, margin + 8, y);
+              y += 4;
+            }
           });
           y += 3;
         });
@@ -773,8 +787,32 @@ y = this.buildReportHeader(doc, `REPORTE ARQUEO DE CAJA${tabActiva === 'detalle'
         doc.text((m.concepto || '-').substring(0, 40), x, y); x += movCols[2].w;
         doc.text(m.created_at?.substring(11, 16) || '-', x, y);
         y += lineH;
+        (m.auditorias || []).forEach((a: any) => {
+          if (y > pageH - 25) { doc.addPage(); y = margin; }
+          doc.setFontSize(7);
+          doc.text(`Corrección por ${a.usuario_nombre || a.usuario_id}: ${a.motivo}`, margin + 4, y);
+          y += 4;
+          doc.text(`Antes: ${a.valores_anteriores?.tipo} Bs ${a.valores_anteriores?.monto} · Después: ${a.valores_nuevos?.tipo} Bs ${a.valores_nuevos?.monto}`, margin + 6, y);
+          y += 4;
+        });
       });
       y += 6;
+    }
+
+    if (rz.anulaciones?.length > 0) {
+      if (y > pageH - 35) { doc.addPage(); y = margin; }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.text('Anulaciones y correcciones de ventas', margin, y);
+      y += 6;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      rz.anulaciones.forEach((a: any) => {
+        if (y > pageH - 20) { doc.addPage(); y = margin; }
+        doc.text(`#${a.numero_nota || '-'} ${a.tipo} · Bs ${(a.monto || 0).toFixed(2)} · ${a.usuario_nombre || '-'} · ${(a.motivo || '').substring(0, 60)}`, margin + 2, y);
+        y += 4.5;
+      });
+      y += 3;
     }
 
     doc.setDrawColor(180, 180, 180);

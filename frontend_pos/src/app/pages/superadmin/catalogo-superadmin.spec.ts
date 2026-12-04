@@ -1,8 +1,10 @@
-import { TestBed } from '@angular/core/testing';
+// @vitest-environment jsdom
 import { of, Subject } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@angular/compiler';
 
 import { CatalogoSuperadmin } from './catalogo-superadmin';
-import { CatalogoProductoGlobal, SuperadminService } from '../../services/superadmin.service';
+import { CategoriaGlobal, CatalogoProductoGlobal, ProveedorGlobal } from '../../services/superadmin.service';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatDialog } from '@angular/material/dialog';
 
@@ -18,6 +20,18 @@ function row(over: Partial<CatalogoProductoGlobal> = {}): CatalogoProductoGlobal
   };
 }
 
+function category(over: Partial<CategoriaGlobal> = {}): CategoriaGlobal {
+  return {
+    id: over.id || 'cat-1', codigo: over.codigo || 'HERRAMIENTAS', nombre: over.nombre || 'Herramientas',
+    padre_id: over.padre_id ?? null, nivel: over.nivel ?? 0, esta_activa: over.esta_activa ?? true,
+    orden_visual: over.orden_visual ?? 0, color_pastel: over.color_pastel ?? null,
+  };
+}
+
+function supplier(over: Partial<ProveedorGlobal> = {}): ProveedorGlobal {
+  return { id: over.id || 'prov-1', codigo: over.codigo || 'PROV-001', nombre: over.nombre || 'Distribuidora', esta_activo: over.esta_activo ?? true };
+}
+
 describe('CatalogoSuperadmin', () => {
   /* eslint-disable @typescript-eslint/no-explicit-any */
   let service: any;
@@ -26,15 +40,11 @@ describe('CatalogoSuperadmin', () => {
   let component: CatalogoSuperadmin;
 
   function build() {
-    TestBed.configureTestingModule({
-      imports: [CatalogoSuperadmin],
-      providers: [
-        { provide: SuperadminService, useValue: service },
-        { provide: MatSnackBar, useValue: snack },
-        { provide: MatDialog, useValue: dialog },
-      ],
-    });
-    component = TestBed.createComponent(CatalogoSuperadmin).componentInstance;
+    component = new CatalogoSuperadmin(
+      service,
+      snack as unknown as MatSnackBar,
+      dialog as unknown as MatDialog,
+    );
   }
 
   beforeEach(() => {
@@ -48,12 +58,20 @@ describe('CatalogoSuperadmin', () => {
       fusionarCatalogoProductos: vi.fn(() => of({ fusionados: 3 })),
       getCategoriasGlobales: vi.fn(() => of({ items: [], total: 0 })),
       getTodasCategoriasGlobales: vi.fn(() => of([])),
+      createCategoriaGlobal: vi.fn(() => of(category())),
+      updateCategoriaGlobal: vi.fn((_id: string, data: Partial<CategoriaGlobal>) => of(category(data))),
+      deleteCategoriaGlobal: vi.fn(() => of(undefined)),
       getProveedoresGlobales: vi.fn(() => of([])),
+      createProveedorGlobal: vi.fn((data: Partial<ProveedorGlobal>) => of(supplier(data))),
+      updateProveedorGlobal: vi.fn((id: string, data: Partial<ProveedorGlobal>) => of(supplier({ ...data, id }))),
+      deleteProveedorGlobal: vi.fn(() => of(undefined)),
     };
     snack = { open: vi.fn() };
     dialog = { open: vi.fn() };
     build();
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it('carga la página de productos (incluirInactivos=true) y la lista para fusión (incluirInactivos=false) en ngOnInit', () => {
     component.ngOnInit();
@@ -161,5 +179,80 @@ describe('CatalogoSuperadmin', () => {
   it('activos refleja la lista cargada aparte para el selector de fusión', () => {
     component.activosParaFusion = [row({ id: 'a', estado: 'verificado' })];
     expect(component.activos.map(x => x.id)).toEqual(['a']);
+  });
+
+  it('permite editar nombre y categoría padre conservando referencias y código interno', () => {
+    const root = category({ id: 'root', nombre: 'Ferretería' });
+    const child = category({ id: 'child', nombre: 'Herramientas', padre_id: 'root', nivel: 1 });
+    component.categoriasGlobales = [root];
+
+    component.editarCategoriaGlobal(child);
+
+    expect(component.categoriaEnEdicionId).toBe('child');
+    expect(component.categoriaForm).toEqual({
+      nombre: 'Herramientas', padre_id: 'root', orden_visual: 0, color_pastel: null,
+    });
+    expect(component.categoriasGlobalesRaiz.map(cat => cat.id)).toEqual(['root']);
+
+    component.categoriaForm.nombre = 'Herramientas manuales';
+    component.guardarCategoriaGlobal();
+
+    expect(service.updateCategoriaGlobal).toHaveBeenCalledWith('child', expect.objectContaining({
+      nombre: 'Herramientas manuales', padre_id: 'root',
+    }));
+    expect(service.createCategoriaGlobal).not.toHaveBeenCalled();
+    expect(component.categoriaEnEdicionId).toBeNull();
+  });
+
+  it('elimina una categoría solo después de confirmar y refresca las listas', () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    const cat = category({ id: 'cat-unused', nombre: 'Categoría equivocada' });
+
+    component.eliminarCategoriaGlobal(cat);
+
+    expect(service.deleteCategoriaGlobal).toHaveBeenCalledWith('cat-unused');
+    expect(service.getCategoriasGlobales).toHaveBeenCalled();
+    expect(service.getTodasCategoriasGlobales).toHaveBeenCalledWith(true);
+  });
+
+  it('no elimina una categoría si se cancela la confirmación', () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => false) });
+
+    component.eliminarCategoriaGlobal(category());
+
+    expect(service.deleteCategoriaGlobal).not.toHaveBeenCalled();
+  });
+
+  it('permite editar el nombre del proveedor referencial y conserva su código', () => {
+    const original = supplier({ id: 'prov-edit', nombre: 'Nombre incorrecto', codigo: 'DIST-01' });
+    component.proveedoresGlobales = [original];
+    component.editarProveedorGlobal(original);
+    component.proveedorGlobalForm.nombre = 'Nombre corregido';
+
+    component.guardarProveedorGlobal();
+
+    expect(service.updateProveedorGlobal).toHaveBeenCalledWith('prov-edit', { nombre: 'Nombre corregido' });
+    expect(service.createProveedorGlobal).not.toHaveBeenCalled();
+    expect(component.proveedoresGlobales).toEqual([expect.objectContaining({ id: 'prov-edit', nombre: 'Nombre corregido', codigo: 'PROV-001' })]);
+    expect(component.proveedorGlobalEnEdicionId).toBeNull();
+    expect(snack.open).toHaveBeenCalledWith('Proveedor referencial actualizado', 'Cerrar', expect.any(Object));
+  });
+
+  it('elimina proveedor referencial solo tras confirmar', () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    component.proveedoresGlobales = [supplier({ id: 'prov-delete' }), supplier({ id: 'prov-keep', nombre: 'Otro' })];
+
+    component.eliminarProveedorGlobal(component.proveedoresGlobales[0]);
+
+    expect(service.deleteProveedorGlobal).toHaveBeenCalledWith('prov-delete');
+    expect(component.proveedoresGlobales.map(prov => prov.id)).toEqual(['prov-keep']);
+  });
+
+  it('no elimina proveedor referencial si se cancela la confirmación', () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => false) });
+
+    component.eliminarProveedorGlobal(supplier());
+
+    expect(service.deleteProveedorGlobal).not.toHaveBeenCalled();
   });
 });

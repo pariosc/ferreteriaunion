@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -13,6 +15,7 @@ class Settings(BaseSettings):
     BACKUP_ALLOWED_ROOTS: str = "/app/backups"
     BACKUP_PRODUCT_IMAGES_DIR: str = "/app/app/static/productos"
     BACKUP_ENCRYPTION_KEY: str = ""
+    BACKUP_ENCRYPTION_KEY_FILE: str = ""
     BACKUP_RESTORE_MAX_BYTES: int = 2 * 1024 * 1024 * 1024
     BACKUP_SCHEDULER_ENABLED: bool = True
     # Licencia: tope de cuentas admin y hash de la clave del propietario (ver app/core/licencia.py).
@@ -30,6 +33,17 @@ class Settings(BaseSettings):
     @property
     def backup_allowed_roots_list(self) -> list[str]:
         return [path.strip() for path in self.BACKUP_ALLOWED_ROOTS.split(",") if path.strip()]
+
+    @property
+    def backup_encryption_secret(self) -> str:
+        if self.BACKUP_ENCRYPTION_KEY:
+            return self.BACKUP_ENCRYPTION_KEY
+        if self.BACKUP_ENCRYPTION_KEY_FILE:
+            try:
+                return Path(self.BACKUP_ENCRYPTION_KEY_FILE).read_text(encoding="utf-8").strip()
+            except OSError as error:
+                raise ValueError("No se pudo leer la clave de cifrado de backups") from error
+        return ""
 
     model_config = {"extra": "ignore", "env_file": ".env"}
 

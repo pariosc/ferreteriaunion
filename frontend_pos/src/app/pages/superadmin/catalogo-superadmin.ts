@@ -14,6 +14,7 @@ import { CategoriaGlobal, CatalogoProductoGlobal, ProveedorGlobal, SuperadminSer
 import { getErrorMessage } from '../../utils/http-error';
 import { BarcodeScannerDialog } from '../../components/shared/barcode-scanner-dialog/barcode-scanner-dialog';
 import { ImageLibraryDialog } from '../../components/shared/image-library-dialog/image-library-dialog';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 
 @Component({
@@ -60,11 +61,12 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
         <div class="form-row">
           <mat-form-field appearance="outline"><mat-label>Nombre</mat-label><input matInput [(ngModel)]="categoriaForm.nombre" maxlength="100"></mat-form-field>
           <mat-form-field appearance="outline"><mat-label>Padre opcional</mat-label><mat-select [(ngModel)]="categoriaForm.padre_id"><mat-option [value]="null">Categoría principal</mat-option><mat-option *ngFor="let cat of categoriasGlobalesRaiz" [value]="cat.id">{{ cat.codigo }} · {{ cat.nombre }}</mat-option></mat-select></mat-form-field>
-          <button mat-raised-button color="primary" type="button" [disabled]="busy" (click)="guardarCategoriaGlobal()">Crear clasificación</button>
+          <button mat-raised-button color="primary" type="button" [disabled]="busy" (click)="guardarCategoriaGlobal()">{{ categoriaEnEdicionId ? 'Guardar cambios' : 'Crear clasificación' }}</button>
+          <button *ngIf="categoriaEnEdicionId" mat-stroked-button type="button" [disabled]="busy" (click)="cancelarEdicionCategoria()">Cancelar</button>
         </div>
-        <small class="form-hint">El código interno se genera automáticamente y solo se usa para importaciones y sincronización.</small>
+        <small class="form-hint">{{ categoriaEnEdicionId ? 'El código interno se conserva para no romper importaciones ni referencias existentes.' : 'El código interno se genera automáticamente y solo se usa para importaciones y sincronización.' }}</small>
         <mat-form-field appearance="outline" class="taxonomy-search"><mat-label>Buscar clasificación</mat-label><input matInput [ngModel]="categoriaGlobalBusqueda" (ngModelChange)="categoriaGlobalBusqueda = $event; onCategoriaBuscarChange()" placeholder="Nombre o código"></mat-form-field>
-        <div class="table-wrap"><table><thead><tr><th>Clasificación</th><th>Código interno</th><th>Nivel</th><th>Estado</th></tr></thead><tbody><tr *ngFor="let cat of categoriasTabla"><td><strong>{{ cat.nombre }}</strong><br><span class="muted" *ngIf="cat.padre_id">{{ categoriaGlobalLabel(cat) }}</span></td><td><code>{{ cat.codigo }}</code></td><td>{{ cat.nivel === 0 ? 'Principal' : 'Subcategoría' }}</td><td><span class="status-dot" [class.off]="!cat.esta_activa"></span>{{ cat.esta_activa ? 'Activa' : 'Inactiva' }}</td></tr></tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Clasificación</th><th>Código interno</th><th>Nivel</th><th>Estado</th><th>Acciones</th></tr></thead><tbody><tr *ngFor="let cat of categoriasTabla"><td><strong>{{ cat.nombre }}</strong><br><span class="muted" *ngIf="cat.padre_id">{{ categoriaGlobalLabel(cat) }}</span></td><td><code>{{ cat.codigo }}</code></td><td>{{ cat.nivel === 0 ? 'Principal' : 'Subcategoría' }}</td><td><span class="status-dot" [class.off]="!cat.esta_activa"></span>{{ cat.esta_activa ? 'Activa' : 'Inactiva' }}</td><td class="category-actions"><button mat-stroked-button type="button" [disabled]="busy" (click)="editarCategoriaGlobal(cat)" [attr.aria-label]="'Editar ' + cat.nombre"><mat-icon>edit</mat-icon> Editar</button><button mat-stroked-button color="warn" type="button" [disabled]="busy" (click)="eliminarCategoriaGlobal(cat)" [attr.aria-label]="'Eliminar ' + cat.nombre"><mat-icon>delete</mat-icon> Eliminar</button></td></tr></tbody></table></div>
         <div class="pager" *ngIf="categoriasTablaTotal > 0">
           <span class="pager-info">Mostrando {{ categoriasTablaDesde }}–{{ categoriasTablaHasta }} de {{ categoriasTablaTotal }}</span>
           <div class="pager-controls">
@@ -78,12 +80,13 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
       <div class="card taxonomy-card" style="margin-top:12px">
         <div class="section-heading"><div><h2>Proveedores referenciales</h2><p class="muted">Maestro de nombres de proveedor que los productos comunes pueden referenciar. Es informativo: no crea proveedores dentro de las cuentas.</p></div><span class="section-count">{{ proveedoresGlobales.length }} proveedores</span></div>
         <div class="form-row">
-          <mat-form-field appearance="outline"><mat-label>Nombre</mat-label><input matInput [(ngModel)]="proveedorGlobalForm.nombre" maxlength="160"></mat-form-field>
-          <button mat-raised-button color="primary" type="button" [disabled]="busy" (click)="guardarProveedorGlobal()">Crear proveedor referencial</button>
+          <mat-form-field appearance="outline"><mat-label>{{ proveedorGlobalEnEdicionId ? 'Editar nombre' : 'Nombre' }}</mat-label><input matInput [(ngModel)]="proveedorGlobalForm.nombre" maxlength="160"></mat-form-field>
+          <button mat-raised-button color="primary" type="button" [disabled]="busy" (click)="guardarProveedorGlobal()">{{ proveedorGlobalEnEdicionId ? 'Guardar cambios' : 'Crear proveedor referencial' }}</button>
+          <button *ngIf="proveedorGlobalEnEdicionId" mat-stroked-button type="button" [disabled]="busy" (click)="cancelarEdicionProveedorGlobal()">Cancelar</button>
         </div>
         <small class="form-hint">El código interno se genera automáticamente y solo se usa para importaciones.</small>
         <mat-form-field appearance="outline" class="taxonomy-search"><mat-label>Buscar proveedor</mat-label><input matInput [(ngModel)]="proveedorGlobalBusqueda" placeholder="Nombre o código"></mat-form-field>
-        <div class="table-wrap"><table><thead><tr><th>Proveedor</th><th>Código interno</th><th>Estado</th></tr></thead><tbody><tr *ngFor="let prov of proveedoresGlobalesFiltrados"><td><strong>{{ prov.nombre }}</strong></td><td><code>{{ prov.codigo }}</code></td><td><span class="status-dot" [class.off]="!prov.esta_activo"></span>{{ prov.esta_activo ? 'Activo' : 'Inactivo' }}</td></tr></tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Proveedor</th><th>Código interno</th><th>Estado</th><th>Acciones</th></tr></thead><tbody><tr *ngFor="let prov of proveedoresGlobalesFiltrados"><td><strong>{{ prov.nombre }}</strong></td><td><code>{{ prov.codigo }}</code></td><td><span class="status-dot" [class.off]="!prov.esta_activo"></span>{{ prov.esta_activo ? 'Activo' : 'Inactivo' }}</td><td class="category-actions"><button mat-stroked-button type="button" [disabled]="busy" (click)="editarProveedorGlobal(prov)" [attr.aria-label]="'Editar proveedor ' + prov.nombre"><mat-icon>edit</mat-icon> Editar</button><button mat-stroked-button color="warn" type="button" [disabled]="busy" (click)="eliminarProveedorGlobal(prov)" [attr.aria-label]="'Eliminar proveedor ' + prov.nombre"><mat-icon>delete</mat-icon> Eliminar</button></td></tr></tbody></table></div>
       </div>
 
       <div id="catalogo-editor" class="card" style="margin-bottom:12px">
@@ -192,6 +195,8 @@ import { ImageLibraryDialog } from '../../components/shared/image-library-dialog
     code { color:var(--fu-text-muted); font-size:12px; }
     .status-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--fu-success); margin-right:6px; }
     .status-dot.off { background:var(--fu-text-muted); }
+    .category-actions { white-space:nowrap; }
+    .category-actions button + button { margin-left:8px; }
     @media (max-width: 900px) {
       .sa-page { padding:14px; }
       .sa-header { flex-direction:column; }
@@ -229,6 +234,7 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
   // no se usa para pintar la tabla de categorías.
   categoriasGlobales: CategoriaGlobal[] = [];
   categoriaForm: Partial<CategoriaGlobal> = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 };
+  categoriaEnEdicionId: string | null = null;
 
   // Tabla de categorías: página actual.
   categoriasTabla: CategoriaGlobal[] = [];
@@ -239,6 +245,7 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
 
   proveedoresGlobales: ProveedorGlobal[] = [];
   proveedorGlobalForm: Partial<ProveedorGlobal> = { nombre: '', esta_activo: true };
+  proveedorGlobalEnEdicionId: string | null = null;
   proveedorGlobalBusqueda = '';
   loading = false;
   busy = false;
@@ -257,11 +264,13 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
   @ViewChild('archivoProveedores') archivoProveedores!: ElementRef<HTMLInputElement>;
 
   get activos() { return this.activosParaFusion; }
-  get categoriasGlobalesRaiz() { return this.categoriasGlobales.filter(cat => !cat.padre_id); }
+  get categoriasGlobalesRaiz() {
+    return this.categoriasGlobales.filter(cat => !cat.padre_id && cat.id !== this.categoriaEnEdicionId);
+  }
   get proveedoresGlobalesFiltrados() {
-    const query = this.proveedorGlobalBusqueda.trim().toLowerCase();
+    const query = normalizarTexto(this.proveedorGlobalBusqueda.trim());
     if (!query) return this.proveedoresGlobales;
-    return this.proveedoresGlobales.filter(prov => `${prov.codigo} ${prov.nombre}`.toLowerCase().includes(query));
+    return this.proveedoresGlobales.filter(prov => coincideTodosLosTerminos(query, [prov.codigo, prov.nombre]));
   }
 
   get catalogoPaginas() { return Math.max(1, Math.ceil(this.catalogoTotal / this.PAGE_SIZE)); }
@@ -358,19 +367,103 @@ export class CatalogoSuperadmin implements OnInit, OnDestroy {
     const nombre = (this.categoriaForm.nombre || '').trim();
     if (!nombre) { this.toast('El nombre es requerido'); return; }
     this.busy = true;
-    this.service.createCategoriaGlobal({ ...this.categoriaForm, nombre }).pipe(finalize(() => this.busy = false)).subscribe({
-      next: row => { this.categoriasGlobales = [...this.categoriasGlobales, row]; this.cargarCategoriasTabla(); this.categoriaForm = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 }; this.toast('Clasificación global creada'); },
-      error: err => this.toast(getErrorMessage(err, 'No se pudo crear la clasificación global')),
+    const editId = this.categoriaEnEdicionId;
+    const payload: Partial<CategoriaGlobal> = {
+      nombre,
+      padre_id: this.categoriaForm.padre_id || null,
+      orden_visual: this.categoriaForm.orden_visual ?? 0,
+    };
+    if (this.categoriaForm.color_pastel !== undefined) payload.color_pastel = this.categoriaForm.color_pastel;
+    const request = editId
+      ? this.service.updateCategoriaGlobal(editId, payload)
+      : this.service.createCategoriaGlobal(payload);
+    request.pipe(finalize(() => this.busy = false)).subscribe({
+      next: row => {
+        this.categoriaEnEdicionId = null;
+        this.categoriaForm = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 };
+        this.cargarCategoriasTabla();
+        this.service.getTodasCategoriasGlobales(true).subscribe({ next: rows => this.categoriasGlobales = rows || [] });
+        this.toast(editId ? 'Clasificación global actualizada' : 'Clasificación global creada');
+      },
+      error: err => this.toast(getErrorMessage(err, editId ? 'No se pudo actualizar la clasificación global' : 'No se pudo crear la clasificación global')),
+    });
+  }
+
+  editarCategoriaGlobal(categoria: CategoriaGlobal) {
+    this.categoriaEnEdicionId = categoria.id;
+    this.categoriaForm = {
+      nombre: categoria.nombre,
+      padre_id: categoria.padre_id || null,
+      orden_visual: categoria.orden_visual,
+      color_pastel: categoria.color_pastel,
+    };
+  }
+
+  cancelarEdicionCategoria() {
+    this.categoriaEnEdicionId = null;
+    this.categoriaForm = { nombre: '', padre_id: null, esta_activa: true, orden_visual: 0 };
+  }
+
+  eliminarCategoriaGlobal(categoria: CategoriaGlobal) {
+    const confirmado = window.confirm(
+      `¿Eliminar la clasificación «${categoria.nombre}»? Esta opción solo funciona si no tiene subcategorías ni productos maestros asociados.`,
+    );
+    if (!confirmado) return;
+    this.busy = true;
+    this.service.deleteCategoriaGlobal(categoria.id).pipe(finalize(() => this.busy = false)).subscribe({
+      next: () => {
+        if (this.categoriaEnEdicionId === categoria.id) this.cancelarEdicionCategoria();
+        this.cargarCategoriasTabla();
+        this.service.getTodasCategoriasGlobales(true).subscribe({ next: rows => this.categoriasGlobales = rows || [] });
+        this.toast('Clasificación global eliminada');
+      },
+      error: err => this.toast(getErrorMessage(err, 'No se pudo eliminar. Si tiene productos o subcategorías, corrija su nombre o reasigne primero sus referencias.')),
     });
   }
 
   guardarProveedorGlobal() {
     const nombre = (this.proveedorGlobalForm.nombre || '').trim();
     if (!nombre) { this.toast('El nombre es requerido'); return; }
+    const editandoId = this.proveedorGlobalEnEdicionId;
     this.busy = true;
-    this.service.createProveedorGlobal({ ...this.proveedorGlobalForm, nombre }).pipe(finalize(() => this.busy = false)).subscribe({
-      next: row => { this.proveedoresGlobales = [...this.proveedoresGlobales, row]; this.proveedorGlobalForm = { nombre: '', esta_activo: true }; this.toast('Proveedor referencial creado'); },
-      error: err => this.toast(getErrorMessage(err, 'No se pudo crear el proveedor referencial')),
+    const guardado = editandoId
+      ? this.service.updateProveedorGlobal(editandoId, { nombre })
+      : this.service.createProveedorGlobal({ ...this.proveedorGlobalForm, nombre });
+    guardado.pipe(finalize(() => this.busy = false)).subscribe({
+      next: row => {
+        this.proveedoresGlobales = editandoId
+          ? this.proveedoresGlobales.map(proveedor => proveedor.id === row.id ? row : proveedor)
+          : [...this.proveedoresGlobales, row];
+        this.cancelarEdicionProveedorGlobal();
+        this.toast(editandoId ? 'Proveedor referencial actualizado' : 'Proveedor referencial creado');
+      },
+      error: err => this.toast(getErrorMessage(err, editandoId ? 'No se pudo actualizar el proveedor referencial' : 'No se pudo crear el proveedor referencial')),
+    });
+  }
+
+  editarProveedorGlobal(proveedor: ProveedorGlobal) {
+    this.proveedorGlobalEnEdicionId = proveedor.id;
+    this.proveedorGlobalForm = { nombre: proveedor.nombre, esta_activo: proveedor.esta_activo };
+  }
+
+  cancelarEdicionProveedorGlobal() {
+    this.proveedorGlobalEnEdicionId = null;
+    this.proveedorGlobalForm = { nombre: '', esta_activo: true };
+  }
+
+  eliminarProveedorGlobal(proveedor: ProveedorGlobal) {
+    const confirmado = window.confirm(
+      `¿Eliminar el proveedor referencial «${proveedor.nombre}»? Solo se puede eliminar si ningún producto del catálogo común lo está usando.`,
+    );
+    if (!confirmado) return;
+    this.busy = true;
+    this.service.deleteProveedorGlobal(proveedor.id).pipe(finalize(() => this.busy = false)).subscribe({
+      next: () => {
+        this.proveedoresGlobales = this.proveedoresGlobales.filter(item => item.id !== proveedor.id);
+        if (this.proveedorGlobalEnEdicionId === proveedor.id) this.cancelarEdicionProveedorGlobal();
+        this.toast('Proveedor referencial eliminado');
+      },
+      error: err => this.toast(getErrorMessage(err, 'No se pudo eliminar. Si tiene productos maestros asociados, reasigne primero sus referencias.')),
     });
   }
 

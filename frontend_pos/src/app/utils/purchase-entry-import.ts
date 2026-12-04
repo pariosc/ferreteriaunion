@@ -15,6 +15,7 @@ export interface PurchaseEntryProductLike {
   codigo_barras?: string | null;
   nombre: string;
   precio_venta?: number | null;
+  precio_venta_minimo?: number | null;
   proveedor_id?: string | null;
   controlar_stock?: boolean;
   esta_activo?: boolean;

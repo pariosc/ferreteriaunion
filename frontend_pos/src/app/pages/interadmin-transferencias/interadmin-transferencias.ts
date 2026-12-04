@@ -18,7 +18,7 @@ import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 import { getErrorMessage } from '../../utils/http-error';
 import { WebSocketService } from '../../services/websocket.service';
 import { Subscription } from 'rxjs';
-import { normalizarTexto } from '../../utils/normalizar-texto';
+import { coincideTodosLosTerminos, normalizarTexto, puntajeRelevanciaBusqueda } from '../../utils/normalizar-texto';
 
 @Component({
   selector: 'app-interadmin-transferencias',
@@ -238,7 +238,9 @@ export class InteradminTransferencias implements OnInit, OnDestroy {
     if (!query || query.length < 2) { this.productosDestino = []; return; }
     this.inventario.getProductos().subscribe({
       next: (p: any[]) => {
-        this.productosDestino = p.filter(x => x.codigo?.includes(query) || x.nombre?.toLowerCase().includes(query.toLowerCase()));
+        const termino = normalizarTexto(query);
+        this.productosDestino = p.filter(x => coincideTodosLosTerminos(termino, [x.codigo, x.nombre]))
+          .sort((a, b) => puntajeRelevanciaBusqueda(termino, [[a.codigo], [a.nombre]]) - puntajeRelevanciaBusqueda(termino, [[b.codigo], [b.nombre]]));
       },
     });
   }
@@ -347,10 +349,10 @@ export class InteradminTransferencias implements OnInit, OnDestroy {
   aplicarFiltrosStockAjeno(): void {
     const buscar = normalizarTexto(this.stockBusqueda.trim());
     this.stockAjenoFiltrado = this.stockAjeno.filter(row => {
-      if (buscar && ![
+      if (buscar && !coincideTodosLosTerminos(buscar, [
         row.producto_nombre, row.producto_codigo, row.categoria_nombre,
         row.almacen_nombre, row.sucursal_nombre,
-      ].some(valor => normalizarTexto(valor).includes(buscar))) return false;
+      ])) return false;
       if (this.stockCategoriaFiltro && row.categoria_nombre !== this.stockCategoriaFiltro) return false;
       if (this.stockSucursalFiltro && row.sucursal_nombre !== this.stockSucursalFiltro) return false;
       if (this.stockAlmacenFiltro && row.almacen_id !== this.stockAlmacenFiltro) return false;
@@ -401,7 +403,9 @@ export class InteradminTransferencias implements OnInit, OnDestroy {
     if (!query || query.length < 2) return;
     this.inventario.getProductos().subscribe({
       next: (p: any[]) => {
-        this.productos = p.filter(x => x.codigo?.includes(query) || x.nombre?.toLowerCase().includes(query.toLowerCase()));
+        const termino = normalizarTexto(query);
+        this.productos = p.filter(x => coincideTodosLosTerminos(termino, [x.codigo, x.nombre]))
+          .sort((a, b) => puntajeRelevanciaBusqueda(termino, [[a.codigo], [a.nombre]]) - puntajeRelevanciaBusqueda(termino, [[b.codigo], [b.nombre]]));
       },
     });
   }

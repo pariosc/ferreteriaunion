@@ -11,7 +11,7 @@ import { CajeroService, CobroHistorico, OrdenCobro, PagoCobro } from '../../serv
 import { SucursalContextService } from '../../services/sucursal-context.service';
 import { WebSocketService } from '../../services/websocket.service';
 import { getErrorMessage } from '../../utils/http-error';
-import { normalizarTexto } from '../../utils/normalizar-texto';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 interface PagoLinea extends PagoCobro {
   id: number;
@@ -41,7 +41,15 @@ export class Cobros implements OnInit, OnDestroy {
   ahora = signal(Date.now());
   motivoRechazo = '';
   pagos: PagoLinea[] = [];
+  modoDividido = false;
+  montoRecibidoEfectivo: number | null = null;
   private pagoId = 0;
+  readonly metodosPago = [
+    { id: 'efectivo', nombre: 'Efectivo', icono: 'payments' },
+    { id: 'tarjeta', nombre: 'Tarjeta', icono: 'credit_card' },
+    { id: 'qr', nombre: 'QR', icono: 'qr_code' },
+    { id: 'transferencia', nombre: 'Transferencia', icono: 'account_balance' },
+  ];
   private subs: Subscription[] = [];
   private reloj?: ReturnType<typeof setInterval>;
   private refresco?: ReturnType<typeof setInterval>;
@@ -61,11 +69,7 @@ export class Cobros implements OnInit, OnDestroy {
   filtradas = computed(() => {
     const q = normalizarTexto(this.busqueda().trim());
     if (!q) return this.ordenes();
-    return this.ordenes().filter(o =>
-      normalizarTexto(o.codigo_cobro).includes(q) ||
-      normalizarTexto(o.vendedor_nombre).includes(q) ||
-      normalizarTexto(o.cliente_nombre).includes(q)
-    );
+    return this.ordenes().filter(o => coincideTodosLosTerminos(q, [o.codigo_cobro, o.vendedor_nombre, o.cliente_nombre]));
   });
 
   ngOnInit(): void {
@@ -244,6 +248,7 @@ export class Cobros implements OnInit, OnDestroy {
         next: tomada => {
           this.seleccionada.set(tomada);
           this.inicializarPago(tomada.total);
+          this.modoDividido = false;
           this.motivoRechazo = '';
           this.procesando.set(false);
           this.cargar(false);
@@ -278,6 +283,7 @@ export class Cobros implements OnInit, OnDestroy {
     this.cajero.liberar(orden).subscribe({
       next: () => {
         this.seleccionada.set(null);
+        this.limpiarEstadoPago();
         this.procesando.set(false);
         if (this.vista() === 'cola') this.cargar(false);
       },
@@ -297,6 +303,7 @@ export class Cobros implements OnInit, OnDestroy {
       next: () => {
         this.toast('Nota devuelta al vendedor', false);
         this.seleccionada.set(null);
+        this.limpiarEstadoPago();
         this.procesando.set(false);
         this.cargar(false);
       },
@@ -316,14 +323,12 @@ export class Cobros implements OnInit, OnDestroy {
       return;
     }
     this.procesando.set(true);
-    const payload = this.pagos.map(({ id: _id, ...pago }) => ({
-      ...pago,
-      referencia: pago.referencia?.trim() || undefined,
-    }));
+    const payload = this.prepararPagosCobro();
     this.cajero.cobrar(orden, payload).subscribe({
       next: venta => {
         this.toast(`Venta #${venta.numero_nota} cobrada correctamente`, false);
         this.seleccionada.set(null);
+        this.limpiarEstadoPago();
         this.procesando.set(false);
         this.cargar(false);
       },
@@ -335,23 +340,118 @@ export class Cobros implements OnInit, OnDestroy {
     });
   }
 
-  agregarPago(): void {
-    this.pagos.push({ id: ++this.pagoId, metodo_pago: 'qr', monto: 0, referencia: '' });
+  seleccionarMetodoPago(metodo: string): void {
+    if (this.procesando()) return;
+    if (!this.modoDividido) {
+      const actual = this.pagos[0];
+      const referencia = actual?.metodo_pago === metodo ? actual.referencia : undefined;
+      const total = Number(this.seleccionada()?.total || 0);
+      this.pagos = [{ id: ++this.pagoId, metodo_pago: metodo, monto: total, referencia }];
+      this.montoRecibidoEfectivo = metodo === 'efectivo' ? total : null;
+      return;
+    }
+    const pendiente = this.saldoPendiente();
+    if (pendiente <= 0) {
+      this.toast('El total ya está cubierto. Ajuste o quite un método antes de agregar otro.');
+      return;
+    }
+    this.pagos.push({ id: ++this.pagoId, metodo_pago: metodo, monto: pendiente, referencia: '' });
+    if (metodo === 'efectivo') this.montoRecibidoEfectivo = this.montoEfectivoTotal();
+  }
+
+  activarModoDividido(): void { this.modoDividido = true; }
+
+  desactivarModoDividido(): void {
+    const primero = this.pagos[0];
+    const metodo = primero?.metodo_pago || 'efectivo';
+    const referencia = primero?.referencia;
+    const total = Number(this.seleccionada()?.total || 0);
+    this.pagos = [{ id: ++this.pagoId, metodo_pago: metodo, monto: total, referencia }];
+    this.modoDividido = false;
+    this.montoRecibidoEfectivo = metodo === 'efectivo' ? total : null;
+  }
+
+  metodoPagoNombre(metodo: string): string {
+    return this.metodosPago.find(item => item.id === metodo)?.nombre || metodo;
+  }
+
+  metodoPagoIcono(metodo: string): string {
+    return this.metodosPago.find(item => item.id === metodo)?.icono || 'payments';
+  }
+
+  tieneMetodoPago(metodo: string): boolean {
+    return this.pagos.some(pago => pago.metodo_pago === metodo);
+  }
+
+  actualizarMontoPago(id: number, valor: number): void {
+    const pago = this.pagos.find(item => item.id === id);
+    if (!pago) return;
+    pago.monto = Math.max(0, Number(valor) || 0);
+    if (pago.metodo_pago === 'efectivo') this.montoRecibidoEfectivo = this.montoEfectivoTotal();
+  }
+
+  actualizarRecibidoEfectivo(valor: number | string | null): void {
+    this.montoRecibidoEfectivo = valor === null || valor === '' ? null : Number(valor);
+  }
+
+  setMontoRecibido(monto: number): void {
+    this.montoRecibidoEfectivo = Math.max(Number(monto.toFixed(2)), this.montoEfectivoTotal());
+  }
+
+  getMontosRapidos(): number[] {
+    const base = this.montoEfectivoTotal();
+    if (!base) return [];
+    return Array.from(new Set([
+      Number(base.toFixed(2)),
+      Number((Math.ceil(base / 5) * 5).toFixed(2)),
+      Number((Math.ceil(base / 10) * 10).toFixed(2)),
+      Number((base + 20).toFixed(2)),
+      Number((base + 50).toFixed(2)),
+    ])).sort((a, b) => a - b);
+  }
+
+  montoEfectivoTotal(): number {
+    return Number(this.pagos.filter(pago => pago.metodo_pago === 'efectivo')
+      .reduce((suma, pago) => suma + (Number(pago.monto) || 0), 0).toFixed(2));
   }
 
   quitarPago(id: number): void {
     if (this.pagos.length <= 1) return;
+    const eraEfectivo = this.pagos.find(pago => pago.id === id)?.metodo_pago === 'efectivo';
     this.pagos = this.pagos.filter(p => p.id !== id);
+    if (eraEfectivo) this.montoRecibidoEfectivo = this.montoEfectivoTotal() || null;
   }
 
   cambio(): number {
-    return this.pagos
-      .filter(p => p.metodo_pago === 'efectivo')
-      .reduce((suma, p) => suma + Math.max(0, Number(p.monto_recibido || 0) - Number(p.monto || 0)), 0);
+    return Math.max(0, Number(this.montoRecibidoEfectivo || 0) - this.montoEfectivoTotal());
   }
 
   totalPagos(): number {
-    return this.pagos.reduce((suma, p) => suma + Number(p.monto || 0), 0);
+    const suma = this.pagos.reduce((total, pago) => {
+      const monto = Number(pago.monto);
+      return total + (Number.isFinite(monto) ? monto : 0);
+    }, 0);
+    return Number(suma.toFixed(2));
+  }
+
+  saldoPendiente(): number {
+    const totalCentavos = Math.round(Number(this.seleccionada()?.total || 0) * 100);
+    const pagadoCentavos = Math.round(this.totalPagos() * 100);
+    return Math.max(0, totalCentavos - pagadoCentavos) / 100;
+  }
+
+  pagosExcedenTotal(): boolean {
+    const totalCentavos = Math.round(Number(this.seleccionada()?.total || 0) * 100);
+    return Math.round(this.totalPagos() * 100) > totalCentavos;
+  }
+
+  errorPagoActual(): string | null {
+    const orden = this.seleccionada();
+    return orden ? this.validarPagos(orden) : null;
+  }
+
+  puedeConfirmarCobro(): boolean {
+    return !this.procesando() && !!this.seleccionada() && this.errorPagoActual() === null;
   }
 
   tiempoRestante(orden: OrdenCobro): string {
@@ -364,15 +464,49 @@ export class Cobros implements OnInit, OnDestroy {
   }
 
   private inicializarPago(total: number): void {
-    this.pagos = [{ id: ++this.pagoId, metodo_pago: 'efectivo', monto: Number(total), monto_recibido: Number(total) }];
+    const monto = Number(total);
+    this.pagos = [{ id: ++this.pagoId, metodo_pago: 'efectivo', monto }];
+    this.modoDividido = false;
+    this.montoRecibidoEfectivo = monto;
+  }
+
+  private limpiarEstadoPago(): void {
+    this.pagos = [];
+    this.modoDividido = false;
+    this.montoRecibidoEfectivo = null;
+  }
+
+  private prepararPagosCobro(): PagoCobro[] {
+    let efectivoAplicado = false;
+    const cambio = this.cambio();
+    return this.pagos.map(({ id: _id, ...pago }) => {
+      const salida: PagoCobro = { ...pago, referencia: pago.referencia?.trim() || undefined };
+      if (pago.metodo_pago === 'efectivo') {
+        salida.monto_recibido = Number(pago.monto) + (efectivoAplicado ? 0 : cambio);
+        efectivoAplicado = true;
+      } else {
+        delete salida.monto_recibido;
+      }
+      return salida;
+    });
   }
 
   private validarPagos(orden: OrdenCobro): string | null {
     if (!this.pagos.length) return 'Agregue al menos un método de pago';
-    if (this.pagos.some(p => Number(p.monto) <= 0)) return 'Cada pago debe ser mayor a cero';
-    if (Math.abs(this.totalPagos() - Number(orden.total)) > 0.009) return 'La suma de pagos debe coincidir con el total';
+    if (this.pagos.some(p => {
+      const monto = Number(p.monto);
+      return !Number.isFinite(monto) || monto <= 0 || Math.abs(monto * 100 - Math.round(monto * 100)) > 1e-7;
+    })) return 'Cada pago debe ser positivo y tener como máximo dos decimales';
+    const totalCentavos = Math.round(Number(orden.total) * 100);
+    const pagadoCentavos = Math.round(this.totalPagos() * 100);
+    if (pagadoCentavos < totalCentavos) return `Falta cubrir Bs ${((totalCentavos - pagadoCentavos) / 100).toFixed(2)}`;
+    if (pagadoCentavos > totalCentavos) return `Los pagos exceden el total por Bs ${((pagadoCentavos - totalCentavos) / 100).toFixed(2)}`;
     for (const pago of this.pagos) {
-      if (pago.metodo_pago === 'efectivo' && Number(pago.monto_recibido || 0) < Number(pago.monto)) return 'El efectivo recibido es insuficiente';
+      if (pago.metodo_pago === 'efectivo') {
+        const recibido = Number(this.montoRecibidoEfectivo);
+        if (!Number.isFinite(recibido) || recibido < this.montoEfectivoTotal()) return 'El efectivo recibido es insuficiente';
+        if (Math.abs(recibido * 100 - Math.round(recibido * 100)) > 1e-7) return 'El efectivo recibido debe tener como máximo dos decimales';
+      }
       if (['qr', 'transferencia', 'tarjeta'].includes(pago.metodo_pago) && !pago.referencia?.trim()) return `Ingrese la referencia de ${pago.metodo_pago}`;
     }
     return null;

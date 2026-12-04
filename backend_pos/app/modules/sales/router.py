@@ -4,7 +4,7 @@ from typing import List, Optional
 from uuid import UUID
 from decimal import Decimal
 from datetime import datetime, date, timedelta
-from sqlalchemy import or_
+from sqlalchemy import and_, case, or_, func
 import json
 
 from app.core.database import get_db
@@ -12,6 +12,7 @@ from app.core.deps import get_current_user
 from app.core.scope import assert_almacen_access, assert_catalog_entity_access, assert_cuenta_admin_access, assert_sesion_caja_access, assert_sucursal_access, assert_sucursal_record_access, assert_venta_access, filter_query_by_cuenta, get_target_cuenta_admin_id, is_admin, is_superadmin, require_user_cuenta_admin, require_user_sucursal
 from app.core.timezone import local_day_to_utc_range as local_to_utc_range, utc_now, utc_to_local_date, utc_to_local_iso as to_local_iso
 from app.core.websocket_manager import manager
+from app.core.search import contains_all_terms_without_accents, contains_text_without_accents, search_terms
 from app.modules.sales import models, schemas
 from app.modules.sales.crud import (
     get_sesion_caja, get_ventas_por_sesion, get_movimientos_por_sesion
@@ -32,6 +33,13 @@ router = APIRouter(prefix="/sales", tags=["Sales"])
 
 def _clamp_limit(limit: int, max_limit: int = 500) -> int:
     return max(1, min(limit, max_limit))
+
+
+def _assert_orden_destino_same_sucursal(orden, destino: Usuario) -> None:
+    if not orden.sucursal_id:
+        raise HTTPException(status_code=400, detail="La proforma no tiene una sucursal asignada")
+    if destino.sucursal_id != orden.sucursal_id:
+        raise HTTPException(status_code=403, detail="El destinatario no pertenece a la sucursal de la proforma")
 
 
 def _has_any_perm(user: Usuario, required: list[str]) -> bool:
@@ -866,18 +874,28 @@ def listar_historial_cobros(
 
     termino = (search or "").strip()[:100]
     if termino:
-        patron = f"%{termino}%"
-        filtros = [
-            models.Venta.usuario.has(or_(Usuario.nombre_completo.ilike(patron), Usuario.nombre_usuario.ilike(patron))),
-            models.Venta.cobrado_por.has(or_(Usuario.nombre_completo.ilike(patron), Usuario.nombre_usuario.ilike(patron))),
-            models.Venta.cliente.has(models.Cliente.nombre_completo.ilike(patron)),
-            models.Venta.id.in_(
-                db.query(models.PosSession.venta_id).filter(models.PosSession.codigo_cobro.ilike(patron))
-            ),
-        ]
-        if termino.isdecimal():
-            filtros.append(models.Venta.numero_nota == int(termino))
-        query = query.filter(or_(*filtros))
+        terminos = search_terms(termino)
+        filtros_por_termino = []
+        for palabra in terminos:
+            coincidencias = [
+                models.Venta.usuario.has(or_(
+                    contains_text_without_accents(Usuario.nombre_completo, palabra),
+                    contains_text_without_accents(Usuario.nombre_usuario, palabra),
+                )),
+                models.Venta.cobrado_por.has(or_(
+                    contains_text_without_accents(Usuario.nombre_completo, palabra),
+                    contains_text_without_accents(Usuario.nombre_usuario, palabra),
+                )),
+                models.Venta.cliente.has(contains_text_without_accents(models.Cliente.nombre_completo, palabra)),
+                models.Venta.id.in_(db.query(models.PosSession.venta_id).filter(
+                    contains_text_without_accents(models.PosSession.codigo_cobro, palabra)
+                )),
+            ]
+            if palabra.isdecimal() and len(palabra) <= 10:
+                coincidencias.append(models.Venta.numero_nota == int(palabra))
+            filtros_por_termino.append(or_(*coincidencias))
+        if filtros_por_termino:
+            query = query.filter(and_(*filtros_por_termino))
 
     total = query.count()
     ventas = query.options(
@@ -919,9 +937,9 @@ def listar_clientes(q: Optional[str] = None, incluir_inactivos: bool = False, db
     if not incluir_inactivos:
         query = query.filter(models.Cliente.esta_activo == True)
     if q and q.strip():
-        query = query.filter(
-            models.Cliente.nombre_completo.ilike(f"%{q.strip()}%")
-        )
+        query = query.filter(contains_all_terms_without_accents([
+            models.Cliente.nombre_completo, models.Cliente.nit, models.Cliente.telefono,
+        ], q))
     return query.order_by(models.Cliente.nombre_completo.asc()).all()
 
 
@@ -1046,6 +1064,56 @@ def _format_pos_catalog(db: Session, rows, almacen_id: UUID | None):
             "es_base": bool(presentacion.es_base),
         })
     return list(productos.values())
+
+
+@router.get("/pos/categorias-ventas")
+def ventas_reales_por_categoria_pos(
+    sucursal_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Monto neto vendido en 90 días, por categoría actual del producto.
+
+    Se excluyen ventas anuladas. Las líneas históricas no guardan snapshot de
+    categoría, por eso la clasificación usada es la vigente al consultar.
+    """
+    _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    sucursal = db.query(inv_models.Sucursal).filter(inv_models.Sucursal.id == sucursal_id).first()
+    if not sucursal:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    if not is_admin(current_user):
+        user_sucursal = require_user_sucursal(current_user)
+        if user_sucursal != sucursal_id:
+            raise HTTPException(status_code=403, detail="No autorizado para esta sucursal")
+    else:
+        assert_sucursal_access(current_user, sucursal_id)
+
+    desde = utc_now() - timedelta(days=90)
+    filas = db.query(
+        inv_models.Producto.categoria_id,
+        func.coalesce(func.sum(case(
+            (models.DetalleVenta.cantidad > 0,
+             models.DetalleVenta.subtotal * (
+                 models.DetalleVenta.cantidad - func.coalesce(models.DetalleVenta.cantidad_devuelta, 0)
+             ) / models.DetalleVenta.cantidad),
+            else_=0,
+        )), 0).label("ventas_90d"),
+    ).join(
+        models.DetalleVenta, models.DetalleVenta.producto_id == inv_models.Producto.id,
+    ).join(
+        models.Venta, models.Venta.id == models.DetalleVenta.venta_id,
+    ).filter(
+        inv_models.Producto.cuenta_admin_id == sucursal.cuenta_admin_id,
+        inv_models.Producto.categoria_id.isnot(None),
+        models.Venta.sucursal_id == sucursal.id,
+        models.Venta.anulada == False,
+        models.Venta.creado_en >= desde,
+    ).group_by(inv_models.Producto.categoria_id).all()
+    return {
+        "periodo_dias": 90,
+        "fuente": "subtotal neto proporcional a unidades no devueltas en detalle_ventas no anuladas; categoría actual del producto",
+        "categorias": [{"categoria_id": str(row[0]), "ventas_90d": float(row[1] or 0)} for row in filas],
+    }
 
 
 @router.get("/pos/catalogo")
@@ -1233,6 +1301,9 @@ def listar_ordenes_espera(db: Session = Depends(get_db), current_user: Usuario =
 @router.post("/ordenes-espera", response_model=schemas.OrdenEnEsperaResponse, status_code=status.HTTP_201_CREATED)
 def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    if not data.sucursal_id:
+        raise HTTPException(status_code=400, detail="La proforma debe tener una sucursal asignada")
+    assert_sucursal_access(current_user, data.sucursal_id)
 
     orden = models.OrdenEnEspera(
         usuario_id=current_user.id,
@@ -1263,14 +1334,28 @@ def crear_orden_espera(data: schemas.OrdenEnEsperaCreate, background_tasks: Back
 
 
 @router.get("/ordenes-espera/destinatarios", response_model=List[schemas.OrdenEnEsperaDestinatario])
-def listar_destinatarios_orden_espera(db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
+def listar_destinatarios_orden_espera(
+    orden_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
     _require_any_perm(current_user, ["ventas"], "No autorizado: ventas")
+    orden = db.query(models.OrdenEnEspera).filter(
+        models.OrdenEnEspera.id == orden_id,
+        models.OrdenEnEspera.usuario_id == current_user.id,
+    ).first()
+    if not orden:
+        raise HTTPException(status_code=404, detail="Proforma guardada no encontrada")
+    if not orden.sucursal_id:
+        raise HTTPException(status_code=400, detail="La proforma no tiene una sucursal asignada")
+    assert_sucursal_access(current_user, orden.sucursal_id)
     query = db.query(Usuario).options(
         selectinload(Usuario.rol).selectinload(Rol.permisos),
         selectinload(Usuario.sucursal),
-    ).filter(Usuario.esta_activo.is_(True))
-    if not is_admin(current_user):
-        query = query.filter(Usuario.sucursal_id == require_user_sucursal(current_user))
+    ).filter(
+        Usuario.esta_activo.is_(True),
+        Usuario.sucursal_id == orden.sucursal_id,
+    )
     destinatarios = []
     for usuario in query.order_by(Usuario.nombre_completo.asc().nullslast(), Usuario.nombre_usuario.asc()).all():
         rol_nombre = (usuario.rol.nombre if usuario.rol else "").lower()
@@ -1305,14 +1390,16 @@ def enviar_orden_espera(
     ).first()
     if not orden:
         raise HTTPException(status_code=404, detail="Proforma guardada no encontrada")
+    if not orden.sucursal_id:
+        raise HTTPException(status_code=400, detail="La proforma no tiene una sucursal asignada")
+    assert_sucursal_access(current_user, orden.sucursal_id)
     destino = db.query(Usuario).options(selectinload(Usuario.rol).selectinload(Rol.permisos)).filter(
         Usuario.id == data.usuario_destino_id,
         Usuario.esta_activo.is_(True),
     ).first()
     if not destino:
         raise HTTPException(status_code=404, detail="Usuario destino no encontrado")
-    if not is_admin(current_user) and destino.sucursal_id != require_user_sucursal(current_user):
-        raise HTTPException(status_code=403, detail="No autorizado para enviar a este usuario")
+    _assert_orden_destino_same_sucursal(orden, destino)
     tipo = (data.tipo_destino or "").lower().strip()
     if tipo == "vendedor":
         if not _has_any_perm(destino, ["ventas"]):
@@ -1382,14 +1469,23 @@ def listar_ventas(
         _, local_end = local_to_utc_range(fecha_fin)
         query = query.filter(models.Venta.creado_en < local_end)
     if search and search.strip():
-        search_pattern = f"%{search.strip()}%"
-        try:
-            num_search = int(search.strip())
-            query = query.filter(models.Venta.numero_nota == num_search)
-        except ValueError:
-            query = query.outerjoin(models.Cliente).filter(
-                models.Cliente.nombre_completo.ilike(search_pattern)
-            )
+        terminos = search_terms(search)
+        if len(terminos) == 1 and terminos[0].isdecimal() and len(terminos[0]) <= 10:
+            query = query.filter(models.Venta.numero_nota == int(terminos[0]))
+        elif terminos:
+            query = query.outerjoin(models.Cliente).filter(and_(*[
+                or_(
+                    contains_text_without_accents(models.Cliente.nombre_completo, termino),
+                    models.Venta.numero_nota == int(termino)
+                    if termino.isdecimal() and len(termino) <= 10
+                    else False,
+                    models.Venta.detalles.any(or_(
+                        contains_text_without_accents(models.DetalleVenta.producto_nombre_snapshot, termino),
+                        contains_text_without_accents(models.DetalleVenta.producto_codigo_snapshot, termino),
+                    )),
+                )
+                for termino in terminos
+            ]))
     else:
         query = query.outerjoin(models.Cliente)
     
@@ -1912,13 +2008,135 @@ def crear_movimiento(data: schemas.MovimientoCajaCreate, db: Session = Depends(g
     db.refresh(movimiento)
     return movimiento
 
+
+def _require_cash_movement_editor(user: Usuario) -> None:
+    # Editar un asiento afecta el arqueo, por eso no basta el permiso operativo
+    # que permite registrar ingresos/egresos: se limita a roles administradores.
+    if not (is_admin(user) or is_superadmin(user)):
+        raise HTTPException(status_code=403, detail="Solo administradores autorizados pueden corregir movimientos de caja")
+    _require_module_action(user, ["caja"], "caja_abrir", "No autorizado: caja_abrir")
+
+
+def _movimiento_caja_response(movimiento: models.MovimientoCaja) -> dict:
+    auditorias = sorted(movimiento.auditorias or [], key=lambda row: row.creado_en)
+    return {
+        "id": movimiento.id,
+        "sesion_caja_id": movimiento.sesion_caja_id,
+        "tipo": movimiento.tipo,
+        "monto": movimiento.monto,
+        "concepto": movimiento.concepto,
+        "comprobante": movimiento.comprobante,
+        "usuario_id": movimiento.usuario_id,
+        "usuario_nombre": (movimiento.usuario.nombre_completo or movimiento.usuario.nombre_usuario) if movimiento.usuario else None,
+        "created_at": movimiento.created_at,
+        "auditorias": [{
+            "id": row.id,
+            "usuario_id": row.usuario_id,
+            "usuario_nombre": (row.usuario.nombre_completo or row.usuario.nombre_usuario) if row.usuario else None,
+            "motivo": row.motivo,
+            "valores_anteriores": row.valores_anteriores,
+            "valores_nuevos": row.valores_nuevos,
+            "creado_en": row.creado_en,
+        } for row in auditorias],
+    }
+
+
+def _resumir_flujo_movimientos_caja(movimientos: list[models.MovimientoCaja]) -> dict[str, Decimal]:
+    ingresos = sum((Decimal(str(m.monto)) for m in movimientos if m.tipo == "ingreso"), Decimal("0"))
+    egresos = sum((Decimal(str(m.monto)) for m in movimientos if m.tipo == "egreso"), Decimal("0"))
+    return {"ingresos_manuales": ingresos, "egresos": egresos, "flujo_neto_manual": ingresos - egresos}
+
+
+def _calcular_resumen_financiero_z(
+    total_ventas: Decimal,
+    total_devoluciones: Decimal,
+    pagos_por_metodo: dict[str, Decimal],
+    movimientos: list[models.MovimientoCaja],
+    monto_apertura: Decimal,
+) -> dict:
+    flujo = _resumir_flujo_movimientos_caja(movimientos)
+    ingresos_efectivo = Decimal(str(pagos_por_metodo.get("efectivo", 0)))
+    return {
+        "total_ventas": total_ventas,
+        "total_devoluciones": total_devoluciones,
+        "total_neto": max(Decimal("0"), total_ventas - total_devoluciones),
+        "flujo_movimientos": flujo,
+        # El reembolso efectivo ya figura como egreso del turno donde se pagó.
+        "efectivo_esperado": monto_apertura + ingresos_efectivo + flujo["ingresos_manuales"] - flujo["egresos"],
+    }
+
+
+@router.put("/movimientos-caja/{movimiento_id}", response_model=schemas.MovimientoCaja)
+def corregir_movimiento_caja(
+    movimiento_id: UUID,
+    data: schemas.MovimientoCajaUpdate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(get_current_user),
+):
+    _require_cash_movement_editor(current_user)
+    movimiento = db.query(models.MovimientoCaja).filter(
+        models.MovimientoCaja.id == movimiento_id,
+    ).with_for_update().first()
+    if not movimiento:
+        raise HTTPException(status_code=404, detail="Movimiento de caja no encontrado")
+    assert_sesion_caja_access(db, current_user, movimiento.sesion_caja_id)
+    db.query(models.SesionCaja).filter(
+        models.SesionCaja.id == movimiento.sesion_caja_id,
+    ).with_for_update().one()
+
+    motivo = data.motivo.strip()
+    concepto = data.concepto.strip()
+    comprobante = data.comprobante.strip() if data.comprobante else None
+    monto = Decimal(str(data.monto)).quantize(Decimal("0.01"))
+    if len(motivo) < 3 or not concepto or monto <= 0:
+        raise HTTPException(status_code=400, detail="Indique un motivo, concepto y monto válidos")
+
+    anteriores = {
+        "tipo": movimiento.tipo,
+        "monto": str(Decimal(str(movimiento.monto)).quantize(Decimal("0.01"))),
+        "concepto": movimiento.concepto,
+        "comprobante": movimiento.comprobante,
+    }
+    nuevos = {
+        "tipo": data.tipo,
+        "monto": str(monto),
+        "concepto": concepto,
+        "comprobante": comprobante,
+    }
+    if anteriores == nuevos:
+        raise HTTPException(status_code=400, detail="No hay cambios para guardar")
+
+    movimiento.tipo = data.tipo
+    movimiento.monto = monto
+    movimiento.concepto = concepto
+    movimiento.comprobante = comprobante
+    db.add(models.MovimientoCajaAuditoria(
+        movimiento_caja_id=movimiento.id,
+        usuario_id=current_user.id,
+        motivo=motivo,
+        valores_anteriores=anteriores,
+        valores_nuevos=nuevos,
+    ))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    movimiento = db.query(models.MovimientoCaja).options(
+        selectinload(models.MovimientoCaja.auditorias).selectinload(models.MovimientoCajaAuditoria.usuario),
+    ).filter(models.MovimientoCaja.id == movimiento.id).one()
+    return _movimiento_caja_response(movimiento)
+
 @router.get("/movimientos-caja/{sesion_id}", response_model=List[schemas.MovimientoCaja])
 def listar_movimientos(sesion_id: UUID, db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user)):
     _require_any_perm(current_user, ["caja"], "No autorizado: caja")
     assert_sesion_caja_access(db, current_user, sesion_id)
-    return db.query(models.MovimientoCaja).filter(
+    rows = db.query(models.MovimientoCaja).options(
+        selectinload(models.MovimientoCaja.auditorias).selectinload(models.MovimientoCajaAuditoria.usuario),
+    ).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.desc()).all()
+    return [_movimiento_caja_response(row) for row in rows]
 
 
 # === REPORTE Z / CIERRE DE CAJA ===
@@ -1930,6 +2148,8 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
     # Obtener ventas de la sesión con detalles
     ventas = db.query(models.Venta).options(
         selectinload(models.Venta.detalles).selectinload(models.DetalleVenta.producto),
+        selectinload(models.Venta.usuario),
+        selectinload(models.Venta.cobrado_por),
     ).filter(
         models.Venta.sesion_caja_id == sesion_id,
         models.Venta.anulada == False
@@ -1938,6 +2158,7 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
     # Obtener movimientos manuales
     movimientos = db.query(models.MovimientoCaja).options(
         selectinload(models.MovimientoCaja.usuario),
+        selectinload(models.MovimientoCaja.auditorias).selectinload(models.MovimientoCajaAuditoria.usuario),
     ).filter(
         models.MovimientoCaja.sesion_caja_id == sesion_id
     ).order_by(models.MovimientoCaja.created_at.asc()).all()
@@ -1948,74 +2169,123 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
     ingresos_qr = por_metodo.get('qr', Decimal("0"))
     ingresos_transferencia = por_metodo.get('transferencia', Decimal("0"))
     ingresos_tarjeta = por_metodo.get('tarjeta', Decimal("0"))
-    total_general = sum(v.total for v in ventas)
+    total_general = sum((Decimal(str(v.total)) for v in ventas), Decimal("0"))
 
-    # Consolidado GROUP BY producto
-    from sqlalchemy import func as sql_func
-    productos_vendidos = db.query(
-        models.DetalleVenta.producto_id,
-        models.Producto.nombre,
-        sql_func.sum(models.DetalleVenta.cantidad).label('cantidad_total'),
-        sql_func.sum(models.DetalleVenta.subtotal).label('subtotal_total')
+    # Net product totals are calculated below after applying partial returns.
+
+    devoluciones = db.query(models.Devolucion).options(
+        selectinload(models.Devolucion.venta),
+        selectinload(models.Devolucion.usuario),
+        selectinload(models.Devolucion.pagos),
+        selectinload(models.Devolucion.detalles),
     ).join(
-        models.Producto, models.DetalleVenta.producto_id == models.Producto.id
-    ).join(
-        models.Venta, models.DetalleVenta.venta_id == models.Venta.id
+        models.Venta, models.Venta.id == models.Devolucion.venta_id,
     ).filter(
         models.Venta.sesion_caja_id == sesion_id,
-        models.Venta.anulada == False
-    ).group_by(
-        models.DetalleVenta.producto_id,
-        models.Producto.nombre
-    ).order_by(
-        sql_func.sum(models.DetalleVenta.subtotal).desc()
-    ).all()
+        models.Devolucion.anulada == False,
+    ).order_by(models.Devolucion.creado_en.asc()).all()
+    devoluciones_por_metodo: dict[str, Decimal] = {}
+    total_devoluciones = Decimal("0")
+    devoluciones_linea: dict[UUID, tuple[Decimal, Decimal]] = {}
+    for devolucion in devoluciones:
+        total_devoluciones += Decimal(str(devolucion.total or 0))
+        for pago in devolucion.pagos:
+            metodo = (pago.metodo_pago or "otro").lower()
+            devoluciones_por_metodo[metodo] = devoluciones_por_metodo.get(metodo, Decimal("0")) + Decimal(str(pago.monto or 0))
+        for detalle_dev in devolucion.detalles:
+            cantidad, monto = devoluciones_linea.get(detalle_dev.detalle_venta_id, (Decimal("0"), Decimal("0")))
+            devoluciones_linea[detalle_dev.detalle_venta_id] = (
+                cantidad + Decimal(str(detalle_dev.cantidad or 0)),
+                monto + Decimal(str(detalle_dev.subtotal or 0)),
+            )
 
+    productos_por_id: dict[UUID, dict] = {}
+    for venta in ventas:
+        for detalle in venta.detalles:
+            cantidad = Decimal(str(detalle.cantidad or 0))
+            devuelta, monto_devuelto = devoluciones_linea.get(detalle.id, (Decimal("0"), Decimal("0")))
+            devuelta = min(cantidad, max(Decimal("0"), devuelta))
+            subtotal = Decimal(str(detalle.subtotal or 0))
+            monto_devuelto = min(subtotal, max(Decimal("0"), monto_devuelto))
+            fila = productos_por_id.setdefault(detalle.producto_id, {
+                "nombre": detalle.producto.nombre if detalle.producto else (detalle.producto_nombre_snapshot or "N/A"),
+                "cantidad": Decimal("0"), "subtotal": Decimal("0"),
+            })
+            fila["cantidad"] += cantidad - devuelta
+            fila["subtotal"] += subtotal - monto_devuelto
     productos_consolidados = [
         schemas.ProductoConsolidadoSchema(
-            producto_nombre=p.nombre,
-            cantidad_total=float(p.cantidad_total),
-            subtotal_total=float(p.subtotal_total)
+            producto_nombre=fila["nombre"],
+            cantidad_total=float(fila["cantidad"]),
+            subtotal_total=float(fila["subtotal"]),
         )
-        for p in productos_vendidos
+        for fila in sorted(productos_por_id.values(), key=lambda row: row["subtotal"], reverse=True)
+        if fila["cantidad"] > 0 or fila["subtotal"] > 0
     ]
 
     # Convertir ventas a tickets CON detalles anidados
     tickets = []
     for v in ventas:
-        ticket_detalles = [
-            schemas.DetalleTicketVenta(
-                producto_nombre=d.producto.nombre if d.producto else 'N/A',
-                nota_adicional=d.nota_adicional,
-                cantidad=float(d.cantidad),
-                subtotal=float(d.subtotal)
-            )
-            for d in v.detalles
-        ]
+        ticket_detalles = []
+        total_devuelto_ticket = Decimal("0")
+        for detalle in v.detalles:
+            cantidad_devuelta, monto_devuelto = devoluciones_linea.get(detalle.id, (Decimal("0"), Decimal("0")))
+            cantidad_devuelta = min(Decimal(str(detalle.cantidad or 0)), cantidad_devuelta)
+            monto_devuelto = min(Decimal(str(detalle.subtotal or 0)), monto_devuelto)
+            total_devuelto_ticket += monto_devuelto
+            ticket_detalles.append(schemas.DetalleTicketVenta(
+                producto_nombre=detalle.producto.nombre if detalle.producto else (detalle.producto_nombre_snapshot or 'N/A'),
+                nota_adicional=detalle.nota_adicional,
+                cantidad=float(detalle.cantidad),
+                subtotal=float(detalle.subtotal),
+                cantidad_devuelta=float(cantidad_devuelta),
+                monto_devuelto=float(monto_devuelto),
+            ))
 
         tickets.append(schemas.TicketVentaSchema(
             numero_nota=v.numero_nota,
             creado_en=to_local_iso(v.creado_en),
             metodo_pago=v.metodo_pago,
             total=float(v.total),
+            total_devuelto=float(total_devuelto_ticket),
+            total_neto=float(max(Decimal("0"), Decimal(str(v.total)) - total_devuelto_ticket)),
             vendedor_nombre=(v.usuario.nombre_completo or v.usuario.nombre_usuario) if v.usuario else None,
             cajero_nombre=(v.cobrado_por.nombre_completo or v.cobrado_por.nombre_usuario) if v.cobrado_por else None,
             detalles=ticket_detalles
         ))
 
     # Convertir movimientos
-    movs = [
-        schemas.MovimientoCajaSchema(
-            id=m.id,
-            tipo=m.tipo,
-            monto=float(m.monto),
-            concepto=m.concepto,
-            comprobante=m.comprobante,
-            usuario_nombre=m.usuario.nombre_usuario if m.usuario else None,
-            created_at=to_local_iso(m.created_at)
-        )
-        for m in movimientos
-    ]
+    movs = [schemas.MovimientoCajaSchema(**_movimiento_caja_response(m)) for m in movimientos]
+
+    anulaciones_raw = db.query(models.VentaReversion).options(
+        selectinload(models.VentaReversion.venta),
+        selectinload(models.VentaReversion.venta_corregida),
+        selectinload(models.VentaReversion.usuario),
+    ).join(
+        models.Venta, models.Venta.id == models.VentaReversion.venta_id,
+    ).filter(
+        models.Venta.sesion_caja_id == sesion_id,
+        models.VentaReversion.estado == "completada",
+    ).order_by(models.VentaReversion.creado_en.asc()).all()
+    anulaciones = [{
+        "numero_nota": row.venta.numero_nota if row.venta else None,
+        "tipo": row.tipo,
+        "motivo": row.motivo,
+        "monto": float(row.venta.total) if row.venta else 0,
+        "numero_nota_corregida": row.venta_corregida.numero_nota if row.venta_corregida else None,
+        "usuario_nombre": (row.usuario.nombre_completo or row.usuario.nombre_usuario) if row.usuario else None,
+        "creado_en": to_local_iso(row.completado_en or row.creado_en),
+    } for row in anulaciones_raw]
+    resumen_financiero = _calcular_resumen_financiero_z(
+        total_general,
+        total_devoluciones,
+        por_metodo,
+        movimientos,
+        Decimal(str(sesion.monto_apertura or 0)),
+    )
+    flujo_caja = resumen_financiero["flujo_movimientos"]
+    ingresos_manuales = flujo_caja["ingresos_manuales"]
+    egresos_caja = flujo_caja["egresos"]
     print(f"[REPORTE-Z] sesion={sesion_id} ventas={len(ventas)} movimientos={len(movs)}")
 
     return schemas.ReporteZResponse(
@@ -2032,8 +2302,31 @@ def obtener_reporte_z(sesion_id: UUID, db: Session = Depends(get_db), current_us
             "transferencia": float(ingresos_transferencia),
             "tarjeta": float(ingresos_tarjeta),
             "total_general": float(total_general),
+            "total_neto_despues_devoluciones": float(resumen_financiero["total_neto"]),
             "total_ventas": len(ventas)
         },
+        resumen_devoluciones={
+            "total": float(total_devoluciones),
+            "cantidad": len(devoluciones),
+            "por_metodo": {metodo: float(monto) for metodo, monto in devoluciones_por_metodo.items()},
+            "atribucion": "Sesión de la venta original; el egreso efectivo queda una sola vez en movimientos del turno donde se entregó.",
+        },
+        devoluciones=[{
+            "numero_nota": row.numero_nota,
+            "numero_venta_original": row.venta.numero_nota if row.venta else None,
+            "total": float(row.total),
+            "tipo_reembolso": row.tipo_reembolso,
+            "motivo": row.motivo,
+            "usuario_nombre": (row.usuario.nombre_completo or row.usuario.nombre_usuario) if row.usuario else None,
+            "creado_en": to_local_iso(row.creado_en),
+        } for row in devoluciones],
+        anulaciones=anulaciones,
+        resumen_movimientos_caja={
+            "ingresos_manuales": float(ingresos_manuales),
+            "egresos": float(egresos_caja),
+            "flujo_neto_manual": float(ingresos_manuales - egresos_caja),
+        },
+        efectivo_esperado=float(resumen_financiero["efectivo_esperado"]),
         productos_vendidos=productos_consolidados,
         ventas=tickets,
         movimientos=movs

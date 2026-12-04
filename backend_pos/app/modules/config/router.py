@@ -391,7 +391,7 @@ def _validate_backup_settings(data: BackupSettingsRequest) -> BackupSettingsRequ
         raise HTTPException(status_code=400, detail="Hora inválida. Use formato HH:MM")
     # La política acordada es una sola ejecución diaria.
     days = list(range(7))
-    if (data.enabled or data.google_drive_enabled is True) and not settings.BACKUP_ENCRYPTION_KEY:
+    if (data.enabled or data.google_drive_enabled is True) and not settings.backup_encryption_secret:
         raise HTTPException(
             status_code=400,
             detail="Configure BACKUP_ENCRYPTION_KEY antes de activar respaldos automáticos",
@@ -460,7 +460,7 @@ def _backup_settings_response(db: Session) -> dict:
         "google_drive_last_upload_at": cfg.get(BACKUP_CONFIG_KEYS["drive_last_upload_at"], "") or None,
         "google_drive_last_status": cfg.get(BACKUP_CONFIG_KEYS["drive_last_status"], "") or None,
         "google_drive_last_error": cfg.get(BACKUP_CONFIG_KEYS["drive_last_error"], "") or None,
-        "encryption_configured": bool(settings.BACKUP_ENCRYPTION_KEY),
+        "encryption_configured": bool(settings.backup_encryption_secret),
         "restore_enabled": bool(settings.ENABLE_DB_RESTORE),
         "retention": {"local": 3, "daily": 7, "weekly": 4, "monthly": 3},
         "local_latest_dump": latest_metadata("ferreteria_union_backup_*.dump"),
@@ -590,7 +590,7 @@ def _copy_file_atomically(source: Path, destination: Path) -> None:
 def _verify_encrypted_backup(bundle: Path) -> None:
     verify_dir = Path(tempfile.mkdtemp(prefix="ferreteria_backup_verify_"))
     try:
-        extract_encrypted_bundle(bundle, verify_dir, settings.BACKUP_ENCRYPTION_KEY)
+        extract_encrypted_bundle(bundle, verify_dir, settings.backup_encryption_secret)
     finally:
         shutil.rmtree(verify_dir, ignore_errors=True)
 
@@ -598,11 +598,11 @@ def _verify_encrypted_backup(bundle: Path) -> None:
 def _create_pre_restore_backup(directory: str) -> dict:
     filepath, size = _generate_backup_file(directory)
     encrypted_path: str | None = None
-    if settings.BACKUP_ENCRYPTION_KEY:
+    if settings.backup_encryption_secret:
         bundle = create_encrypted_bundle(
             Path(filepath),
             Path(settings.BACKUP_PRODUCT_IMAGES_DIR),
-            settings.BACKUP_ENCRYPTION_KEY,
+            settings.backup_encryption_secret,
         )
         target = Path(directory) / bundle.name
         try:
@@ -617,7 +617,7 @@ def _create_pre_restore_backup(directory: str) -> dict:
 
 
 def _upload_backup_to_drive(db: Session, bundle: Path) -> dict:
-    if not settings.BACKUP_ENCRYPTION_KEY:
+    if not settings.backup_encryption_secret:
         raise RcloneError("BACKUP_ENCRYPTION_KEY no está configurada")
     cfg = _load_drive_config(db)
     if cfg is None:
@@ -643,7 +643,7 @@ def _upload_backup_to_drive(db: Session, bundle: Path) -> dict:
 
 
 def _run_configured_backup(db: Session, cfg: dict, automatic: bool = False) -> dict:
-    if not settings.BACKUP_ENCRYPTION_KEY:
+    if not settings.backup_encryption_secret:
         raise HTTPException(
             status_code=500,
             detail="BACKUP_ENCRYPTION_KEY no está configurada; no se puede crear el respaldo completo",
@@ -652,7 +652,7 @@ def _run_configured_backup(db: Session, cfg: dict, automatic: bool = False) -> d
     local_bundle = create_encrypted_bundle(
         Path(filepath),
         Path(settings.BACKUP_PRODUCT_IMAGES_DIR),
-        settings.BACKUP_ENCRYPTION_KEY,
+        settings.backup_encryption_secret,
     )
     local_bundle_target = Path(cfg["directory"]) / local_bundle.name
     try:
@@ -1021,7 +1021,7 @@ async def restaurar_backup(
     safety_backup: dict | None = None
     try:
         if extension == ".fubackup":
-            if not settings.BACKUP_ENCRYPTION_KEY:
+            if not settings.backup_encryption_secret:
                 raise HTTPException(500, detail="BACKUP_ENCRYPTION_KEY no está configurada para descifrar este backup")
             extracted_dir = work_dir / "extracted"
             extracted_dir.mkdir()
@@ -1030,7 +1030,7 @@ async def restaurar_backup(
                     extract_encrypted_bundle,
                     uploaded_file,
                     extracted_dir,
-                    settings.BACKUP_ENCRYPTION_KEY,
+                    settings.backup_encryption_secret,
                 )
             except Exception as exc:
                 raise HTTPException(400, detail=f"El paquete cifrado no es válido: {str(exc)[:500]}")

@@ -23,6 +23,9 @@ import { SugerenciaPedido } from '../sugerencia-pedido/sugerencia-pedido';
 import { finalize, of, Subscription, switchMap } from 'rxjs';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ImageLibraryDialog } from '../../components/shared/image-library-dialog/image-library-dialog';
+import { coincideTodosLosTerminos, normalizarTexto, puntajeRelevanciaBusqueda } from '../../utils/normalizar-texto';
+import { obtenerCantidadFirmada } from './movimiento-variacion';
+import { coincideFiltroProveedor as productoCoincideFiltroProveedor, proveedorIdsDeProducto as idsProveedorProducto } from './proveedor-filter';
 
 export interface StockItem {
   id: string;
@@ -130,10 +133,12 @@ export class InventarioComponent implements OnInit, OnDestroy {
   tabActivo       = signal<TabId>('productos');
   busqueda        = signal('');
   filtroCategoria = signal('todas');
+  filtroProveedorProducto = signal('todos');
   filtroProveedorAlerta = signal('todos'); // 'todos' | <proveedor_id> | 'sin'
   busquedaAlertas = signal('');
   filtroAlmacen   = signal('todos');
   filtroCategoriaStock = signal('todas');
+  filtroProveedorStock = signal('todos');
   filtroEstadoStock = signal<'todos' | 'agotado' | 'bajo' | 'ok'>('todos');
   incluirSinStock = signal(false);
   pageSize        = signal(10);
@@ -155,6 +160,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
   showModalTransferencia = signal(false);
   showModalAnularMov = signal(false);
   movimientoAnular: MovimientoStock | null = null;
+  movimientoDetalle = signal<MovimientoStock | null>(null);
   anularMotivo = '';
   loadingAnular = signal(false);
 
@@ -222,7 +228,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     (this.conteoActivo()?.detalles || []).map(item => item.producto_marca?.trim()).filter((marca): marca is string => !!marca)
   )).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })));
   conteoDetallesFiltrados = computed(() => {
-    const q = this.conteoBusqueda().toLowerCase().trim();
+    const q = normalizarTexto(this.conteoBusqueda().trim());
     const categoria = this.conteoFiltroCategoria();
     const proveedor = this.conteoFiltroProveedor();
     const marca = this.conteoFiltroMarca();
@@ -233,14 +239,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
       ? this.ubicacionesDe(conteo.almacen_id).find(item => item.id === ubicacion)
       : undefined;
     return conteo.detalles.filter(d => {
-      const coincideTexto = !q || [
-        d.producto_nombre,
-        d.producto_codigo,
-        d.producto_marca,
-        d.categoria_nombre,
-        d.proveedor_nombre,
-        d.ubicacion,
-      ].some(value => (value || '').toLowerCase().includes(q));
+      const coincideTexto = !q || coincideTodosLosTerminos(q, [
+        d.producto_nombre, d.producto_codigo, d.producto_marca,
+        d.categoria_nombre, d.proveedor_nombre, d.ubicacion,
+      ]);
       const coincideCategoria = categoria === 'todas'
         || (categoria === '__sin__' ? !d.categoria_id : d.categoria_id === categoria);
       const coincideProveedor = proveedor === 'todos'
@@ -258,6 +260,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   filtroMovTipo    = signal('');
   filtroMovAlmacen = signal('todos');
+  filtroMovEstado = signal<'todos' | 'vigentes' | 'anulados'>('todos');
+  filtroMovUsuario = signal('todos');
+  filtroMovProveedor = signal('todos');
   filtroFechaDesde = '';
   filtroFechaHasta = '';
   ordenarPor = signal('fecha');
@@ -281,6 +286,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
   movimientos   = signal<MovimientoStock[]>([]);
 
   productoForm: Partial<Producto> = {};
+  categoriaProductoBusqueda = '';
+  mostrarSugerenciasCategoriaProducto = false;
   etiquetasCantidad = 1;
   etiquetaFormato: 'a4' | 'termica' = 'a4';
   comercialConfig = signal<ProductoComercialConfig | null>(null);
@@ -304,6 +311,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   newCatNombre   = '';
   newCatPadreId = '';
+  categoriaPadreBusqueda = '';
+  mostrarSugerenciasPadreCategoria = false;
   newCatControlarStock = true;
   newCatTipoUso: 'catalizador' | '' = '';
   newCatColorPastel = '';
@@ -351,20 +360,22 @@ export class InventarioComponent implements OnInit, OnDestroy {
   });
 
   productosFiltrados = computed(() => {
-    const q   = this.busqueda().toLowerCase().trim();
+    const q   = normalizarTexto(this.busqueda().trim());
     const cat = this.filtroCategoria();
-    return this.productosVista().filter(p => {
-      const ok = !q ||
-        (p.nombre  || '').toLowerCase().includes(q) ||
-        (p.codigo  || '').toLowerCase().includes(q) ||
-        (p.codigo_barras || '').toLowerCase().includes(q) ||
-        (p.marca || p.catalogo_producto?.marca || '').toLowerCase().includes(q) ||
-        (p.proveedor || '').toLowerCase().includes(q) ||
-        (p.proveedores || []).some(item =>
-          (item.proveedor_nombre || this.getProveedorNombre(item.proveedor_id)).toLowerCase().includes(q)
-        );
-      return ok && this.categoriaCoincide(p.categoria_id, cat);
+    const proveedor = this.filtroProveedorProducto();
+    const resultados = this.productosVista().filter(p => {
+      const ok = !q || coincideTodosLosTerminos(q, [
+        p.nombre, p.codigo, p.codigo_barras, p.marca || p.catalogo_producto?.marca, p.proveedor,
+        ...(p.proveedores || []).map(item => item.proveedor_nombre || this.getProveedorNombre(item.proveedor_id)),
+      ]);
+      return ok && this.categoriaCoincide(p.categoria_id, cat) && this.coincideFiltroProveedor(p, proveedor);
     });
+    if (q) resultados.sort((a, b) => puntajeRelevanciaBusqueda(q, [
+      [a.codigo, a.codigo_barras], [a.nombre], [a.marca || a.catalogo_producto?.marca, a.proveedor],
+    ]) - puntajeRelevanciaBusqueda(q, [
+      [b.codigo, b.codigo_barras], [b.nombre], [b.marca || b.catalogo_producto?.marca, b.proveedor],
+    ]));
+    return resultados;
   });
 
   seleccionCount = computed(() => this.seleccionProductos().size);
@@ -384,20 +395,21 @@ export class InventarioComponent implements OnInit, OnDestroy {
   });
 
   stockFiltrado = computed(() => {
-    const q   = this.busqueda().toLowerCase().trim();
+    const q   = normalizarTexto(this.busqueda().trim());
     const alm = this.filtroAlmacen();
     const cat = this.filtroCategoriaStock();
+    const proveedor = this.filtroProveedorStock();
     const estado = this.filtroEstadoStock();
 
     const base = this.stock().filter(s => {
       const p = this.productos().find(x => x.id === s.producto_id);
-      const ok = !q ||
-        s.producto.toLowerCase().includes(q) ||
-        s.codigo.toLowerCase().includes(q) ||
-        (s.codigo_barras || p?.codigo_barras || '').toLowerCase().includes(q);
+      const ok = !q || coincideTodosLosTerminos(q, [
+        s.producto, s.codigo, s.codigo_barras || p?.codigo_barras, p?.proveedor,
+        ...(p?.proveedores || []).map(item => item.proveedor_nombre || this.getProveedorNombre(item.proveedor_id)),
+      ]);
       const okCat = this.categoriaCoincide(p?.categoria_id, cat);
       const okEstado = estado === 'todos' || this.estadoItem(s) === estado;
-      return ok && okCat && okEstado && (alm === 'todos' || s.almacen_id === alm);
+      return ok && okCat && okEstado && this.coincideFiltroProveedor(p, proveedor) && (alm === 'todos' || s.almacen_id === alm);
     });
 
     if (!this.incluirSinStock()) return base;
@@ -413,13 +425,13 @@ export class InventarioComponent implements OnInit, OnDestroy {
         if (p.controlar_stock === false) return false;
         if (p.esta_activo === false) return false;
         if (conStockIds.has(p.id)) return false;
-        const ok = !q ||
-          p.nombre.toLowerCase().includes(q) ||
-          (p.codigo || '').toLowerCase().includes(q) ||
-          (p.codigo_barras || '').toLowerCase().includes(q);
+        const ok = !q || coincideTodosLosTerminos(q, [
+          p.nombre, p.codigo, p.codigo_barras, p.proveedor,
+          ...(p.proveedores || []).map(item => item.proveedor_nombre || this.getProveedorNombre(item.proveedor_id)),
+        ]);
         const okCat = this.categoriaCoincide(p.categoria_id, cat);
         const okEstado = estado === 'todos' || estado === 'agotado';
-        return ok && okCat && okEstado;
+        return ok && okCat && okEstado && this.coincideFiltroProveedor(p, proveedor);
       })
       .map(p => ({
         id: 'sin-stock-' + p.id,
@@ -460,13 +472,12 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   // ─── Filtro de proveedor en Alertas ───
   private proveedorIdsDeProducto(productoId: string): string[] {
-    const producto = this.productos().find(p => p.id === productoId);
-    if (!producto) return [];
-    const ids = (producto.proveedores || [])
-      .filter(item => item.esta_activo !== false)
-      .map(item => item.proveedor_id);
-    if (!ids.length && producto.proveedor_id) ids.push(producto.proveedor_id);
-    return [...new Set(ids)];
+    const producto = [...this.productos(), ...this.productosTodos()].find(p => p.id === productoId);
+    return idsProveedorProducto(producto);
+  }
+
+  private coincideFiltroProveedor(producto: Producto | undefined, filtro: string): boolean {
+    return productoCoincideFiltroProveedor(producto, filtro);
   }
 
   /** Proveedores que tienen al menos un producto en alerta (para el desplegable). */
@@ -492,22 +503,16 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   alertasFiltradas = computed(() => {
-    const q = this.busquedaAlertas().toLowerCase().trim();
-    return this.alertas().filter(s => this.pasaFiltroProveedor(s) && (!q || [
-      s.producto,
-      s.codigo,
-      s.codigo_barras,
-      s.almacen,
-    ].some(value => (value || '').toLowerCase().includes(q))));
+    const q = normalizarTexto(this.busquedaAlertas().trim());
+    return this.alertas().filter(s => this.pasaFiltroProveedor(s) && (!q || coincideTodosLosTerminos(q, [
+      s.producto, s.codigo, s.codigo_barras, s.almacen,
+    ])));
   });
   alertasOcultasFiltradas = computed(() => {
-    const q = this.busquedaAlertas().toLowerCase().trim();
-    return this.alertasOcultas().filter(s => this.pasaFiltroProveedor(s) && (!q || [
-      s.producto,
-      s.codigo,
-      s.codigo_barras,
-      s.almacen,
-    ].some(value => (value || '').toLowerCase().includes(q))));
+    const q = normalizarTexto(this.busquedaAlertas().trim());
+    return this.alertasOcultas().filter(s => this.pasaFiltroProveedor(s) && (!q || coincideTodosLosTerminos(q, [
+      s.producto, s.codigo, s.codigo_barras, s.almacen,
+    ])));
   });
 
   ignorarAlerta(s: StockItem) {
@@ -641,20 +646,41 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   movimientosFiltrados = computed(() => {
-    const q   = this.busquedaMov().toLowerCase().trim();
+    const q   = normalizarTexto(this.busquedaMov().trim());
     const tipo = this.filtroMovTipo();
     const alm  = this.filtroMovAlmacen();
+    const estado = this.filtroMovEstado();
+    const usuario = this.filtroMovUsuario();
+    const proveedor = this.filtroMovProveedor();
     return this.movimientos().filter(m => {
-      const matchesSearch = !q || (
-        this.getProductoNombre(m.producto_id).toLowerCase().includes(q) ||
-        this.getProductoCodigo(m.producto_id).toLowerCase().includes(q) ||
-        this.getProductoCodigoBarras(m.producto_id).toLowerCase().includes(q)
-      );
+      const matchesSearch = !q || coincideTodosLosTerminos(q, [
+        this.getProductoNombre(m.producto_id), this.getProductoCodigo(m.producto_id),
+        this.getProductoCodigoBarras(m.producto_id), m.usuario_nombre, m.proveedor_nombre,
+        m.sucursal_nombre, m.numero_operacion,
+      ]);
       const matchesTipo = !tipo || m.tipo === tipo;
       const matchesAlm = alm === 'todos' || m.almacen_id === alm;
-      return matchesSearch && matchesTipo && matchesAlm;
+      const matchesEstado = estado === 'todos' || (estado === 'anulados' ? m.anulado : !m.anulado);
+      const matchesUsuario = usuario === 'todos' || m.usuario_id === usuario;
+      const matchesProveedor = proveedor === 'todos' || (proveedor === 'sin' ? !m.proveedor_id : m.proveedor_id === proveedor);
+      return matchesSearch && matchesTipo && matchesAlm && matchesEstado && matchesUsuario && matchesProveedor;
     });
   });
+
+  movimientosUsuarios = computed(() => Array.from(new Map(
+    this.movimientos().filter(m => m.usuario_id).map(m => [m.usuario_id!, m.usuario_nombre || m.usuario_id!])
+  )).map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' })));
+
+  movimientosProveedores = computed(() => Array.from(new Map(
+    this.movimientos().filter(m => m.proveedor_id).map(m => [m.proveedor_id!, m.proveedor_nombre || m.proveedor_id!])
+  )).map(([id, nombre]) => ({ id, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' })));
+
+  abrirDetalleMovimiento(m: MovimientoStock) { this.movimientoDetalle.set(m); }
+  cerrarDetalleMovimiento() { this.movimientoDetalle.set(null); }
+  irAVentaMovimiento(m: MovimientoStock) {
+    this.router.navigate(['../historial-ventas'], { relativeTo: this.route, queryParams: { search: m.numero_operacion?.replace(/^VTA-/, '') || '' } });
+  }
+  irAOperacionMovimiento() { this.router.navigate(['../operaciones'], { relativeTo: this.route }); }
 
   productosPaginados  = computed(() => paginar(this.productosFiltrados(),  this.paginaProductos(),  this.pageSize()));
   stockPaginado       = computed(() => paginar(this.stockFiltrado(),        this.paginaStock(),      this.pageSize()));
@@ -723,16 +749,21 @@ export class InventarioComponent implements OnInit, OnDestroy {
         busqueda: this.busqueda(),
         busquedaAlertas: this.busquedaAlertas(),
         filtroCategoria: this.filtroCategoria(),
+        filtroProveedorProducto: this.filtroProveedorProducto(),
         filtroProveedorAlerta: this.filtroProveedorAlerta(),
         filtroEstadoProducto: this.filtroEstadoProducto(),
         filtroAlmacen: this.filtroAlmacen(),
         filtroCategoriaStock: this.filtroCategoriaStock(),
+        filtroProveedorStock: this.filtroProveedorStock(),
         filtroEstadoStock: this.filtroEstadoStock(),
         incluirSinStock: this.incluirSinStock(),
         pageSize: this.pageSize(),
         busquedaMov: this.busquedaMov(),
         filtroMovTipo: this.filtroMovTipo(),
         filtroMovAlmacen: this.filtroMovAlmacen(),
+        filtroMovEstado: this.filtroMovEstado(),
+        filtroMovUsuario: this.filtroMovUsuario(),
+        filtroMovProveedor: this.filtroMovProveedor(),
         filtroFechaDesde: this.filtroFechaDesde,
         filtroFechaHasta: this.filtroFechaHasta,
         ordenarPor: this.ordenarPor(),
@@ -754,16 +785,21 @@ export class InventarioComponent implements OnInit, OnDestroy {
     if (saved['busqueda']) this.busqueda.set(saved['busqueda']);
     if (saved['busquedaAlertas']) this.busquedaAlertas.set(saved['busquedaAlertas']);
     if (saved['filtroCategoria']) this.filtroCategoria.set(saved['filtroCategoria']);
+    if (saved['filtroProveedorProducto']) this.filtroProveedorProducto.set(saved['filtroProveedorProducto']);
     if (saved['filtroProveedorAlerta']) this.filtroProveedorAlerta.set(saved['filtroProveedorAlerta']);
     if (saved['filtroEstadoProducto']) this.filtroEstadoProducto.set(saved['filtroEstadoProducto']);
     if (saved['filtroAlmacen']) this.filtroAlmacen.set(saved['filtroAlmacen']);
     if (saved['filtroCategoriaStock']) this.filtroCategoriaStock.set(saved['filtroCategoriaStock']);
+    if (saved['filtroProveedorStock']) this.filtroProveedorStock.set(saved['filtroProveedorStock']);
     if (saved['filtroEstadoStock']) this.filtroEstadoStock.set(saved['filtroEstadoStock']);
     if (saved['incluirSinStock'] != null) this.incluirSinStock.set(saved['incluirSinStock']);
     if (saved['pageSize']) this.pageSize.set(saved['pageSize']);
     if (saved['busquedaMov']) this.busquedaMov.set(saved['busquedaMov']);
     if (saved['filtroMovTipo']) this.filtroMovTipo.set(saved['filtroMovTipo']);
     if (saved['filtroMovAlmacen']) this.filtroMovAlmacen.set(saved['filtroMovAlmacen']);
+    if (saved['filtroMovEstado']) this.filtroMovEstado.set(saved['filtroMovEstado']);
+    if (saved['filtroMovUsuario']) this.filtroMovUsuario.set(saved['filtroMovUsuario']);
+    if (saved['filtroMovProveedor']) this.filtroMovProveedor.set(saved['filtroMovProveedor']);
     if (saved['filtroFechaDesde']) this.filtroFechaDesde = saved['filtroFechaDesde'];
     if (saved['filtroFechaHasta']) this.filtroFechaHasta = saved['filtroFechaHasta'];
     if (saved['ordenarPor']) this.ordenarPor.set(saved['ordenarPor']);
@@ -1188,9 +1224,15 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.paginaProductos.set(1);
   }
 
+  setProveedorProducto(v: string) {
+    this.filtroProveedorProducto.set(v);
+    this.paginaProductos.set(1);
+  }
+
   limpiarFiltrosProductos() {
     this.busqueda.set('');
     this.filtroCategoria.set('todas');
+    this.filtroProveedorProducto.set('todos');
     this.setFiltroEstadoProducto('activos');
     this.paginaProductos.set(1);
   }
@@ -1199,6 +1241,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.busqueda.set('');
     this.filtroAlmacen.set('todos');
     this.filtroCategoriaStock.set('todas');
+    this.filtroProveedorStock.set('todos');
     this.filtroEstadoStock.set('todos');
     this.incluirSinStock.set(false);
     this.paginaStock.set(1);
@@ -1241,6 +1284,11 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   setCategoriaStock(v: string) {
     this.filtroCategoriaStock.set(v);
+    this.paginaStock.set(1);
+  }
+
+  setProveedorStock(v: string) {
+    this.filtroProveedorStock.set(v);
     this.paginaStock.set(1);
   }
 
@@ -1392,22 +1440,28 @@ export class InventarioComponent implements OnInit, OnDestroy {
       ajuste:             'Ajuste',
       ajuste_entrada:     'Ajuste (entrada)',
       ajuste_salida:      'Ajuste (salida)',
+      conversion_out:     'Conversión (salida)',
+      conversion_in:      'Conversión (entrada)',
     };
     return map[tipo] ?? tipo;
+  }
+
+  getCantidadVariacion(movimiento: MovimientoStock): number {
+    return obtenerCantidadFirmada(movimiento.tipo, movimiento.cantidad);
   }
 
   getTipoClase(tipo: string, numeroOperacion?: string): string {
     // Movimientos de venta POS → badge azul/info
     if (numeroOperacion && numeroOperacion.startsWith('VTA-')) return 'badge-venta';
-    if (tipo === 'entrada' || tipo === 'transferencia_in' || tipo === 'ajuste_entrada') return 'badge-ok';
-    if (tipo === 'salida'  || tipo === 'transferencia_out' || tipo === 'ajuste_salida') return 'badge-danger';
+    if (tipo === 'entrada' || tipo === 'transferencia_in' || tipo === 'ajuste_entrada' || tipo === 'conversion_in') return 'badge-ok';
+    if (tipo === 'salida'  || tipo === 'transferencia_out' || tipo === 'ajuste_salida' || tipo === 'conversion_out') return 'badge-danger';
     return 'badge-warn';
   }
 
   getTipoIcono(tipo: string, numeroOperacion?: string): string {
     if (numeroOperacion && numeroOperacion.startsWith('VTA-')) return 'shopping_cart';
-    if (tipo === 'entrada' || tipo === 'transferencia_in' || tipo === 'ajuste_entrada') return 'add_circle';
-    if (tipo === 'salida'  || tipo === 'transferencia_out' || tipo === 'ajuste_salida') return 'remove_circle';
+    if (tipo === 'entrada' || tipo === 'transferencia_in' || tipo === 'ajuste_entrada' || tipo === 'conversion_in') return 'add_circle';
+    if (tipo === 'salida'  || tipo === 'transferencia_out' || tipo === 'ajuste_salida' || tipo === 'conversion_out') return 'remove_circle';
     return 'tune';
   }
 
@@ -1840,6 +1894,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
       componentes_venta: [],
       esta_activo: true,
     };
+    this.categoriaProductoBusqueda = '';
+    this.mostrarSugerenciasCategoriaProducto = false;
     this.comercialConfig.set(null);
     this.preciosPresentacionPendientes.set(new Set<string>());
     this.presentacionSeleccionadaComercialId.set(null);
@@ -1889,6 +1945,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
       esta_activo:   p.esta_activo,
       imagen_url:    p.imagen_url || '',
     };
+    this.categoriaProductoBusqueda = this.categorias().find(c => c.id === p.categoria_id)
+      ? this.categoriaLabel(this.categorias().find(c => c.id === p.categoria_id)!) : '';
+    this.mostrarSugerenciasCategoriaProducto = false;
     this.cargarComercialProducto(p.id);
     this.showModal.set(true);
   }
@@ -2052,7 +2111,12 @@ export class InventarioComponent implements OnInit, OnDestroy {
     }
     if (field === 'esta_activo') actual.esta_activo = !!value;
     else if (field === 'precio_minimo') actual.precio_minimo = value === '' || value == null ? null : Number(value);
-    else actual.precio_venta = value === '' || value == null ? 0 : Number(value);
+    else {
+      const precioAnterior = Number(actual.precio_venta || 0);
+      actual.precio_venta = value === '' || value == null ? 0 : Number(value);
+      if (Number(actual.precio_venta) <= 0) actual.esta_activo = false;
+      else if (precioAnterior <= 0 && this.getSucursalProductoEnabled(sucursalId)) actual.esta_activo = true;
+    }
     this.comercialConfig.set({ ...cfg, precios });
     this.preciosPresentacionPendientes.update(keys => {
       const next = new Set(keys);
@@ -2401,6 +2465,31 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.aplicarPresetCategoria(categoria);
   }
 
+  buscarCategoriaProducto(texto: string) {
+    this.categoriaProductoBusqueda = texto;
+    this.mostrarSugerenciasCategoriaProducto = true;
+    // Escribir una búsqueda no debe dejar guardada la categoría anterior.
+    if (this.productoForm.categoria_id) this.productoForm.categoria_id = undefined;
+  }
+
+  categoriasProductoFiltradas(): Categoria[] {
+    const query = normalizarTexto(this.categoriaProductoBusqueda || '').trim();
+    return this.categorias()
+      .filter(cat => !query || coincideTodosLosTerminos(query, [this.categoriaLabel(cat)]))
+      .sort((a, b) => this.categoriaLabel(a).localeCompare(this.categoriaLabel(b), 'es'));
+  }
+
+  seleccionarCategoriaProducto(categoria: Categoria | null) {
+    this.onProductoCategoriaChange(categoria?.id || '');
+    this.categoriaProductoBusqueda = categoria ? this.categoriaLabel(categoria) : '';
+    this.mostrarSugerenciasCategoriaProducto = false;
+  }
+
+  cerrarSugerenciasCategoriaProducto() {
+    // El pequeño retraso permite que el click de una sugerencia se procese antes del cierre.
+    setTimeout(() => this.mostrarSugerenciasCategoriaProducto = false, 120);
+  }
+
   productoSalidaSeleccionado(): Producto | undefined {
     return this.productos().find(p => p.id === this.salida.producto_id);
   }
@@ -2702,6 +2791,8 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.newCatTipoUso = '';
     this.newCatColorPastel = '';
     this.newCatPadreId = '';
+    this.categoriaPadreBusqueda = '';
+    this.mostrarSugerenciasPadreCategoria = false;
     this.editandoCategoria.set(null);
     this.showModalCat.set(true);
   }
@@ -2712,6 +2803,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.newCatTipoUso = cat.tipo_uso || '';
     this.newCatColorPastel = cat.color_pastel || '';
     this.newCatPadreId = cat.padre_id || '';
+    const padre = this.categorias().find(item => item.id === cat.padre_id);
+    this.categoriaPadreBusqueda = padre?.nombre || '';
+    this.mostrarSugerenciasPadreCategoria = false;
     this.editandoCategoria.set(cat);
     this.showModalCat.set(true);
   }
@@ -2771,6 +2865,7 @@ export class InventarioComponent implements OnInit, OnDestroy {
         next: (nueva) => {
           this.categorias.update(c => [...c, nueva]);
           this.productoForm.categoria_id = nueva.id;
+          this.categoriaProductoBusqueda = this.categoriaLabel(nueva);
           this.showModalCat.set(false);
           this.toast('Categoría creada');
         },
@@ -2781,6 +2876,29 @@ export class InventarioComponent implements OnInit, OnDestroy {
 
   categoriasRaiz(excluirId?: string): Categoria[] {
     return this.categorias().filter(cat => !cat.padre_id && cat.id !== excluirId);
+  }
+
+  buscarCategoriaPadre(texto: string) {
+    this.categoriaPadreBusqueda = texto;
+    this.newCatPadreId = '';
+    this.mostrarSugerenciasPadreCategoria = true;
+  }
+
+  categoriasPadreFiltradas(): Categoria[] {
+    const query = normalizarTexto(this.categoriaPadreBusqueda || '').trim();
+    return this.categoriasRaiz(this.editandoCategoria()?.id)
+      .filter(cat => !query || coincideTodosLosTerminos(query, [cat.nombre]))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  }
+
+  seleccionarCategoriaPadre(categoria: Categoria | null) {
+    this.newCatPadreId = categoria?.id || '';
+    this.categoriaPadreBusqueda = categoria?.nombre || '';
+    this.mostrarSugerenciasPadreCategoria = false;
+  }
+
+  cerrarSugerenciasPadreCategoria() {
+    setTimeout(() => this.mostrarSugerenciasPadreCategoria = false, 120);
   }
 
   categoriaLabel(cat: Categoria): string {
@@ -3124,6 +3242,9 @@ export class InventarioComponent implements OnInit, OnDestroy {
     this.busquedaMov.set('');
     this.filtroMovTipo.set('');
     this.filtroMovAlmacen.set('todos');
+    this.filtroMovEstado.set('todos');
+    this.filtroMovUsuario.set('todos');
+    this.filtroMovProveedor.set('todos');
     this.filtroFechaDesde = '';
     this.filtroFechaHasta = '';
     this.aplicarFiltroMovimientos();
@@ -3142,19 +3263,25 @@ export class InventarioComponent implements OnInit, OnDestroy {
       ]
     }
     const columns = [
-      { key: 'fecha', header: 'Fecha' },
-      { key: 'tipo', header: 'Tipo' },
+      { key: 'fecha', header: 'Fecha y hora' },
+      { key: 'tipo', header: 'Movimiento' },
       { key: 'producto', header: 'Producto' },
-      { key: 'almacen', header: 'Almacén' },
-      { key: 'cantidad', header: 'Cantidad' },
-      { key: 'nota', header: 'Nota' },
+      { key: 'almacen', header: 'Almacén afectado' },
+      { key: 'cantidad', header: 'Variación' },
+      { key: 'usuario', header: 'Registrado por' },
+      { key: 'proveedor', header: 'Proveedor asociado' },
+      { key: 'estado', header: 'Estado' },
+      { key: 'nota', header: 'Motivo / nota' },
     ]
     const data = movs.map((m: any) => ({
       fecha: new Date(m.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       tipo: this.getTipoLabel(m.tipo),
       producto: this.getProductoNombre(m.producto_id),
       almacen: this.getAlmacenNombre(m.almacen_id),
-      cantidad: m.cantidad > 0 ? `+${m.cantidad}` : `${m.cantidad}`,
+      cantidad: this.getCantidadVariacion(m) > 0 ? `+${this.getCantidadVariacion(m)}` : `${this.getCantidadVariacion(m)}`,
+      usuario: m.usuario_nombre || '-',
+      proveedor: m.proveedor_nombre || '-',
+      estado: m.anulado ? `Anulado · ${m.anulado_por_nombre || '-'} · ${m.anulado_motivo || '-'}` : 'Vigente',
       nota: m.nota || '-',
     }))
     this.reportingService.generarExcel(header, columns, data, `movimientos_${this.formatDate(new Date())}.xlsx`)
@@ -3255,19 +3382,23 @@ export class InventarioComponent implements OnInit, OnDestroy {
       ]
     }
     const columns = [
-      { header: 'Fecha', width: 40 },
-      { header: 'Tipo', width: 24 },
+      { header: 'Fecha y hora', width: 40 },
+      { header: 'Movimiento', width: 24 },
       { header: 'Producto', width: 50 },
-      { header: 'Almacén', width: 30 },
-      { header: 'Cantidad', width: 22 },
-      { header: 'Nota', width: 40 },
+      { header: 'Almacén afectado', width: 30 },
+      { header: 'Variación', width: 22 },
+      { header: 'Registrado por', width: 30 },
+      { header: 'Estado', width: 24 },
+      { header: 'Motivo / nota', width: 40 },
     ]
     const data = movs.map((m: any) => [
       new Date(m.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       this.getTipoLabel(m.tipo),
       this.getProductoNombre(m.producto_id).substring(0, 30),
       this.getAlmacenNombre(m.almacen_id),
-      m.cantidad > 0 ? `+${m.cantidad}` : `${m.cantidad}`,
+      this.getCantidadVariacion(m) > 0 ? `+${this.getCantidadVariacion(m)}` : `${this.getCantidadVariacion(m)}`,
+      m.usuario_nombre || '-',
+      m.anulado ? 'Anulado' : 'Vigente',
       (m.nota || '-').substring(0, 25),
     ])
     this.reportingService.generarPdf(header, columns, data, `movimientos_${this.formatDate(new Date())}.pdf`)
@@ -3286,20 +3417,24 @@ export class InventarioComponent implements OnInit, OnDestroy {
       ]
     }
     const columns = [
-      { header: 'Fecha', width: 40 },
-      { header: 'Tipo', width: 24 },
+      { header: 'Fecha y hora', width: 40 },
+      { header: 'Movimiento', width: 24 },
       { header: 'Producto', width: 50 },
-      { header: 'Almacén', width: 30 },
-      { header: 'Cantidad', width: 22 },
-      { header: 'Nota', width: 40 },
+      { header: 'Almacén afectado', width: 30 },
+      { header: 'Variación', width: 22 },
+      { header: 'Registrado por', width: 30 },
+      { header: 'Estado', width: 24 },
+      { header: 'Motivo / nota', width: 40 },
     ]
     const data = movs.map((m: any) => ({
       0: new Date(m.creado_en).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       1: this.getTipoLabel(m.tipo),
       2: this.getProductoNombre(m.producto_id).substring(0, 30),
       3: this.getAlmacenNombre(m.almacen_id),
-      4: m.cantidad > 0 ? `+${m.cantidad}` : `${m.cantidad}`,
-      5: (m.nota || '-').substring(0, 25),
+      4: this.getCantidadVariacion(m) > 0 ? `+${this.getCantidadVariacion(m)}` : `${this.getCantidadVariacion(m)}`,
+      5: m.usuario_nombre || '-',
+      6: m.anulado ? 'Anulado' : 'Vigente',
+      7: (m.nota || '-').substring(0, 25),
     }))
     this.reportingService.imprimirPdf(header, columns, data, `movimientos_${this.formatDate(new Date())}.pdf`)
   }
@@ -3316,9 +3451,13 @@ export class InventarioComponent implements OnInit, OnDestroy {
     return m.tipo === 'transferencia_out' || m.tipo === 'transferencia_in';
   }
 
+  esConversionMovimiento(m: MovimientoStock): boolean {
+    return m.tipo === 'conversion_out' || m.tipo === 'conversion_in';
+  }
+
   abrirAnularMovimiento(m: MovimientoStock) {
     if (!this.canStockAjustar()) return;
-    if (this.esTransferenciaMovimiento(m)) return;
+    if (this.esTransferenciaMovimiento(m) || this.esConversionMovimiento(m)) return;
     this.movimientoAnular = m;
     this.anularMotivo = '';
     this.showModalAnularMov.set(true);
@@ -3434,17 +3573,14 @@ export class InventarioComponent implements OnInit, OnDestroy {
   }
 
   ajusteItemsFiltrados = computed(() => {
-    const q = this.ajusteBusqueda().toLowerCase().trim();
+    const q = normalizarTexto(this.ajusteBusqueda().trim());
     const cat = this.ajusteFiltroCat();
     const proveedor = this.ajusteFiltroProveedor();
     const marca = this.ajusteFiltroMarca();
     return this.ajusteItems().filter(item => {
-      const ok = !q ||
-        item.nombre.toLowerCase().includes(q) ||
-        item.codigo.toLowerCase().includes(q) ||
-        (item.codigo_barras || '').toLowerCase().includes(q) ||
-        (item.marca || '').toLowerCase().includes(q) ||
-        (item.proveedor || '').toLowerCase().includes(q);
+      const ok = !q || coincideTodosLosTerminos(q, [
+        item.nombre, item.codigo, item.codigo_barras, item.marca, item.proveedor,
+      ]);
       const coincideCategoria = this.categoriaCoincide(item.categoria_id, cat);
       const coincideProveedor = proveedor === 'todos' || (proveedor === '__sin__' ? !item.proveedor_id : item.proveedor_id === proveedor);
       const coincideMarca = marca === 'todas' || (marca === '__sin__' ? !item.marca : item.marca === marca);
@@ -3453,14 +3589,10 @@ export class InventarioComponent implements OnInit, OnDestroy {
   });
 
   ajustesHistorialFiltrados = computed(() => {
-    const q = this.ajusteHistorialBusqueda().toLowerCase().trim();
+    const q = normalizarTexto(this.ajusteHistorialBusqueda().trim());
     const almacen = this.ajusteHistorialAlmacen();
     return this.ajustesHistorial().filter(a => {
-      const coincide = !q ||
-        (a.numero_operacion || '').toLowerCase().includes(q) ||
-        (a.motivo || '').toLowerCase().includes(q) ||
-        (a.usuario_nombre || '').toLowerCase().includes(q) ||
-        (a.observacion || '').toLowerCase().includes(q);
+      const coincide = !q || coincideTodosLosTerminos(q, [a.numero_operacion, a.motivo, a.usuario_nombre, a.observacion]);
       return coincide && (almacen === 'todos' || a.almacen_id === almacen);
     });
   });

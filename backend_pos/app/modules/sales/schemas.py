@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import Optional, List, Dict
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Literal
 from uuid import UUID
 from datetime import datetime, date
 from decimal import Decimal
@@ -137,11 +137,32 @@ class MovimientoCajaBase(BaseModel):
 class MovimientoCajaCreate(MovimientoCajaBase):
     sesion_caja_id: UUID
 
+class MovimientoCajaUpdate(BaseModel):
+    tipo: Literal["ingreso", "egreso"]
+    monto: Decimal = Field(gt=0)
+    concepto: str = Field(min_length=1, max_length=200)
+    comprobante: Optional[str] = Field(default=None, max_length=100)
+    motivo: str = Field(min_length=3, max_length=500)
+
+class MovimientoCajaAuditoriaSchema(BaseModel):
+    id: UUID
+    usuario_id: UUID
+    usuario_nombre: Optional[str] = None
+    motivo: str
+    valores_anteriores: Dict
+    valores_nuevos: Dict
+    creado_en: datetime
+
+    class Config:
+        from_attributes = True
+
 class MovimientoCaja(MovimientoCajaBase):
     id: UUID
     sesion_caja_id: UUID
     usuario_id: UUID
+    usuario_nombre: Optional[str] = None
     created_at: datetime
+    auditorias: List[MovimientoCajaAuditoriaSchema] = []
     class Config:
         from_attributes = True
 
@@ -213,6 +234,8 @@ class DetalleTicketVenta(BaseModel):
     nota_adicional: Optional[str] = None
     cantidad: float
     subtotal: float
+    cantidad_devuelta: float = 0
+    monto_devuelto: float = 0
 
 
 class TicketVentaSchema(BaseModel):
@@ -220,6 +243,8 @@ class TicketVentaSchema(BaseModel):
     creado_en: str
     metodo_pago: str
     total: float
+    total_devuelto: float = 0
+    total_neto: float = 0
     vendedor_nombre: Optional[str] = None
     cajero_nombre: Optional[str] = None
     detalles: List[DetalleTicketVenta] = []
@@ -238,7 +263,8 @@ class MovimientoCajaSchema(BaseModel):
     concepto: str
     comprobante: Optional[str] = None
     usuario_nombre: Optional[str] = None
-    created_at: str
+    created_at: datetime
+    auditorias: List[MovimientoCajaAuditoriaSchema] = []
 
 
 class ReporteZResponse(BaseModel):
@@ -251,6 +277,12 @@ class ReporteZResponse(BaseModel):
     usuario_apertura: Optional[str] = None
 
     resumen_ventas: dict  # {efectivo, qr, transferencia, tarjeta, total_general, total_ventas}
+
+    resumen_devoluciones: dict = {}
+    anulaciones: List[dict] = []
+    resumen_movimientos_caja: dict = {}
+    devoluciones: List[dict] = []
+    efectivo_esperado: Optional[float] = None
 
     productos_vendidos: List[ProductoConsolidadoSchema] = []
 

@@ -657,6 +657,51 @@ class MovimientoStock(Base):
     producto = relationship("Producto")
     almacen = relationship("Almacen")
 
+class ConversionInventario(Base):
+    __tablename__ = "conversiones_inventario"
+    __table_args__ = (
+        Index("ix_conversiones_inventario_almacen_creado", "almacen_id", "creado_en"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    cuenta_admin_id = Column(UUID(as_uuid=True), ForeignKey("cuentas_admin.id"), nullable=False)
+    almacen_id = Column(UUID(as_uuid=True), ForeignKey("almacenes.id"), nullable=False)
+    producto_origen_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    producto_resultado_id = Column(UUID(as_uuid=True), ForeignKey("productos.id"), nullable=False)
+    cantidad_origen = Column(Numeric(18, 6), nullable=False)
+    cantidad_resultado = Column(Numeric(18, 6), nullable=False)
+    costo_total = Column(Numeric(18, 2), nullable=False)
+    precio_venta_aplicado = Column(Numeric(12, 2), nullable=True)
+    precio_minimo_aplicado = Column(Numeric(12, 2), nullable=True)
+    precios_actualizados = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=False)
+    numero_operacion = Column(String(20), nullable=False, unique=True)
+    nota = Column(Text, nullable=True)
+    anulado = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    anulado_en = Column(DateTime(timezone=True), nullable=True)
+    anulado_por = Column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
+    anulado_motivo = Column(Text, nullable=True)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    almacen = relationship("Almacen")
+    producto_origen = relationship("Producto", foreign_keys=[producto_origen_id])
+    producto_resultado = relationship("Producto", foreign_keys=[producto_resultado_id])
+    capas = relationship("ConversionInventarioCapa", back_populates="conversion", cascade="all, delete-orphan")
+
+class ConversionInventarioCapa(Base):
+    __tablename__ = "conversiones_inventario_capas"
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    conversion_id = Column(UUID(as_uuid=True), ForeignKey("conversiones_inventario.id", ondelete="CASCADE"), nullable=False)
+    lote_item_origen_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    lote_item_resultado_id = Column(UUID(as_uuid=True), ForeignKey("lote_items.id"), nullable=False)
+    cantidad_origen = Column(Numeric(18, 6), nullable=False)
+    cantidad_resultado = Column(Numeric(18, 6), nullable=False)
+    costo_unitario_origen = Column(Numeric(12, 2), nullable=False)
+    costo_unitario_resultado = Column(Numeric(12, 2), nullable=False)
+
+    conversion = relationship("ConversionInventario", back_populates="capas")
+    lote_item_origen = relationship("LoteItem", foreign_keys=[lote_item_origen_id])
+    lote_item_resultado = relationship("LoteItem", foreign_keys=[lote_item_resultado_id])
+
 class OperacionSecuencia(Base):
     __tablename__ = "operaciones_secuencia"
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))

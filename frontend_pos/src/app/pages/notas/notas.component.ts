@@ -10,6 +10,7 @@ import { AuthService } from '../../services/auth.service';
 import { Nota, NotaEstado, NotaPayload, NotaPrioridad, NotaReferencias, NotasService } from '../../services/notas.service';
 import { Usuario, UsuariosService } from '../../services/usuarios.service';
 import { WebSocketService } from '../../services/websocket.service';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 type NotaFiltro = 'todas' | NotaEstado | 'vencidas' | 'archivadas';
 
@@ -53,10 +54,10 @@ export class NotasComponent implements OnInit, OnDestroy {
   form: NotaPayload & { fecha_limite_input: string } = this.formInicial();
 
   notasFiltradas = computed(() => {
-    const q = this.busqueda().toLowerCase().trim();
+    const q = normalizarTexto(this.busqueda().trim());
     const filtro = this.filtro();
     return this.notas().filter(n => {
-      const matchesText = !q || `${n.titulo} ${n.contenido} ${n.categoria} ${n.responsable_nombre || ''}`.toLowerCase().includes(q);
+      const matchesText = !q || coincideTodosLosTerminos(q, [n.titulo, n.contenido, n.categoria, n.responsable_nombre]);
       const vencida = this.estaVencida(n);
       const matchesFilter = filtro === 'todas' ? !n.esta_archivada :
         filtro === 'archivadas' ? n.esta_archivada : filtro === 'vencidas' ? vencida : n.estado === filtro && !n.esta_archivada;

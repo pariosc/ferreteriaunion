@@ -353,12 +353,20 @@ export interface MovimientoStock {
   stock_antes?: number;
   stock_despues?: number;
   usuario_id?: string;
+  usuario_nombre?: string;
+  proveedor_id?: string;
+  proveedor_nombre?: string;
+  almacen_nombre?: string;
+  sucursal_id?: string;
+  sucursal_nombre?: string;
   nota?: string;
   anulado: boolean;
   anulado_en?: string;
   anulado_por?: string;
+  anulado_por_nombre?: string;
   anulado_motivo?: string;
   numero_operacion?: string;
+  venta_id?: string;
   creado_en: string;
 }
 
@@ -388,6 +396,7 @@ interface EntradaBulkItem {
   cantidad_presentacion?: number;
   precio_compra?: number;
   precio_venta?: number;
+  precio_venta_minimo?: number | null;
   nota?: string;
   actualizar_precios: boolean;
   crear_lote: boolean;
@@ -467,6 +476,35 @@ export interface OperacionAgrupada {
   detalles: any[];
   estado?: string;
   anulado?: boolean;
+  anulado_en?: string;
+  anulado_por?: string;
+  anulado_por_nombre?: string;
+  anulado_motivo?: string;
+  editado_en?: string;
+  editado_por?: string;
+  editado_por_nombre?: string;
+}
+
+export interface ConversionInventarioData {
+  almacen_id: string;
+  producto_origen_id: string;
+  cantidad_origen: number;
+  producto_resultado_id: string;
+  cantidad_resultado: number;
+  nota?: string;
+  actualizar_precios: boolean;
+  precio_venta?: number;
+  precio_minimo?: number | null;
+}
+
+export interface ConversionInventarioResult {
+  operacion_id: string;
+  numero_operacion: string;
+  cantidad_origen: number;
+  cantidad_resultado: number;
+  costo_total: number;
+  costo_unitario_resultado: number;
+  anulado: boolean;
 }
 
 export interface OperacionBorradorPayload {
@@ -654,10 +692,24 @@ export class InventarioService {
       .pipe(map(r => r.items));
   }
 
-  getCatalogoDisponiblesParaTraer(q?: string): Observable<CatalogoProductoResumen[]> {
-    let params = new HttpParams().set('limit', '500');
-    if (q?.trim()) params = params.set('q', q.trim());
-    return this.http.get<CatalogoProductoResumen[]>('/catalog/productos/disponibles', { params });
+  getCatalogoDisponiblesParaTraer(options: {
+    q?: string;
+    skip?: number;
+    limit?: number;
+    proveedorGlobalId?: string;
+    categoriaGlobalId?: string;
+  } = {}): Observable<{ items: CatalogoProductoResumen[]; total: number }> {
+    let params = new HttpParams()
+      .set('skip', String(options.skip ?? 0))
+      .set('limit', String(options.limit ?? 100));
+    if (options.q?.trim()) params = params.set('q', options.q.trim());
+    if (options.proveedorGlobalId) params = params.set('proveedor_global_id', options.proveedorGlobalId);
+    if (options.categoriaGlobalId) params = params.set('categoria_global_id', options.categoriaGlobalId);
+    return this.http.get<{ items: CatalogoProductoResumen[]; total: number }>('/catalog/productos/disponibles', { params });
+  }
+
+  getProveedoresGlobales(): Observable<{ id: string; nombre: string; esta_activo: boolean }[]> {
+    return this.http.get<{ id: string; nombre: string; esta_activo: boolean }[]>('/catalog/proveedores-globales');
   }
 
   traerCatalogoProductos(catalogoProductoIds: string[]): Observable<{ creados: number; omitidos: number; errores: string[] }> {
@@ -1078,6 +1130,10 @@ export class InventarioService {
 
   registrarSalidasBulk(data: SalidaBulkData): Observable<OperacionBulkResponse> {
     return this.http.post<OperacionBulkResponse>(`${this.apiUrl}/movimientos/salidas-bulk`, data).pipe(tap(() => this.invalidateStock()));
+  }
+
+  registrarConversion(data: ConversionInventarioData): Observable<ConversionInventarioResult> {
+    return this.http.post<ConversionInventarioResult>(`${this.apiUrl}/conversiones`, data).pipe(tap(() => this.invalidateStockAndProducts()));
   }
 
   ajustarStock(data: AjusteData): Observable<AjusteResponse> {

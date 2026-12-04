@@ -12,7 +12,7 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.scope import assert_admin, assert_catalog_entity_access, assert_cuenta_admin_access, assert_superadmin, is_superadmin, require_user_cuenta_admin
 from app.core.websocket_manager import manager
+from app.core.search import contains_all_terms_without_accents, search_terms
 from app.modules.auth.models import Usuario
 from app.modules.catalog import models, schemas
 from app.modules.inventory.models import Categoria, Producto, ProductoProveedor, Proveedor
@@ -404,11 +405,9 @@ def listar_categorias_globales(
     if not incluir_inactivas:
         query = query.filter(models.CategoriaGlobal.esta_activa == True)
     if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(or_(
-            models.CategoriaGlobal.nombre.ilike(term),
-            models.CategoriaGlobal.codigo.ilike(term),
-        ))
+        query = query.filter(contains_all_terms_without_accents([
+            models.CategoriaGlobal.nombre, models.CategoriaGlobal.codigo,
+        ], q))
     total = query.with_entities(func.count(models.CategoriaGlobal.id)).scalar() or 0
     items = query.order_by(
         models.CategoriaGlobal.nivel.asc(), models.CategoriaGlobal.orden_visual.asc(), models.CategoriaGlobal.nombre.asc()
@@ -841,15 +840,31 @@ def _filtrar_catalogo_productos(
     if categoria_global_id:
         query = query.filter(models.CatalogoProducto.categoria_global_id == categoria_global_id)
     if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(or_(
-            models.CatalogoProducto.codigo.ilike(term),
-            models.CatalogoProducto.nombre.ilike(term),
-            models.CatalogoProducto.marca.ilike(term),
-            models.ProveedorGlobal.nombre.ilike(term),
-            models.CatalogoProducto.codigo_barras_global.ilike(term),
-        ))
+        query = query.filter(contains_all_terms_without_accents([
+            models.CatalogoProducto.codigo,
+            models.CatalogoProducto.nombre,
+            models.CatalogoProducto.marca,
+            models.ProveedorGlobal.nombre,
+            models.CatalogoProducto.codigo_barras_global,
+        ], q))
     return query
+
+
+def _catalogo_relevancia(q: Optional[str]):
+    terms = search_terms(q)
+    if not terms:
+        return None
+    phrase = " ".join(terms)
+    codigo = func.unaccent(func.lower(models.CatalogoProducto.codigo))
+    nombre = func.unaccent(func.lower(models.CatalogoProducto.nombre))
+    consulta = func.unaccent(func.lower(phrase))
+    prefijo = func.unaccent(func.lower(f"{phrase}%"))
+    return case(
+        (codigo == consulta, 0),
+        (codigo.like(prefijo), 1),
+        (nombre.like(prefijo), 2),
+        else_=3,
+    )
 
 
 @router.get("/productos", response_model=schemas.CatalogoProductoListResponse)
@@ -884,7 +899,9 @@ def listar_catalogo_productos(
         models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
     ).group_by(models.CatalogoProducto.id)
     rows_query = _filtrar_catalogo_productos(rows_query, **filtro_kwargs)
-    rows = rows_query.order_by(models.CatalogoProducto.nombre.asc()).offset(skip).limit(limit).all()
+    relevancia = _catalogo_relevancia(q)
+    ordenamiento = [relevancia, models.CatalogoProducto.nombre.asc()] if relevancia is not None else [models.CatalogoProducto.nombre.asc()]
+    rows = rows_query.order_by(*ordenamiento).offset(skip).limit(limit).all()
     return {"items": [_serialize(row, count) for row, count in rows], "total": total}
 
 
@@ -906,12 +923,9 @@ def listar_biblioteca_imagenes(
         models.CatalogoProducto.estado != "inactivo",
     )
     if term:
-        like = f"%{term}%"
-        catalog_query = catalog_query.filter(or_(
-            models.CatalogoProducto.codigo.ilike(like),
-            models.CatalogoProducto.nombre.ilike(like),
-            models.CatalogoProducto.marca.ilike(like),
-        ))
+        catalog_query = catalog_query.filter(contains_all_terms_without_accents([
+            models.CatalogoProducto.codigo, models.CatalogoProducto.nombre, models.CatalogoProducto.marca,
+        ], term))
 
     items_by_url: dict[str, dict] = {}
     for catalogo in catalog_query.order_by(models.CatalogoProducto.nombre.asc()).all():
@@ -940,12 +954,9 @@ def listar_biblioteca_imagenes(
             Producto.cuenta_admin_id == require_user_cuenta_admin(current_user)
         )
     if term:
-        like = f"%{term}%"
-        product_query = product_query.filter(or_(
-            Producto.codigo.ilike(like),
-            Producto.nombre.ilike(like),
-            Producto.marca.ilike(like),
-        ))
+        product_query = product_query.filter(contains_all_terms_without_accents([
+            Producto.codigo, Producto.nombre, Producto.marca,
+        ], term))
     for producto in product_query.order_by(Producto.nombre.asc()).all():
         image_url = (producto.imagen_url or "").strip()
         if not image_url or not is_reusable_product_image_url(image_url):
@@ -1369,9 +1380,11 @@ def _generar_codigo_producto_local(db: Session, cuenta_admin_id: UUID, catalogo:
     return candidate
 
 
-@router.get("/productos/disponibles", response_model=list[schemas.CatalogoProductoResponse])
+@router.get("/productos/disponibles", response_model=schemas.CatalogoProductoListResponse)
 def listar_catalogo_disponibles_para_traer(
     q: Optional[str] = None,
+    proveedor_global_id: Optional[UUID] = None,
+    categoria_global_id: Optional[UUID] = None,
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -1393,18 +1406,22 @@ def listar_catalogo_disponibles_para_traer(
         models.CatalogoProducto.id.notin_(vinculados),
         models.CatalogoProducto.id.notin_(descartados),
     )
+    if proveedor_global_id:
+        query = query.filter(models.CatalogoProducto.proveedor_global_id == proveedor_global_id)
+    if categoria_global_id:
+        query = query.filter(models.CatalogoProducto.categoria_global_id == categoria_global_id)
     if q and q.strip():
-        term = f"%{q.strip()}%"
         query = query.outerjoin(
             models.ProveedorGlobal, models.ProveedorGlobal.id == models.CatalogoProducto.proveedor_global_id
-        ).filter(or_(
-            models.CatalogoProducto.codigo.ilike(term),
-            models.CatalogoProducto.nombre.ilike(term),
-            models.CatalogoProducto.marca.ilike(term),
-            models.ProveedorGlobal.nombre.ilike(term),
-        ))
-    rows = query.order_by(models.CatalogoProducto.nombre.asc()).offset(skip).limit(limit).all()
-    return [_serialize(row) for row in rows]
+        ).filter(contains_all_terms_without_accents([
+            models.CatalogoProducto.codigo, models.CatalogoProducto.nombre,
+            models.CatalogoProducto.marca, models.ProveedorGlobal.nombre,
+        ], q))
+    total = query.count()
+    relevancia = _catalogo_relevancia(q)
+    ordenamiento = [relevancia, models.CatalogoProducto.nombre.asc(), models.CatalogoProducto.id.asc()] if relevancia is not None else [models.CatalogoProducto.nombre.asc(), models.CatalogoProducto.id.asc()]
+    rows = query.order_by(*ordenamiento).offset(skip).limit(limit).all()
+    return {"items": [_serialize(row) for row in rows], "total": total}
 
 
 @router.post("/productos/traer", response_model=schemas.CatalogoTraerResponse)

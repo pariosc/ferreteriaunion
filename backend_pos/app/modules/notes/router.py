@@ -10,6 +10,7 @@ from app.core.deps import get_current_user
 from app.core.scope import is_admin, is_superadmin, require_user_cuenta_admin
 from app.core.timezone import utc_now, utc_to_local_iso
 from app.core.websocket_manager import manager
+from app.core.search import contains_all_terms_without_accents
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Producto, Proveedor
 from app.modules.notes import models, schemas
@@ -138,8 +139,10 @@ def listar_notas(
     query = query.filter(models.Nota.esta_archivada == archivadas)
     if solo_fijadas: query = query.filter(models.Nota.esta_fijada.is_(True))
     if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(or_(models.Nota.titulo.ilike(term), models.Nota.contenido.ilike(term), models.Nota.referencia_nombre.ilike(term)))
+        query = query.filter(contains_all_terms_without_accents([
+            models.Nota.titulo, models.Nota.contenido, models.Nota.categoria,
+            models.Nota.referencia_nombre,
+        ], q))
     now = utc_now()
     if solo_vencidas:
         query = query.filter(models.Nota.fecha_limite < now, models.Nota.estado.in_(["pendiente", "en_progreso"]))

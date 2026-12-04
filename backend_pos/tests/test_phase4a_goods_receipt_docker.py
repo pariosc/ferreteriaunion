@@ -461,6 +461,72 @@ class Phase4AGoodsReceiptDockerTests(unittest.TestCase):
         self.assertEqual(self._stock(), direct_before + Decimal("100.000000"))
         direct_compra = self.db.query(models.Compra).filter_by(numero_factura=factura_directa).one()
         self.assertIsNone(direct_compra.origen_borrador_id)
+        original_mov = self.db.query(models.MovimientoStock).filter_by(numero_factura=factura_directa).one()
+        original_note = original_mov.nota
+        original_operation_id = original_mov.operacion_id
+        corrected_quantity = Decimal(str(original_mov.cantidad)) + Decimal("20")
+        edit_response = self.client.put(
+            f"/inventory/movimientos/operacion/{original_operation_id}",
+            headers=self.h_admin_a,
+            json={"motivo": "Corrección QA de cantidad", "items": [{
+                "producto_id": str(self.prod_a.id),
+                "cantidad": str(corrected_quantity),
+                "precio_compra": str(original_mov.precio_compra),
+                "precio_venta": str(original_mov.precio_venta or 0),
+            }]},
+        )
+        self.assertEqual(edit_response.status_code, 200, edit_response.text)
+        self.db.expire_all()
+        self.assertEqual(self._stock(), direct_before + Decimal("120.000000"))
+        self.assertTrue(self.db.query(models.MovimientoStock).filter_by(id=original_mov.id).one().anulado)
+        self.assertEqual(self.db.query(models.MovimientoStock).filter_by(id=original_mov.id).one().nota, original_note)
+        active_mov = self.db.query(models.MovimientoStock).filter_by(operacion_id=original_operation_id, anulado=False).one()
+        self.assertIsNotNone(active_mov.lote_item_id)
+        lot_item = self.db.query(models.LoteItem).filter_by(id=active_mov.lote_item_id).one()
+        self.assertEqual(lot_item.cantidad_original, corrected_quantity)
+        self.assertEqual(lot_item.cantidad_restante, corrected_quantity)
+        self.assertEqual(self.db.query(models.MovimientoStock).filter_by(id=original_mov.id).one().anulado_motivo, "Editado - original: Corrección QA de cantidad")
+
+        # Fallo después de haber revertido stock/lote: toda la edición debe hacer rollback.
+        self.db.execute(text(f"""
+            CREATE OR REPLACE FUNCTION qa4a_fail_edit_movement() RETURNS trigger AS $$
+            BEGIN
+              IF NEW.operacion_id = '{original_operation_id}'::uuid THEN
+                RAISE EXCEPTION 'qa forced movement failure';
+              END IF;
+              RETURN NEW;
+            END; $$ LANGUAGE plpgsql;
+            DROP TRIGGER IF EXISTS qa4a_fail_edit_movement_trg ON movimientos_stock;
+            CREATE TRIGGER qa4a_fail_edit_movement_trg BEFORE INSERT ON movimientos_stock
+            FOR EACH ROW EXECUTE FUNCTION qa4a_fail_edit_movement();
+        """))
+        self.db.commit()
+        failed_edit = self.client.put(
+            f"/inventory/movimientos/operacion/{original_operation_id}",
+            headers=self.h_admin_a,
+            json={"motivo": "Prueba de rollback", "items": [{
+                "producto_id": str(self.prod_a.id),
+                "cantidad": str(corrected_quantity + Decimal("10")),
+                "precio_compra": str(original_mov.precio_compra),
+            }]},
+        )
+        self.assertEqual(failed_edit.status_code, 500, failed_edit.text)
+        self.db.execute(text("DROP TRIGGER IF EXISTS qa4a_fail_edit_movement_trg ON movimientos_stock"))
+        self.db.execute(text("DROP FUNCTION IF EXISTS qa4a_fail_edit_movement()"))
+        self.db.commit()
+        self.db.expire_all()
+        self.assertEqual(self._stock(), direct_before + Decimal("120.000000"))
+        self.assertFalse(self.db.query(models.MovimientoStock).filter_by(id=active_mov.id).one().anulado)
+
+        annul_response = self.client.post(
+            "/inventory/movimientos/anular-grupo",
+            headers=self.h_admin_a,
+            json={"operacion_id": str(original_operation_id), "motivo": "Anulación QA de entrada"},
+        )
+        self.assertEqual(annul_response.status_code, 200, annul_response.text)
+        self.db.expire_all()
+        self.assertEqual(self._stock(), direct_before)
+        self.assertFalse(self.db.query(models.Lote).filter(models.Lote.items.any(models.LoteItem.compra_id == direct_compra.id), models.Lote.esta_activo == True).count())
         self.summary["direct_admin_entry"] = "entrada bulk admin creates stock/lote/movimiento/compra with origen_borrador_id NULL"
 
         primary_before = self._stock(self.alm_a)
@@ -486,8 +552,36 @@ class Phase4AGoodsReceiptDockerTests(unittest.TestCase):
         self.assertEqual(res.status_code, 400, res.text)
         self.summary["workflow_states"] = "approved not editable; sent not editable; rejected not confirmable; repeated approved idempotent"
 
+        priced_entry = self.client.post("/inventory/movimientos/entradas-bulk", headers=self.h_admin_a, json={
+            "almacen_id": str(self.alm_a.id),
+            "proveedor_id": str(self.prov_a.id),
+            "numero_factura": f"{self.prefix}-MINIMO",
+            "items": [{
+                "producto_id": str(self.prod_a.id),
+                "presentacion_id": str(self.bolsa_a.id),
+                "cantidad": 1,
+                "cantidad_presentacion": 1,
+                "precio_compra": 50,
+                "precio_venta": 110,
+                "precio_venta_minimo": 90,
+                "actualizar_precios": True,
+                "crear_lote": True,
+            }],
+        })
+        self.assertEqual(priced_entry.status_code, 200, priced_entry.text)
+        self.db.expire_all()
+        precio_entrada = self.db.query(models.SucursalPresentacionPrecio).filter_by(
+            sucursal_id=self.sucursal_a.id,
+            presentacion_id=self.bolsa_a.id,
+        ).one()
+        self.assertEqual(precio_entrada.precio_venta, Decimal("110.00"))
+        self.assertEqual(precio_entrada.precio_minimo, Decimal("90.00"))
+        self.summary["entry_minimum_price"] = "bulk entry updates sale and minimum only when actualizar_precios is enabled"
+
     def _cleanup(self):
         self.db.rollback()
+        self.db.execute(text("DROP TRIGGER IF EXISTS qa4a_fail_edit_movement_trg ON movimientos_stock"))
+        self.db.execute(text("DROP FUNCTION IF EXISTS qa4a_fail_edit_movement()"))
         self.db.execute(text("DROP TRIGGER IF EXISTS qa4a_fail_lote_item_trg ON lote_items"))
         self.db.execute(text("DROP FUNCTION IF EXISTS qa4a_fail_lote_item()"))
         if self.created["borradores"]:

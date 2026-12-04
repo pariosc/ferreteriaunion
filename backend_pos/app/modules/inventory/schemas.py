@@ -621,6 +621,7 @@ class MovimientoStockCreate(BaseModel):
     cantidad_presentacion: Optional[Decimal] = Field(default=None, gt=0)
     precio_compra: Optional[Decimal] = Field(default=None, ge=0)
     precio_venta: Optional[Decimal] = Field(default=None, ge=0)
+    precio_venta_minimo: Optional[Decimal] = Field(default=None, ge=0)
     nota: Optional[str] = None
     actualizar_precios_producto: bool = False
     crear_lote: bool = False
@@ -672,6 +673,13 @@ class OperacionAgrupada(BaseModel):
     detalles: list
     estado: Optional[str] = None
     anulado: bool = False
+    anulado_en: Optional[str] = None
+    anulado_por: Optional[UUID] = None
+    anulado_por_nombre: Optional[str] = None
+    anulado_motivo: Optional[str] = None
+    editado_en: Optional[str] = None
+    editado_por: Optional[UUID] = None
+    editado_por_nombre: Optional[str] = None
     class Config:
         from_attributes = True
 
@@ -683,6 +691,7 @@ class AnularTransferenciaRequest(BaseModel):
 
 class EditarOperacionRequest(BaseModel):
     nota: Optional[str] = None
+    motivo: Optional[str] = None
     proveedor_id: Optional[UUID] = None
     numero_factura: Optional[str] = None
     items: Optional[list[dict]] = None  # [{producto_id, cantidad, precio_compra}]
@@ -702,6 +711,7 @@ class EntradaBulkItem(BaseModel):
     cantidad_presentacion: Optional[Decimal] = Field(default=None, gt=0)
     precio_compra: Optional[Decimal] = Field(default=None, ge=0)
     precio_venta: Optional[Decimal] = Field(default=None, ge=0)
+    precio_venta_minimo: Optional[Decimal] = Field(default=None, ge=0)
     nota: Optional[str] = None
     actualizar_precios: bool = False
     crear_lote: bool = False
@@ -726,6 +736,26 @@ class SalidaBulkCreate(BaseModel):
     observaciones: Optional[str] = None
     proveedor_id: Optional[UUID] = None
     items: list[SalidaBulkItem] = Field(min_length=1, max_length=500)
+
+class ConversionInventarioCreate(BaseModel):
+    almacen_id: UUID
+    producto_origen_id: UUID
+    cantidad_origen: Decimal = Field(gt=0)
+    producto_resultado_id: UUID
+    cantidad_resultado: Decimal = Field(gt=0)
+    nota: Optional[str] = Field(default=None, max_length=1000)
+    actualizar_precios: bool = False
+    precio_venta: Optional[Decimal] = Field(default=None, ge=0)
+    precio_minimo: Optional[Decimal] = Field(default=None, ge=0)
+
+class ConversionInventarioResponse(BaseModel):
+    operacion_id: UUID
+    numero_operacion: str
+    cantidad_origen: Decimal
+    cantidad_resultado: Decimal
+    costo_total: Decimal
+    costo_unitario_resultado: Decimal
+    anulado: bool = False
 
 class OperacionBulkResponse(BaseModel):
     operacion_id: Optional[UUID] = None

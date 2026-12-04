@@ -19,6 +19,7 @@ import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { LiveRefreshService } from '../../services/live-refresh.service';
 import { Subscription } from 'rxjs';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 @Component({
   selector: 'app-sucursales',
@@ -61,6 +62,9 @@ export class SucursalesPage implements OnInit, OnDestroy {
   }
 
   ngOnInit() {
+    const predicate = (row: object, filter: string) => coincideTodosLosTerminos(filter, [JSON.stringify(row)]);
+    this.sucursalesDataSource.filterPredicate = predicate;
+    this.almacenesDataSource.filterPredicate = predicate;
     this.loadData();
     this.liveSub = this.liveRefresh.register({
       events: ['sucursal_creada', 'sucursal_actualizada', 'sucursal_eliminada', 'almacen_creado', 'almacen_actualizado', 'almacen_eliminado'],
@@ -88,7 +92,7 @@ export class SucursalesPage implements OnInit, OnDestroy {
   }
 
   applyFilter(event: Event, type: 'sucursales' | 'almacenes') {
-    const filterValue = (event.target as HTMLInputElement).value.trim().toLowerCase();
+    const filterValue = normalizarTexto((event.target as HTMLInputElement).value.trim());
     if (type === 'sucursales') {
       this.sucursalesDataSource.filter = filterValue;
     } else {

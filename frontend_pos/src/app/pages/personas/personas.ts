@@ -27,6 +27,7 @@ import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { LiveRefreshService } from '../../services/live-refresh.service';
 import { Subscription } from 'rxjs';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 @Component({
   selector: 'app-personas',
@@ -72,7 +73,15 @@ export class Personas implements OnInit, OnDestroy {
   ) {}
 
   canEditar(): boolean { return this.authService.canModuleAction('personas', 'editar'); }
+  canEditarProveedor(): boolean {
+    return this.authService.canModuleAction('personas', 'editar')
+      || this.authService.canModuleAction('inventario', 'editar');
+  }
   canEliminar(): boolean { return this.authService.canModuleAction('personas', 'eliminar'); }
+  canEliminarProveedor(): boolean {
+    return this.authService.canModuleAction('personas', 'eliminar')
+      || this.authService.canModuleAction('inventario', 'eliminar');
+  }
   canVerUsuarios(): boolean { return this.authService.canAccess(['personas']); }
   canVerClientes(): boolean { return this.authService.canAccess(['personas', 'clientes']); }
   canVerProveedores(): boolean { return this.authService.canAccess(['personas']); }
@@ -231,7 +240,7 @@ export class Personas implements OnInit, OnDestroy {
   }
 
   applyUserFilter(event: Event) {
-    this.searchText = (event.target as HTMLInputElement).value.trim().toLowerCase();
+    this.searchText = normalizarTexto((event.target as HTMLInputElement).value.trim());
     this.applyUserFilters();
   }
 
@@ -239,10 +248,7 @@ export class Personas implements OnInit, OnDestroy {
     let filtered = [...this._allUsuarios];
 
     if (this.searchText) {
-      filtered = filtered.filter(u =>
-        u.nombre_usuario.toLowerCase().includes(this.searchText) ||
-        u.correo?.toLowerCase().includes(this.searchText)
-      );
+      filtered = filtered.filter(u => coincideTodosLosTerminos(this.searchText, [u.nombre_usuario, u.correo, u.nombre_completo]));
     }
 
     if (this.filterEstado !== 'todos') {
@@ -258,7 +264,7 @@ export class Personas implements OnInit, OnDestroy {
   }
 
   applyClienteFilter(event: Event) {
-    this.searchText = (event.target as HTMLInputElement).value.trim().toLowerCase();
+    this.searchText = normalizarTexto((event.target as HTMLInputElement).value.trim());
     this.applyClienteFilters();
   }
 
@@ -266,11 +272,7 @@ export class Personas implements OnInit, OnDestroy {
     let filtered = [...this._allClientes];
 
     if (this.searchText) {
-      filtered = filtered.filter(c =>
-        c.nombre_completo.toLowerCase().includes(this.searchText) ||
-        c.nit?.toLowerCase().includes(this.searchText) ||
-        c.telefono?.includes(this.searchText)
-      );
+      filtered = filtered.filter(c => coincideTodosLosTerminos(this.searchText, [c.nombre_completo, c.nit, c.telefono]));
     }
 
     if (this.filterEstado !== 'todos') {
@@ -282,7 +284,7 @@ export class Personas implements OnInit, OnDestroy {
   }
 
   applyProveedorFilter(event: Event) {
-    this.searchText = (event.target as HTMLInputElement).value.trim().toLowerCase();
+    this.searchText = normalizarTexto((event.target as HTMLInputElement).value.trim());
     this.applyProveedorFilters();
   }
 
@@ -290,11 +292,7 @@ export class Personas implements OnInit, OnDestroy {
     let filtered = [...this._allProveedores];
 
     if (this.searchText) {
-      filtered = filtered.filter(p =>
-        p.nombre.toLowerCase().includes(this.searchText) ||
-        (p.nit || '').toLowerCase().includes(this.searchText) ||
-        (p.telefono || '').includes(this.searchText)
-      );
+      filtered = filtered.filter(p => coincideTodosLosTerminos(this.searchText, [p.nombre, p.nit, p.telefono]));
     }
 
     if (this.filterEstado !== 'todos') {
@@ -448,7 +446,7 @@ export class Personas implements OnInit, OnDestroy {
     }, 0);
   }
 
-  deleteProveedor(proveedor: Proveedor) {
+  toggleProveedorActivo(proveedor: Proveedor) {
     this.dialog.open(ConfirmDialog, {
       width: '420px',
       data: {
@@ -468,6 +466,28 @@ export class Personas implements OnInit, OnDestroy {
         error: (err) => {
           this.snackBar.open(getErrorMessage(err, 'Error al cambiar estado del proveedor'), 'Cerrar', { duration: 3000 });
         }
+      });
+    });
+  }
+
+  eliminarProveedor(proveedor: Proveedor) {
+    this.dialog.open(ConfirmDialog, {
+      width: '440px',
+      data: {
+        title: 'Eliminar proveedor',
+        message: `¿Quitar a "${proveedor.nombre}" de los proveedores activos? Se conservarán las compras históricas. No se podrá eliminar mientras tenga productos activos asociados.`,
+        confirmText: 'Eliminar proveedor',
+        tone: 'danger',
+        icon: 'delete',
+      },
+    }).afterClosed().subscribe(confirmed => {
+      if (!confirmed) return;
+      this.inventarioService.deleteProveedor(proveedor.id).subscribe({
+        next: () => {
+          this.loadProveedores();
+          this.snackBar.open('Proveedor eliminado; se conservó su historial', 'Cerrar', { duration: 3500 });
+        },
+        error: err => this.snackBar.open(getErrorMessage(err, 'No se pudo eliminar el proveedor'), 'Cerrar', { duration: 4000 }),
       });
     });
   }

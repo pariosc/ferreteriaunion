@@ -17,6 +17,7 @@ from app.modules.sales.crud import (
     _resolver_precio_negociado,
 )
 from app.modules.sales import models as sales_models
+from app.modules.sales.router import _assert_orden_destino_same_sucursal
 from app.modules.config.models import ConfiguracionSistema
 
 
@@ -48,6 +49,28 @@ class FakeDb:
 
 
 class SalesSecurityTests(unittest.TestCase):
+    def test_saved_quote_recipient_must_match_quote_branch_even_for_admin_flow(self):
+        orden = SimpleNamespace(sucursal_id=uuid4())
+        destino = SimpleNamespace(sucursal_id=uuid4())
+        with self.assertRaises(HTTPException) as raised:
+            _assert_orden_destino_same_sucursal(orden, destino)
+        self.assertEqual(raised.exception.status_code, 403)
+
+    def test_saved_quote_without_branch_cannot_be_sent(self):
+        with self.assertRaises(HTTPException) as raised:
+            _assert_orden_destino_same_sucursal(
+                SimpleNamespace(sucursal_id=None),
+                SimpleNamespace(sucursal_id=uuid4()),
+            )
+        self.assertEqual(raised.exception.status_code, 400)
+
+    def test_saved_quote_accepts_recipient_from_same_branch(self):
+        sucursal_id = uuid4()
+        self.assertIsNone(_assert_orden_destino_same_sucursal(
+            SimpleNamespace(sucursal_id=sucursal_id),
+            SimpleNamespace(sucursal_id=sucursal_id),
+        ))
+
     def test_negotiated_price_accepts_value_above_minimum(self):
         self.assertEqual(
             _resolver_precio_negociado("85", "70", "Producto"),

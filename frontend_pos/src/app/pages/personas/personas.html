@@ -216,11 +216,14 @@
               </td>
               <td class="col-actions">
                 <div class="row-actions">
-                  <button class="action-btn btn-edit" matTooltip="Editar" (click)="openProveedorDialog(p)">
+                  <button *ngIf="canEditarProveedor()" class="action-btn btn-edit" matTooltip="Editar proveedor" (click)="openProveedorDialog(p)">
                     <mat-icon>edit</mat-icon>
                   </button>
-                  <button class="action-btn btn-delete" matTooltip="{{ p.esta_activo ? 'Desactivar' : 'Activar' }}" (click)="deleteProveedor(p)" [disabled]="!canVerProveedores()">
+                  <button class="action-btn btn-delete" matTooltip="{{ p.esta_activo ? 'Desactivar' : 'Activar' }}" (click)="toggleProveedorActivo(p)" [disabled]="!canEditar()">
                     <mat-icon>{{ p.esta_activo ? 'block' : 'check' }}</mat-icon>
+                  </button>
+                  <button *ngIf="p.esta_activo && canEliminarProveedor()" class="action-btn btn-delete" matTooltip="Eliminar proveedor (conserva el historial)" (click)="eliminarProveedor(p)">
+                    <mat-icon>delete</mat-icon>
                   </button>
                 </div>
               </td>

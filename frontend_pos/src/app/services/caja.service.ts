@@ -30,6 +30,8 @@ export interface DetalleTicketVenta {
   nota_adicional?: string;
   cantidad: number;
   subtotal: number;
+  cantidad_devuelta?: number;
+  monto_devuelto?: number;
 }
 
 export interface TicketVenta {
@@ -37,6 +39,8 @@ export interface TicketVenta {
   creado_en: string;
   metodo_pago: string;
   total: number;
+  total_devuelto?: number;
+  total_neto?: number;
   detalles: DetalleTicketVenta[];
   toggleOpen?: boolean;
 }
@@ -62,7 +66,13 @@ export interface ReporteZ {
     tarjeta: number;
     total_general: number;
     total_ventas: number;
+    total_neto_despues_devoluciones?: number;
   };
+  resumen_devoluciones?: { total: number; cantidad: number; por_metodo: Record<string, number>; atribucion?: string };
+  devoluciones?: Array<{ numero_nota: number; numero_venta_original?: number; total: number; tipo_reembolso?: string; motivo: string; usuario_nombre?: string; creado_en: string }>;
+  anulaciones?: Array<{ numero_nota?: number; tipo: string; motivo: string; monto: number; numero_nota_corregida?: number; usuario_nombre?: string; creado_en: string }>;
+  resumen_movimientos_caja?: { ingresos_manuales: number; egresos: number; flujo_neto_manual: number };
+  efectivo_esperado?: number;
   productos_vendidos: ProductoConsolidado[];
   ventas: TicketVenta[];
   movimientos: MovimientoCajaSchema[];
@@ -76,6 +86,18 @@ export interface MovimientoCajaSchema {
   comprobante?: string;
   usuario_nombre?: string;
   created_at: string;
+  usuario_id?: string;
+  auditorias?: MovimientoCajaAuditoria[];
+}
+
+export interface MovimientoCajaAuditoria {
+  id: string;
+  usuario_id: string;
+  usuario_nombre?: string;
+  motivo: string;
+  valores_anteriores: { tipo: string; monto: string; concepto: string; comprobante: string | null };
+  valores_nuevos: { tipo: string; monto: string; concepto: string; comprobante: string | null };
+  creado_en: string;
 }
 
 export interface MovimientoCaja {
@@ -87,6 +109,8 @@ export interface MovimientoCaja {
   comprobante?: string;
   usuario_nombre?: string;
   created_at: string;
+  usuario_id?: string;
+  auditorias?: MovimientoCajaAuditoria[];
 }
 
 export interface ResumenCaja {
@@ -166,6 +190,10 @@ export class CajaService {
 
   getMovimientos(sesionId: string): Observable<MovimientoCaja[]> {
     return this.http.get<MovimientoCaja[]>(`${this.apiUrl}/movimientos-caja/${sesionId}`);
+  }
+
+  actualizarMovimiento(id: string, data: { tipo: 'ingreso' | 'egreso'; monto: number; concepto: string; comprobante?: string; motivo: string }): Observable<MovimientoCaja> {
+    return this.http.put<MovimientoCaja>(`${this.apiUrl}/movimientos-caja/${id}`, data);
   }
 
   getHistorial(params?: { sucursal_id?: string; fecha_desde?: string; fecha_hasta?: string }): Observable<SesionCaja[]> {

@@ -416,6 +416,12 @@ class DashboardCorrespondenciaTests(unittest.TestCase):
             "items": [{"producto_id": str(self.prod.id), "cantidad": 50, "precio": 20}],
         })
         self.assertEqual(oe.status_code, 201, oe.text)
+        destinatarios_proforma = self.client.get(
+            "/sales/ordenes-espera/destinatarios",
+            headers=self.h,
+            params={"orden_id": oe.json()["id"]},
+        )
+        self.assertEqual(destinatarios_proforma.status_code, 200, destinatarios_proforma.text)
         self.db.expire_all()
         self.assertEqual(self._stock(self.alm1), D("59"), "la precalculada NO mueve stock")
         dash_despues = self.client.get("/dashboard", headers=self.h, params={"period": "today"}).json()

@@ -237,6 +237,10 @@ export class SuperadminService {
     return this.http.put<CategoriaGlobal>(`/catalog/categorias-globales/${id}`, data);
   }
 
+  deleteCategoriaGlobal(id: string): Observable<void> {
+    return this.http.delete<void>(`/catalog/categorias-globales/${id}`);
+  }
+
   descargarPlantillaCategoriasGlobales(): Observable<Blob> {
     return this.http.get('/catalog/categorias-globales/plantilla', { responseType: 'blob' });
   }
@@ -268,6 +272,10 @@ export class SuperadminService {
 
   updateProveedorGlobal(id: string, data: Partial<ProveedorGlobal>): Observable<ProveedorGlobal> {
     return this.http.put<ProveedorGlobal>(`/catalog/proveedores-globales/${id}`, data);
+  }
+
+  deleteProveedorGlobal(id: string): Observable<void> {
+    return this.http.delete<void>(`/catalog/proveedores-globales/${id}`);
   }
 
   descargarPlantillaProveedoresGlobales(): Observable<Blob> {

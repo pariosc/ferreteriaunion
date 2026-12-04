@@ -1,0 +1,74 @@
+<div class="quick-bar" aria-label="Filtro de categorías">
+  <button type="button" class="quick-chip" [class.active]="selectedId === allId" (click)="select(allId)">
+    <mat-icon>apps</mat-icon><span>Todos</span>
+  </button>
+  <button type="button" class="quick-chip category-chip" *ngFor="let category of quickCategories; trackBy: trackCategory"
+    [class.active]="isQuickActive(category.id)"
+    (click)="select(category.id)">
+    <i class="color-mark" [style.background]="category.color || '#FD7B41'"></i>
+    <span>{{ category.nombre }}</span><small>{{ category.cantidad }}</small>
+  </button>
+  <button type="button" class="browse-button" (click)="openPanel()">
+    <mat-icon>account_tree</mat-icon><span>Categorías</span><small>{{ roots.length }}</small>
+  </button>
+</div>
+
+<div class="active-filter" *ngIf="selectedId !== allId">
+  <mat-icon>filter_alt</mat-icon>
+  <span>{{ selectedPath }}</span>
+  <small>{{ selectedCount }} producto{{ selectedCount === 1 ? '' : 's' }}</small>
+  <button type="button" (click)="clearSelection()" aria-label="Quitar filtro de categoría"><mat-icon>close</mat-icon></button>
+</div>
+
+<div class="category-backdrop" *ngIf="panelOpen" (click)="closePanel()"></div>
+<section class="category-panel" *ngIf="panelOpen" role="dialog" aria-modal="true" aria-label="Seleccionar categoría">
+  <header>
+    <div><span>CATÁLOGO</span><h2>Seleccionar categoría</h2></div>
+    <button type="button" (click)="closePanel()" aria-label="Cerrar selector"><mat-icon>close</mat-icon></button>
+  </header>
+
+  <label class="category-search">
+    <mat-icon>search</mat-icon>
+    <input type="search" [(ngModel)]="query" placeholder="Buscar categoría o subcategoría…" autofocus>
+    <button type="button" *ngIf="query" (click)="query = ''" aria-label="Limpiar búsqueda"><mat-icon>close</mat-icon></button>
+  </label>
+
+  <div class="search-results" *ngIf="query.trim(); else browser">
+    <button type="button" *ngFor="let category of searchResults; trackBy: trackCategory" (click)="select(category.id)">
+      <i class="color-mark" [style.background]="category.color || '#FD7B41'"></i>
+      <span><strong>{{ category.nombre }}</strong><small>{{ path(category.id) }}</small></span>
+      <b>{{ category.cantidad }}</b><mat-icon>chevron_right</mat-icon>
+    </button>
+    <div class="empty" *ngIf="searchResults.length === 0"><mat-icon>search_off</mat-icon>No hay categorías que coincidan.</div>
+  </div>
+
+  <ng-template #browser>
+    <div class="category-browser">
+      <nav class="root-list" aria-label="Categorías principales">
+        <div class="root-option" *ngFor="let root of roots; trackBy: trackCategory" [class.active]="previewRootId === root.id">
+          <button type="button" class="root-select" (click)="showRoot(root.id)">
+            <i class="color-mark" [style.background]="root.color || '#FD7B41'"></i>
+            <span>{{ root.nombre }}</span><small>{{ root.cantidad }}</small>
+            <mat-icon>chevron_right</mat-icon>
+          </button>
+          <button type="button" class="pin-button" [class.pinned]="isPinned(root.id)" (click)="togglePinned($event, root.id)" [attr.aria-label]="isPinned(root.id) ? 'Desfijar categoría' : 'Fijar categoría'">
+            <mat-icon>{{ isPinned(root.id) ? 'star' : 'star_border' }}</mat-icon>
+          </button>
+        </div>
+        <button type="button" class="uncategorized-root" *ngIf="uncategorizedCount > 0" [class.active]="selectedId === uncategorizedId" (click)="select(uncategorizedId)">
+          <mat-icon>label_off</mat-icon><span>Sin categoría</span><small>{{ uncategorizedCount }}</small>
+        </button>
+      </nav>
+
+      <div class="children-list" *ngIf="previewRoot as root">
+        <div class="children-heading"><i class="color-mark" [style.background]="root.color || '#FD7B41'"></i><div><small>CATEGORÍA PRINCIPAL</small><strong>{{ root.nombre }}</strong></div></div>
+        <button type="button" class="all-root" (click)="select(root.id)">
+          <mat-icon>select_all</mat-icon><span><strong>Toda {{ root.nombre }}</strong><small>Incluye todas sus subcategorías</small></span><b>{{ root.cantidad }}</b>
+        </button>
+        <button type="button" *ngFor="let child of children; trackBy: trackCategory" (click)="select(child.id)">
+          <mat-icon>subdirectory_arrow_right</mat-icon><span>{{ child.nombre }}</span><b>{{ child.cantidad }}</b><mat-icon>chevron_right</mat-icon>
+        </button>
+      </div>
+    </div>
+  </ng-template>
+</section>

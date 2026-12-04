@@ -38,6 +38,7 @@ services:
       BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
       BACKUP_PRODUCT_IMAGES_DIR: ${BACKUP_PRODUCT_IMAGES_DIR:-/app/app/static/productos}
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      BACKUP_ENCRYPTION_KEY_FILE: /run/secrets/ferreteria-backup-key
       BACKUP_RESTORE_MAX_BYTES: ${BACKUP_RESTORE_MAX_BYTES:-2147483648}
       MAX_CUENTAS_ADMIN: ${MAX_CUENTAS_ADMIN:-2}
       CLAVE_PROPIETARIO_HASH: ${CLAVE_PROPIETARIO_HASH:-}
@@ -49,6 +50,7 @@ services:
       - ferreteria_union_backups:/app/backups
       - ${BACKUP_USB_HOST_PATH:-ferreteria_union_backups_usb_disabled}:/app/backups/usb
       - ${BACKUP_HOST_MOUNT_PATH:-ferreteria_union_backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
+      - ${BACKUP_ENCRYPTION_KEY_FILE_HOST:-./.secrets/backup-encryption-key}:/run/secrets/ferreteria-backup-key:ro
       - ferreteria_union_rclone_config:/root/.config/rclone
     depends_on:
       db:
@@ -72,6 +74,7 @@ services:
       BACKUP_ALLOWED_ROOTS: ${BACKUP_ALLOWED_ROOTS:-/app/backups}
       BACKUP_PRODUCT_IMAGES_DIR: ${BACKUP_PRODUCT_IMAGES_DIR:-/app/app/static/productos}
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      BACKUP_ENCRYPTION_KEY_FILE: /run/secrets/ferreteria-backup-key
       BACKUP_RESTORE_MAX_BYTES: ${BACKUP_RESTORE_MAX_BYTES:-2147483648}
       MAX_CUENTAS_ADMIN: ${MAX_CUENTAS_ADMIN:-2}
       CLAVE_PROPIETARIO_HASH: ${CLAVE_PROPIETARIO_HASH:-}
@@ -81,6 +84,7 @@ services:
       - ferreteria_union_backups:/app/backups
       - ${BACKUP_USB_HOST_PATH:-ferreteria_union_backups_usb_disabled}:/app/backups/usb
       - ${BACKUP_HOST_MOUNT_PATH:-ferreteria_union_backups_host_disabled}:${BACKUP_HOST_MOUNT_PATH:-/host-backups}
+      - ${BACKUP_ENCRYPTION_KEY_FILE_HOST:-./.secrets/backup-encryption-key}:/run/secrets/ferreteria-backup-key:ro
       - ferreteria_union_rclone_config:/root/.config/rclone
     depends_on:
       db:

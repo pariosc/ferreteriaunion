@@ -136,6 +136,14 @@
           </select>
         </label>
         <label class="inv-filter-field" *ngIf="tabActivo()==='productos'">
+          <span>Proveedor</span>
+          <select [ngModel]="filtroProveedorProducto()" (ngModelChange)="setProveedorProducto($event)">
+            <option value="todos">Todos los proveedores</option>
+            <option value="sin">Sin proveedor</option>
+            <option *ngFor="let p of proveedores()" [value]="p.id">{{ p.nombre }}</option>
+          </select>
+        </label>
+        <label class="inv-filter-field" *ngIf="tabActivo()==='productos'">
           <span>Estado</span>
           <select [ngModel]="filtroEstadoProducto()" (ngModelChange)="setFiltroEstadoProducto($event)">
             <option value="activos">Activos</option>
@@ -160,6 +168,14 @@
           </select>
         </label>
         <label class="inv-filter-field" *ngIf="tabActivo()==='stock'">
+          <span>Proveedor</span>
+          <select [ngModel]="filtroProveedorStock()" (ngModelChange)="setProveedorStock($event)">
+            <option value="todos">Todos los proveedores</option>
+            <option value="sin">Sin proveedor</option>
+            <option *ngFor="let p of proveedores()" [value]="p.id">{{ p.nombre }}</option>
+          </select>
+        </label>
+        <label class="inv-filter-field" *ngIf="tabActivo()==='stock'">
           <span>Estado</span>
           <select [ngModel]="filtroEstadoStock()" (ngModelChange)="setEstadoStock($event)">
             <option value="todos">Todos los estados</option>
@@ -175,11 +191,11 @@
       </div>
       <div class="inv-filter-meta">
         <button type="button" class="inv-clear-btn" *ngIf="tabActivo()==='productos'" (click)="limpiarFiltrosProductos()"
-          [disabled]="!busqueda() && filtroCategoria()==='todas' && filtroEstadoProducto()==='activos'">
+          [disabled]="!busqueda() && filtroCategoria()==='todas' && filtroProveedorProducto()==='todos' && filtroEstadoProducto()==='activos'">
           <mat-icon>filter_alt_off</mat-icon> Limpiar
         </button>
         <button type="button" class="inv-clear-btn" *ngIf="tabActivo()==='stock'" (click)="limpiarFiltrosStock()"
-          [disabled]="!busqueda() && filtroAlmacen()==='todos' && filtroCategoriaStock()==='todas' && filtroEstadoStock()==='todos' && !incluirSinStock()">
+          [disabled]="!busqueda() && filtroAlmacen()==='todos' && filtroCategoriaStock()==='todas' && filtroProveedorStock()==='todos' && filtroEstadoStock()==='todos' && !incluirSinStock()">
           <mat-icon>filter_alt_off</mat-icon> Limpiar
         </button>
         <span class="inv-result-count">{{ tabActivo()==='productos' ? productosFiltrados().length : stockFiltrado().length }} resultado(s)</span>
@@ -344,6 +360,8 @@
             <tr>
               <th>Producto</th>
               <th>Almacén</th>
+              <th>Usuario</th>
+              <th>Proveedor</th>
               <th>Ubicación</th>
               <th>Físico</th>
               <th>Reservado</th>
@@ -622,6 +640,29 @@
             <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
           </select>
         </label>
+        <label class="inv-filter-field">
+          <span>Estado</span>
+          <select [ngModel]="filtroMovEstado()" (ngModelChange)="filtroMovEstado.set($event); paginaMovimientos.set(1)">
+            <option value="todos">Todos</option>
+            <option value="vigentes">Vigentes</option>
+            <option value="anulados">Anulados</option>
+          </select>
+        </label>
+        <label class="inv-filter-field">
+          <span>Usuario</span>
+          <select [ngModel]="filtroMovUsuario()" (ngModelChange)="filtroMovUsuario.set($event); paginaMovimientos.set(1)">
+            <option value="todos">Todos</option>
+            <option *ngFor="let u of movimientosUsuarios()" [value]="u.id">{{ u.nombre }}</option>
+          </select>
+        </label>
+        <label class="inv-filter-field">
+          <span>Proveedor</span>
+          <select [ngModel]="filtroMovProveedor()" (ngModelChange)="filtroMovProveedor.set($event); paginaMovimientos.set(1)">
+            <option value="todos">Todos</option>
+            <option value="sin">Sin proveedor</option>
+            <option *ngFor="let p of movimientosProveedores()" [value]="p.id">{{ p.nombre }}</option>
+          </select>
+        </label>
         <label class="inv-filter-field inv-filter-date">
           <span>Desde</span>
           <input type="date" [(ngModel)]="filtroFechaDesde" [max]="filtroFechaHasta || null" (change)="aplicarFechas()">
@@ -638,7 +679,7 @@
         </div>
         <div class="inv-filter-meta">
           <button type="button" class="inv-clear-btn" (click)="limpiarFiltrosMovimientos()"
-            [disabled]="!busquedaMov() && !filtroMovTipo() && filtroMovAlmacen()==='todos' && !filtroFechaDesde && !filtroFechaHasta">
+            [disabled]="!busquedaMov() && !filtroMovTipo() && filtroMovAlmacen()==='todos' && filtroMovEstado()==='todos' && filtroMovUsuario()==='todos' && filtroMovProveedor()==='todos' && !filtroFechaDesde && !filtroFechaHasta">
             <mat-icon>filter_alt_off</mat-icon> Limpiar
           </button>
           <span class="inv-result-count">{{ movimientosFiltrados().length }} resultado(s)</span>
@@ -660,29 +701,31 @@
           <thead>
             <tr>
               <th class="sortable" (click)="ordenarPorColumna('fecha')">
-                Fecha <span class="sort-icon" *ngIf="ordenarPor()=== 'fecha'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
+                Fecha y hora <span class="sort-icon" *ngIf="ordenarPor()=== 'fecha'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
               </th>
               <th class="sortable" (click)="ordenarPorColumna('tipo')">
-                Tipo <span class="sort-icon" *ngIf="ordenarPor()=== 'tipo'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
+                Movimiento <span class="sort-icon" *ngIf="ordenarPor()=== 'tipo'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
               </th>
               <th>Producto</th>
-              <th>Almacén</th>
+              <th>Almacén afectado</th>
+              <th>Registrado por</th>
+              <th>Proveedor asociado</th>
               <th class="sortable" (click)="ordenarPorColumna('cantidad')">
-                Cantidad <span class="sort-icon" *ngIf="ordenarPor()=== 'cantidad'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
+                Variación <span class="sort-icon" *ngIf="ordenarPor()=== 'cantidad'">{{ ordenDir()==='desc' ? '↓' : '↑' }}</span>
               </th>
-              <th>Stock antes</th>
-              <th>Stock después</th>
-              <th class="hide-md">Nota</th>
-              <th class="col-actions">Oper.</th>
+              <th>Stock anterior</th>
+              <th>Stock resultante</th>
+              <th class="hide-md">Motivo / nota</th>
+              <th class="col-actions">N.º de operación</th>
               <th class="col-actions">Acciones</th>
             </tr>
           </thead>
           <tbody>
             <tr *ngFor="let m of movimientosPaginados()" [class.row-anulado]="m.anulado">
-              <td class="text-sm text-muted mono" data-label="Fecha">
+              <td class="text-sm text-muted mono" data-label="Fecha y hora">
                 {{ m.creado_en | date:'dd/MM/yy HH:mm' }}
               </td>
-              <td data-label="Tipo">
+              <td data-label="Movimiento">
                 <span class="status-badge" [ngClass]="getTipoClase(m.tipo, m.numero_operacion)">
                   <mat-icon style="font-size:12px;width:12px;height:12px;margin-right:2px">{{ getTipoIcono(m.tipo, m.numero_operacion) }}</mat-icon>
                   {{ getTipoLabel(m.tipo) }}
@@ -699,26 +742,29 @@
                   <div class="cell-code">{{ getProductoCodigo(m.producto_id) }}</div>
                 </ng-template>
               </td>
-              <td class="text-sm" data-label="Almacén">{{ getAlmacenNombre(m.almacen_id) }}</td>
-              <td data-label="Cantidad">
+              <td class="text-sm" data-label="Almacén afectado">{{ m.almacen_nombre || getAlmacenNombre(m.almacen_id) }}</td>
+              <td class="text-sm" data-label="Registrado por">{{ m.usuario_nombre || '—' }}</td>
+              <td class="text-sm" data-label="Proveedor asociado">{{ m.proveedor_nombre || '—' }}</td>
+              <td data-label="Variación">
                 <span class="mono font-bold"
-                  [class.text-red]="m.cantidad < 0"
-                  [class.text-success]="m.cantidad > 0">
-                  {{ m.cantidad > 0 ? '+' : '' }}{{ m.cantidad }}
+                  [class.text-red]="getCantidadVariacion(m) < 0"
+                  [class.text-success]="getCantidadVariacion(m) > 0">
+                  {{ getCantidadVariacion(m) > 0 ? '+' : '' }}{{ getCantidadVariacion(m) }}
                 </span>
               </td>
-              <td class="mono text-sm text-muted" data-label="Stock antes">{{ m.stock_antes ?? '—' }}</td>
-              <td class="mono text-sm" data-label="Stock después">{{ m.stock_despues ?? '—' }}</td>
-              <td class="hide-md text-sm text-muted" data-label="Nota">{{ m.nota || '—' }}</td>
-              <td class="col-actions" data-label="Oper.">
+              <td class="mono text-sm text-muted" data-label="Stock anterior">{{ m.stock_antes ?? '—' }}</td>
+              <td class="mono text-sm" data-label="Stock resultante">{{ m.stock_despues ?? '—' }}</td>
+              <td class="hide-md text-sm text-muted" data-label="Motivo / nota">{{ m.nota || '—' }}</td>
+              <td class="col-actions" data-label="N.º de operación">
                 <span *ngIf="m.numero_operacion" class="operacion-id" matTooltip="Operación: {{ m.numero_operacion }}">
                   {{ m.numero_operacion }}
                 </span>
                 <span *ngIf="!m.numero_operacion" class="text-muted">—</span>
               </td>
               <td class="col-actions" data-label="Acciones">
-                <div class="row-actions" *ngIf="!m.anulado && !isVentaMovimiento(m) && !esTransferenciaMovimiento(m)">
-                  <button class="action-btn btn-danger" matTooltip="Anular movimiento" (click)="abrirAnularMovimiento(m)" [disabled]="!canStockAjustar()">
+                <div class="row-actions">
+                  <button class="action-btn" matTooltip="Ver detalle" (click)="abrirDetalleMovimiento(m)"><mat-icon>visibility</mat-icon></button>
+                  <button *ngIf="!m.anulado && !isVentaMovimiento(m) && !esTransferenciaMovimiento(m) && !esConversionMovimiento(m)" class="action-btn btn-danger" matTooltip="Anular movimiento" (click)="abrirAnularMovimiento(m)" [disabled]="!canStockAjustar()">
                     <mat-icon>cancel</mat-icon>
                   </button>
                 </div>
@@ -727,6 +773,9 @@
                 </span>
                 <span *ngIf="!m.anulado && esTransferenciaMovimiento(m)" class="venta-tag" matTooltip="Movimiento de transferencia. Para anular, usa 'Anular transferencia' en Operaciones (revierte ambos almacenes).">
                   <mat-icon>sync_alt</mat-icon>
+                </span>
+                <span *ngIf="!m.anulado && esConversionMovimiento(m)" class="venta-tag" matTooltip="Movimiento de una conversión. Para anular, usa el historial de Operaciones y revierte ambos productos.">
+                  <mat-icon>autorenew</mat-icon>
                 </span>
                 <span *ngIf="m.anulado" class="text-muted text-sm" matTooltip="{{ m.anulado_motivo }}">
                   {{ m.anulado_en | date:'dd/MM/yy' }}
@@ -810,10 +859,22 @@
               </div>
               <div class="form-group">
                 <label>Categoría <button type="button" class="link-btn" (click)="abrirNuevaCategoria()">+ Nueva</button></label>
-                <select class="form-input" [ngModel]="productoForm.categoria_id" (ngModelChange)="onProductoCategoriaChange($event)">
-                  <option value="">Sin categoría</option>
-                   <option *ngFor="let c of categorias()" [value]="c.id">{{ categoriaLabel(c) }}</option>
-                </select>
+                <div class="category-search" (focusout)="cerrarSugerenciasCategoriaProducto()">
+                  <input class="form-input" type="text" [ngModel]="categoriaProductoBusqueda"
+                    (ngModelChange)="buscarCategoriaProducto($event)"
+                    (focus)="mostrarSugerenciasCategoriaProducto = true"
+                    (keydown.escape)="mostrarSugerenciasCategoriaProducto = false"
+                    role="combobox" aria-autocomplete="list" [attr.aria-expanded]="mostrarSugerenciasCategoriaProducto"
+                    placeholder="Escribe para buscar una categoría" autocomplete="off">
+                  <div class="category-search-options" *ngIf="mostrarSugerenciasCategoriaProducto">
+                    <button type="button" class="category-search-option muted" (mousedown)="$event.preventDefault()" (click)="seleccionarCategoriaProducto(null)">Sin categoría</button>
+                    <button type="button" class="category-search-option" *ngFor="let c of categoriasProductoFiltradas()"
+                      (mousedown)="$event.preventDefault()" (click)="seleccionarCategoriaProducto(c)">
+                      {{ categoriaLabel(c) }}
+                    </button>
+                    <div class="category-search-empty" *ngIf="categoriasProductoFiltradas().length === 0">No hay coincidencias</div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="form-group full">
@@ -2377,10 +2438,22 @@
       </div>
       <div class="form-group full">
         <label>Categoría principal</label>
-        <select class="form-input" [(ngModel)]="newCatPadreId">
-          <option value="">Sin padre, categoría principal</option>
-          <option *ngFor="let c of categoriasRaiz(editandoCategoria()?.id)" [value]="c.id">{{ c.nombre }}</option>
-        </select>
+        <div class="category-search" (focusout)="cerrarSugerenciasPadreCategoria()">
+          <input class="form-input" type="text" [ngModel]="categoriaPadreBusqueda"
+            (ngModelChange)="buscarCategoriaPadre($event)"
+            (focus)="mostrarSugerenciasPadreCategoria = true"
+            (keydown.escape)="mostrarSugerenciasPadreCategoria = false"
+            role="combobox" aria-autocomplete="list" [attr.aria-expanded]="mostrarSugerenciasPadreCategoria"
+            placeholder="Escribe para buscar categoría principal" autocomplete="off">
+          <div class="category-search-options" *ngIf="mostrarSugerenciasPadreCategoria">
+            <button type="button" class="category-search-option muted" (mousedown)="$event.preventDefault()" (click)="seleccionarCategoriaPadre(null)">Sin padre, categoría principal</button>
+            <button type="button" class="category-search-option" *ngFor="let c of categoriasPadreFiltradas()"
+              (mousedown)="$event.preventDefault()" (click)="seleccionarCategoriaPadre(c)">
+              {{ c.nombre }}
+            </button>
+            <div class="category-search-empty" *ngIf="categoriasPadreFiltradas().length === 0">No hay coincidencias</div>
+          </div>
+        </div>
         <small class="form-hint">Solo se permite un nivel de subcategoría.</small>
       </div>
       <div class="category-rule-card">
@@ -2447,6 +2520,33 @@
   </div>
 </div>
 
+
+<!-- MODAL: Detalle de Movimiento -->
+<div class="modal-overlay" *ngIf="movimientoDetalle() as m" (click)="cerrarDetalleMovimiento()">
+  <div class="modal-box modal-sm" (click)="$event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title"><mat-icon>fact_check</mat-icon> Detalle del movimiento</div>
+      <button class="modal-close" (click)="cerrarDetalleMovimiento()"><mat-icon>close</mat-icon></button>
+    </div>
+    <div class="modal-body">
+      <div class="info-box">
+        <div><strong>Operación:</strong> {{ m.numero_operacion || '—' }}</div>
+        <div><strong>Usuario:</strong> {{ m.usuario_nombre || '—' }}</div>
+        <div><strong>Proveedor:</strong> {{ m.proveedor_nombre || '—' }}</div>
+        <div><strong>Almacén:</strong> {{ m.almacen_nombre || getAlmacenNombre(m.almacen_id) }}</div>
+        <div><strong>Sucursal:</strong> {{ m.sucursal_nombre || '—' }}</div>
+        <div><strong>Stock:</strong> {{ m.stock_antes ?? '—' }} → {{ m.stock_despues ?? '—' }}</div>
+        <div *ngIf="m.anulado"><strong>Anulado por:</strong> {{ m.anulado_por_nombre || '—' }} · {{ m.anulado_en | date:'dd/MM/yy HH:mm' }}</div>
+        <div *ngIf="m.anulado"><strong>Motivo:</strong> {{ m.anulado_motivo || '—' }}</div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" *ngIf="m.venta_id" (click)="irAVentaMovimiento(m)"><mat-icon>shopping_cart</mat-icon> Ver venta</button>
+      <button class="btn-secondary" *ngIf="!m.venta_id && m.operacion_id" (click)="irAOperacionMovimiento()"><mat-icon>swap_horiz</mat-icon> Ver operaciones</button>
+      <button class="btn-primary" (click)="cerrarDetalleMovimiento()">Cerrar</button>
+    </div>
+  </div>
+</div>
 
 <!-- MODAL: Anular Movimiento -->
 <div class="modal-overlay" *ngIf="showModalAnularMov()" (click)="showModalAnularMov.set(false)">

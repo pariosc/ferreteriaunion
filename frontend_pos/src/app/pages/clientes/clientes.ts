@@ -18,6 +18,7 @@ import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { LiveRefreshService } from '../../services/live-refresh.service';
 import { Subscription } from 'rxjs';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 @Component({
   selector: 'app-clientes',
@@ -277,6 +278,9 @@ export class Clientes implements OnInit, OnDestroy {
   }
 
   ngOnInit() {
+    this.dataSource.filterPredicate = (cliente, filter) => coincideTodosLosTerminos(filter, [
+      cliente.nombre_completo, cliente.nit, cliente.telefono,
+    ]);
     this.loadClientes();
     this.liveSub = this.liveRefresh.register({
       events: ['cliente_creado', 'cliente_actualizado', 'cliente_estado_actualizado', 'cliente_eliminado'],
@@ -302,7 +306,7 @@ export class Clientes implements OnInit, OnDestroy {
 
   applyFilter(event: Event) {
     const filterValue = (event.target as HTMLInputElement).value;
-    this.dataSource.filter = filterValue.trim().toLowerCase();
+    this.dataSource.filter = normalizarTexto(filterValue.trim());
   }
 
   openDialog(cliente?: Cliente) {

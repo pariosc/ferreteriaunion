@@ -11,7 +11,9 @@
           "/manifest.webmanifest",
           "/icon-192x192.png",
           "/icon-512x512.png",
-          "/*.css"
+          "/*.css",
+          "/**/*.woff",
+          "/**/*.woff2"
         ]
       }
     },

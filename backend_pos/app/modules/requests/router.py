@@ -9,6 +9,7 @@ from app.core.deps import get_current_user
 from app.core.scope import assert_cuenta_admin_access, is_admin, is_superadmin, require_user_cuenta_admin
 from app.core.timezone import utc_now, utc_to_local_iso
 from app.core.websocket_manager import manager
+from app.core.search import contains_all_terms_without_accents
 from app.modules.auth.models import Usuario
 from app.modules.inventory.models import Sucursal
 from app.modules.requests import models, schemas
@@ -93,12 +94,9 @@ def listar_solicitudes(
     if referencia_id:
         query = query.filter(models.Solicitud.referencia_id == referencia_id)
     if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(
-            (models.Solicitud.titulo.ilike(term)) |
-            (models.Solicitud.descripcion.ilike(term)) |
-            (models.Solicitud.referencia_label.ilike(term))
-        )
+        query = query.filter(contains_all_terms_without_accents([
+            models.Solicitud.titulo, models.Solicitud.descripcion, models.Solicitud.referencia_label,
+        ], q))
     total = query.count()
     rows = query.order_by(models.Solicitud.creado_en.desc()).offset(skip).limit(min(limit, 200)).all()
     return schemas.SolicitudesListResponse(solicitudes=[_to_response(db, row) for row in rows], total=total)

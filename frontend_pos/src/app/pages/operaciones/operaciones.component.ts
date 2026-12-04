@@ -19,6 +19,7 @@ import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { InputDialog } from '../../components/shared/input-dialog/input-dialog';
 import { parsePurchaseEntryRows, PurchaseEntryImportIssue } from '../../utils/purchase-entry-import';
+import { coincideTodosLosTerminos, normalizarTexto, puntajeRelevanciaBusqueda } from '../../utils/normalizar-texto';
 // entradas agrupadas usan /movimientos/entradas-bulk
 
 interface ItemOperacion {
@@ -32,6 +33,7 @@ interface ItemOperacion {
   cantidad: number;
   precio_compra: number;
   precio_venta: number;
+  precio_venta_minimo?: number | null;
   stock_actual?: number;
   controlar_stock?: boolean;
   equivalencia_litros?: number;
@@ -70,10 +72,19 @@ export class Operaciones implements OnDestroy {
   }
 
   private productoMatchesSearch(producto: Producto, q: string): boolean {
-    return (producto.codigo || '').toLowerCase().includes(q) ||
-      (producto.codigo_barras || '').toLowerCase().includes(q) ||
-      (producto.presentaciones || []).some(p => (p.codigo_barras || '').toLowerCase().includes(q)) ||
-      (producto.nombre || '').toLowerCase().includes(q);
+    return coincideTodosLosTerminos(q, this.camposBusquedaProducto(producto));
+  }
+
+  private camposBusquedaProducto(producto: Producto): (string | null | undefined)[] {
+    return [producto.codigo, producto.codigo_barras, producto.nombre,
+      ...(producto.presentaciones || []).flatMap(p => [p.nombre, p.codigo_barras || ''])];
+  }
+
+  private puntajeProducto(producto: Producto, q: string): number {
+    return puntajeRelevanciaBusqueda(q, [
+      [producto.codigo, producto.codigo_barras, ...(producto.presentaciones || []).map(p => p.codigo_barras || '')],
+      [producto.nombre, ...(producto.presentaciones || []).map(p => p.nombre)],
+    ]);
   }
 
   private productoMatchesExactCode(producto: Producto, q: string): boolean {
@@ -100,6 +111,7 @@ export class Operaciones implements OnDestroy {
   canVerEntradas(): boolean { return this.authService.canAccess(['operaciones']); }
   canVerSalidas(): boolean { return this.canOperarStock(); }
   canVerTransferencias(): boolean { return this.canOperarStock(); }
+  canVerConversiones(): boolean { return this.canOperarStock(); }
   canVerHistorial(): boolean { return this.authService.canAccess(['operaciones']); }
   canRevisarSolicitudes(): boolean { return this.authService.canModuleAction('operaciones', 'stock_ajustar'); }
 
@@ -116,11 +128,13 @@ export class Operaciones implements OnDestroy {
 
     effect(() => {
       this.filterPersistence.save('operaciones', {
+        activeTabVersion: 2,
         activeTab: this.activeTab(),
         entradaAlmacen: this.entradaAlmacen(),
         entradaProveedor: this.entradaProveedor(),
         salidaAlmacen: this.salidaAlmacen(),
         filtroHistTipo: this.filtroHistTipo(),
+        filtroHistEstado: this.filtroHistEstado(),
         historialBusqueda: this.historialBusqueda(),
         historialOrdenar: this.historialOrdenar(),
         historialOrdenDir: this.historialOrdenDir(),
@@ -163,11 +177,13 @@ export class Operaciones implements OnDestroy {
   private restoreFilters() {
     const saved = this.filterPersistence.restore('operaciones');
     if (!saved) return;
-    this.activeTab.set(saved['activeTab'] ?? 0);
+    const savedTab = Number(saved['activeTab'] ?? 0);
+    this.activeTab.set(saved['activeTabVersion'] ? savedTab : (savedTab === 3 ? 4 : savedTab));
     if (saved['entradaAlmacen']) this.entradaAlmacen.set(saved['entradaAlmacen']);
     if (saved['entradaProveedor']) this.entradaProveedor.set(saved['entradaProveedor']);
     if (saved['salidaAlmacen']) this.salidaAlmacen.set(saved['salidaAlmacen']);
     if (saved['filtroHistTipo']) this.filtroHistTipo.set(saved['filtroHistTipo']);
+    if (saved['filtroHistEstado']) this.filtroHistEstado.set(saved['filtroHistEstado']);
     if (saved['historialBusqueda']) this.historialBusqueda.set(saved['historialBusqueda']);
     if (saved['historialOrdenar']) this.historialOrdenar.set(saved['historialOrdenar']);
     if (saved['historialOrdenDir']) this.historialOrdenDir.set(saved['historialOrdenDir']);
@@ -179,6 +195,7 @@ export class Operaciones implements OnDestroy {
   stockPorAlmacen = signal<any[]>([]);
 
   private ultimaSeleccionSugerencia = { key: '', time: 0 };
+  private ultimaBusquedaEntrada = '';
 
   activeTab = signal(0);
 
@@ -186,6 +203,7 @@ export class Operaciones implements OnDestroy {
   buscarCodigo = signal('');
   sugerencias = signal<Producto[]>([]);
   mostrarSugerencias = signal(false);
+  seleccionProductosEntrada = signal<string[]>([]);
   mensajeAgregarProducto = signal('');
 
   // Entrada
@@ -211,6 +229,20 @@ export class Operaciones implements OnDestroy {
   tfNota = signal<string>('');
   tfItems = signal<ItemOperacion[]>([]);
 
+  conversionAlmacen = signal('');
+  conversionOrigenId = signal('');
+  conversionResultadoId = signal('');
+  conversionCantidadOrigen = signal<number | null>(null);
+  conversionCantidadResultado = signal<number | null>(null);
+  conversionNota = signal('');
+  conversionActualizarPrecios = signal(false);
+  conversionPrecioVenta = signal<number | null>(null);
+  conversionPrecioMinimo = signal<number | null>(null);
+  conversionOrigenBusqueda = signal('');
+  conversionResultadoBusqueda = signal('');
+  mostrarConversionOrigen = signal(false);
+  mostrarConversionResultado = signal(false);
+
   loading = signal(false);
   historialAbierto = signal<number | null>(null);
   showModalDetalleHist = signal(false);
@@ -220,21 +252,25 @@ export class Operaciones implements OnDestroy {
   operacionBorradorCargadoId = signal<string | null>(null);
   solicitudesAbiertas = signal(false);
   operacionesHistFiltradas = computed(() => {
-    const q = this.historialBusqueda().toLowerCase().trim();
+    const q = normalizarTexto(this.historialBusqueda().trim());
     const tipo = this.filtroHistTipo();
+    const estado = this.filtroHistEstado();
     const ordenarPor = this.historialOrdenar();
     const dir = this.historialOrdenDir();
-    let data = this.operacionesHist().filter(op => !tipo || op.tipo_operacion === tipo);
+    let data = this.operacionesHist().filter(op =>
+      (!tipo || op.tipo_operacion === tipo) &&
+      (estado === 'todos' || (estado === 'anulados' ? op.anulado : !op.anulado))
+    );
     if (q) {
       data = data.filter(op => {
         const nombres = op.detalles.map((d: any) => {
           const p = this.productos().find(pr => pr.id === d.producto_id);
           return p ? `${p.nombre} ${p.codigo || ''} ${p.codigo_barras || ''}` : '';
         }).join(' ');
-        return (op.numero_operacion || '').toLowerCase().includes(q) ||
-          (op.nota || '').toLowerCase().includes(q) ||
-          (op.proveedor_nombre || '').toLowerCase().includes(q) ||
-          nombres.toLowerCase().includes(q);
+        return coincideTodosLosTerminos(q, [
+          op.numero_operacion, op.nota, op.proveedor_nombre, op.usuario_nombre,
+          op.editado_por_nombre, op.anulado_por_nombre, op.anulado_motivo, nombres,
+        ]);
       });
     }
     data.sort((a, b) => {
@@ -259,6 +295,7 @@ export class Operaciones implements OnDestroy {
   historialOrdenar = signal<'fecha' | 'numero' | 'nota'>('fecha');
   historialOrdenDir = signal<'asc' | 'desc'>('desc');
   filtroHistTipo = signal('');
+  filtroHistEstado = signal<'todos' | 'vigentes' | 'anulados'>('todos');
   filtroHistTipoValue = '';
   historialFechaInicio = signal<Date>(new Date());
   historialFechaFin = signal<Date>(new Date());
@@ -292,7 +329,8 @@ export class Operaciones implements OnDestroy {
     if (this.canVerEntradas()) this.activeTab.set(0);
     else if (this.canVerSalidas()) this.activeTab.set(1);
     else if (this.canVerTransferencias()) this.activeTab.set(2);
-    else if (this.canVerHistorial()) this.activeTab.set(3);
+    else if (this.canVerConversiones()) this.activeTab.set(3);
+    else if (this.canVerHistorial()) this.activeTab.set(4);
     this.loadData();
   }
 
@@ -430,6 +468,7 @@ export class Operaciones implements OnDestroy {
         cantidad: fila.cantidad,
         precio_compra: fila.precioCompra,
         precio_venta: Number(fila.producto.precio_venta) || 0,
+        precio_venta_minimo: fila.producto.precio_venta_minimo == null ? null : Number(fila.producto.precio_venta_minimo),
         stock_actual: 0,
         controlar_stock: fila.producto.controlar_stock,
       } satisfies ItemOperacion));
@@ -480,6 +519,7 @@ export class Operaciones implements OnDestroy {
       else if (tab === 2) this.tfItems.set([]);
       else {
         this.entradaItems.set([]);
+        this.seleccionProductosEntrada.set([]);
         this.entradaImportacionResultado.set(null);
       }
       this.operacionBorradorCargadoId.set(null);
@@ -567,6 +607,7 @@ export class Operaciones implements OnDestroy {
       cantidad: Number(item.cantidad) || 1,
       precio_compra: Number(item.precio_compra) || 0,
       precio_venta: Number(item.precio_venta) || 0,
+      precio_venta_minimo: item.precio_venta_minimo == null ? null : Number(item.precio_venta_minimo),
       presentacion_id: item.presentacion_id || null,
       presentacion_nombre: item.presentacion_nombre || '',
       factor_unidad_base: Number(item.factor_unidad_base) || 1,
@@ -682,13 +723,20 @@ export class Operaciones implements OnDestroy {
 
   onBuscarInput(tab: number) {
     const texto = this.buscarCodigo().trim().toLowerCase();
+    if (tab === 0 && texto !== this.ultimaBusquedaEntrada) {
+      this.ultimaBusquedaEntrada = texto;
+      this.seleccionProductosEntrada.set([]);
+    }
     if (texto.length < 2) {
       this.sugerencias.set([]);
       this.mostrarSugerencias.set(false);
       return;
     }
 
-    const prods = this.productosParaOperacion(tab).filter(p => this.productoMatchesSearch(p, texto)).slice(0, 8);
+    const coincidencias = this.productosParaOperacion(tab)
+      .filter(p => this.productoMatchesSearch(p, texto))
+      .sort((a, b) => this.puntajeProducto(a, texto) - this.puntajeProducto(b, texto));
+    const prods = tab === 0 ? coincidencias : coincidencias.slice(0, 8);
 
     this.sugerencias.set(prods);
     this.mostrarSugerencias.set(prods.length > 0);
@@ -817,6 +865,7 @@ export class Operaciones implements OnDestroy {
         cantidad: 1,
         precio_compra: Number(producto.precio_compra) || 0,
         precio_venta: Number(producto.precio_venta) || 0,
+        precio_venta_minimo: producto.precio_venta_minimo == null ? null : Number(producto.precio_venta_minimo),
         stock_actual: stockActual,
         controlar_stock: producto.controlar_stock,
         equivalencia_litros: Number(producto.equivalencia_litros) || 0,
@@ -855,6 +904,199 @@ export class Operaciones implements OnDestroy {
   presentacionCompraDefault(producto: Producto): any {
     const presentaciones = ((producto as any).presentaciones || []).filter((pres: any) => pres.esta_activo !== false && pres.permite_compra !== false);
     return presentaciones.find((pres: any) => pres.es_base) || presentaciones[0] || null;
+  }
+
+  productosConversionFiltrados(tipo: 'origen' | 'resultado'): Producto[] {
+    const q = normalizarTexto(tipo === 'origen' ? this.conversionOrigenBusqueda() : this.conversionResultadoBusqueda()).trim();
+    if (q.length < 2) return [];
+    return this.productos()
+      .filter(p => p.esta_activo !== false && p.controlar_stock !== false && this.productoMatchesSearch(p, q))
+      .sort((a, b) => this.puntajeProducto(a, q) - this.puntajeProducto(b, q))
+      .slice(0, 8);
+  }
+
+  buscarProductoConversion(tipo: 'origen' | 'resultado', texto: string) {
+    if (tipo === 'origen') {
+      this.conversionOrigenBusqueda.set(texto);
+      this.conversionOrigenId.set('');
+      this.mostrarConversionOrigen.set(true);
+    } else {
+      this.conversionResultadoBusqueda.set(texto);
+      this.conversionResultadoId.set('');
+      this.mostrarConversionResultado.set(true);
+    }
+  }
+
+  seleccionarProductoConversion(tipo: 'origen' | 'resultado', producto: Producto) {
+    if (tipo === 'origen') {
+      this.conversionOrigenId.set(producto.id);
+      this.conversionOrigenBusqueda.set(`${producto.codigo} · ${producto.nombre}`);
+      this.mostrarConversionOrigen.set(false);
+    } else {
+      this.conversionResultadoId.set(producto.id);
+      this.conversionResultadoBusqueda.set(`${producto.codigo} · ${producto.nombre}`);
+      this.mostrarConversionResultado.set(false);
+      this.conversionPrecioVenta.set(null);
+      this.conversionPrecioMinimo.set(null);
+    }
+  }
+
+  cerrarBuscadorConversion(tipo: 'origen' | 'resultado') {
+    setTimeout(() => {
+      if (tipo === 'origen') this.mostrarConversionOrigen.set(false);
+      else this.mostrarConversionResultado.set(false);
+    }, 120);
+  }
+
+  async procesarConversion() {
+    const almacenId = this.conversionAlmacen();
+    const origenId = this.conversionOrigenId();
+    const resultadoId = this.conversionResultadoId();
+    const cantidadOrigen = Number(this.conversionCantidadOrigen());
+    const cantidadResultado = Number(this.conversionCantidadResultado());
+    if (!almacenId || !origenId || !resultadoId || !Number.isFinite(cantidadOrigen) || cantidadOrigen <= 0 || !Number.isFinite(cantidadResultado) || cantidadResultado <= 0) {
+      this.toast('Complete almacén, productos y cantidades de la conversión', 'error');
+      return;
+    }
+    if (origenId === resultadoId) {
+      this.toast('Seleccione dos productos distintos', 'error');
+      return;
+    }
+    if (cantidadOrigen > this.getStock(origenId, almacenId)) {
+      this.toast('La cantidad de origen supera el stock disponible mostrado', 'error');
+      return;
+    }
+    if (this.conversionActualizarPrecios() && (this.conversionPrecioVenta() == null || Number(this.conversionPrecioVenta()) <= 0)) {
+      this.toast('Ingrese un precio de venta válido o desactive actualizar precios', 'error');
+      return;
+    }
+    this.loading.set(true);
+    this.inventarioService.registrarConversion({
+      almacen_id: almacenId,
+      producto_origen_id: origenId,
+      cantidad_origen: cantidadOrigen,
+      producto_resultado_id: resultadoId,
+      cantidad_resultado: cantidadResultado,
+      nota: this.conversionNota().trim() || undefined,
+      actualizar_precios: this.conversionActualizarPrecios(),
+      ...(this.conversionActualizarPrecios() ? {
+        precio_venta: Number(this.conversionPrecioVenta()),
+        precio_minimo: this.conversionPrecioMinimo(),
+      } : {}),
+    }).subscribe({
+      next: result => {
+        this.loading.set(false);
+        this.toast(`Conversión ${result.numero_operacion} registrada. Costo resultante aprox. Bs ${Number(result.costo_unitario_resultado).toFixed(2)} por unidad.`, 'success');
+        this.limpiarConversion();
+        this.loadHistorial();
+        this.loadData();
+      },
+      error: err => {
+        this.loading.set(false);
+        this.toast(getErrorMessage(err, 'Error al procesar conversión'), 'error');
+      },
+    });
+  }
+
+  limpiarConversion() {
+    this.conversionOrigenId.set('');
+    this.conversionResultadoId.set('');
+    this.conversionOrigenBusqueda.set('');
+    this.conversionResultadoBusqueda.set('');
+    this.conversionCantidadOrigen.set(null);
+    this.conversionCantidadResultado.set(null);
+    this.conversionNota.set('');
+    this.conversionActualizarPrecios.set(false);
+    this.conversionPrecioVenta.set(null);
+    this.conversionPrecioMinimo.set(null);
+  }
+
+  productoEntradaSeleccionado(productoId: string): boolean {
+    return this.seleccionProductosEntrada().includes(productoId);
+  }
+
+  entradaTieneProducto(producto: Producto): boolean {
+    const presentacionId = this.presentacionCompraDefault(producto)?.id || null;
+    return this.entradaItems().some(item =>
+      item.producto_id === producto.id && (item.presentacion_id || null) === presentacionId
+    );
+  }
+
+  productosEntradaSeleccionables(): Producto[] {
+    return this.sugerencias().filter(producto =>
+      producto.controlar_stock !== false && !this.entradaTieneProducto(producto)
+    );
+  }
+
+  productosEntradaSeleccionados(): Producto[] {
+    const ids = new Set(this.seleccionProductosEntrada());
+    return this.productos().filter(producto => ids.has(producto.id)
+      && producto.esta_activo !== false
+      && producto.controlar_stock !== false
+      && !this.entradaTieneProducto(producto));
+  }
+
+  todosResultadosEntradaSeleccionados(): boolean {
+    const disponibles = this.productosEntradaSeleccionables();
+    return disponibles.length > 0 && disponibles.every(producto => this.productoEntradaSeleccionado(producto.id));
+  }
+
+  toggleProductoEntrada(productoId: string, seleccionado: boolean) {
+    const producto = this.productos().find(item => item.id === productoId);
+    if (!producto || producto.controlar_stock === false || this.entradaTieneProducto(producto)) return;
+    this.seleccionProductosEntrada.update(actuales => {
+      const ids = new Set(actuales);
+      if (seleccionado) ids.add(productoId);
+      else ids.delete(productoId);
+      return [...ids];
+    });
+  }
+
+  toggleSeleccionTodosResultadosEntrada(event: Event) {
+    event.preventDefault();
+    event.stopPropagation();
+    const disponibles = this.productosEntradaSeleccionables();
+    const todosSeleccionados = disponibles.length > 0
+      && disponibles.every(producto => this.productoEntradaSeleccionado(producto.id));
+    this.seleccionProductosEntrada.update(actuales => {
+      const ids = new Set(actuales);
+      for (const producto of disponibles) {
+        if (todosSeleccionados) ids.delete(producto.id);
+        else ids.add(producto.id);
+      }
+      return [...ids];
+    });
+  }
+
+  cargarProductosSeleccionadosEntrada() {
+    const productos = this.productosEntradaSeleccionados();
+    if (productos.length === 0) return;
+    if (this.canOperarStock() && !this.entradaAlmacen()) {
+      this.mensajeAgregarProducto.set('Seleccione un almacén destino primero.');
+      this.toast('Seleccione un almacén primero', 'error');
+      return;
+    }
+
+    const proveedoresAsignados = new Set(productos.map(producto => producto.proveedor_id).filter(Boolean));
+    if (!this.entradaProveedor() && proveedoresAsignados.size > 1) {
+      this.mensajeAgregarProducto.set('Seleccione el proveedor de esta compra antes de cargar productos de proveedores distintos.');
+      this.toast('Seleccione el proveedor de esta compra antes de cargar los productos', 'error');
+      return;
+    }
+
+    let agregados = 0;
+    for (const producto of productos) {
+      if (this.agregarProductoALista(producto, 0)) agregados++;
+    }
+    if (agregados > 0) {
+      this.seleccionProductosEntrada.set([]);
+      this.buscarCodigo.set('');
+      this.ultimaBusquedaEntrada = '';
+      this.sugerencias.set([]);
+      this.mostrarSugerencias.set(false);
+      this.mensajeAgregarProducto.set('');
+      this.toast(`${agregados} producto(s) cargados a la compra`);
+    }
   }
 
   presentacionesTraslado(productoId: string) {
@@ -896,8 +1138,12 @@ export class Operaciones implements OnDestroy {
     return factor > 0 ? Number((Number(item.precio_compra || 0) / factor).toFixed(6)) : 0;
   }
 
-  cerrarSugerencias() {
-    setTimeout(() => this.mostrarSugerencias.set(false), 350);
+  cerrarSugerencias(tab?: number) {
+    setTimeout(() => {
+      const activo = document.activeElement;
+      if (tab === 0 && activo instanceof HTMLElement && activo.closest('.sugerencias-dropdown')) return;
+      this.mostrarSugerencias.set(false);
+    }, 350);
   }
 
   buscarYAgregar(tab: number) {
@@ -909,7 +1155,7 @@ export class Operaciones implements OnDestroy {
     const producto =
       this.productosParaOperacion(tab).find(p => this.productoMatchesExactCode(p, codigo)) ||
       this.sugerencias()[0] ||
-      this.productosParaOperacion(tab).find(p => (p.nombre || '').toLowerCase().includes(codigo));
+      this.productosParaOperacion(tab).find(p => this.productoMatchesSearch(p, codigo));
 
     if (!producto) {
       this.toast('Producto no encontrado', 'error');
@@ -953,13 +1199,15 @@ export class Operaciones implements OnDestroy {
     }
   }
 
-  actualizarPrecio(tab: number, itemId: string, tipo: 'compra' | 'venta', valor: number) {
+  actualizarPrecio(tab: number, itemId: string, tipo: 'compra' | 'venta' | 'minimo', valor: number | null) {
     switch (tab) {
       case 0:
         if (tipo === 'compra') {
-          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_compra: valor } : i));
+          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_compra: Number(valor || 0) } : i));
+        } else if (tipo === 'venta') {
+          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_venta: Number(valor || 0) } : i));
         } else {
-          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_venta: valor } : i));
+          this.entradaItems.update(items => items.map(i => i.id === itemId ? { ...i, precio_venta_minimo: valor } : i));
         }
         break;
     }
@@ -1017,6 +1265,20 @@ export class Operaciones implements OnDestroy {
       return;
     }
 
+    if (this.entradaActualizarPrecios()) {
+      const precioInvalido = this.entradaItems().find(item =>
+        item.precio_venta_minimo != null && (
+          !Number.isFinite(Number(item.precio_venta_minimo))
+          || Number(item.precio_venta_minimo) < 0
+          || Number(item.precio_venta_minimo) > Number(item.precio_venta)
+        ),
+      );
+      if (precioInvalido) {
+        this.toast(`El precio mínimo de "${precioInvalido.nombre}" debe ser igual o menor al precio de venta`, 'error');
+        return;
+      }
+    }
+
     this.loading.set(true);
 
     const notaBulk = [this.entradaFactura(), this.entradaObservacion()].filter(Boolean).join(' | ') || undefined;
@@ -1031,6 +1293,7 @@ export class Operaciones implements OnDestroy {
         cantidad_presentacion: item.cantidad,
         precio_compra: item.precio_compra,
         precio_venta: item.precio_venta,
+        precio_venta_minimo: this.entradaActualizarPrecios() ? item.precio_venta_minimo ?? null : undefined,
         actualizar_precios: this.entradaActualizarPrecios(),
         crear_lote: true,
         nota: notaBulk
@@ -1173,6 +1436,7 @@ export class Operaciones implements OnDestroy {
     this.entradaProveedor.set('');
     this.entradaFactura.set('');
     this.entradaItems.set([]);
+    this.seleccionProductosEntrada.set([]);
     this.entradaActualizarPrecios.set(false);
     this.entradaObservacion.set('');
     this.entradaImportacionResultado.set(null);
@@ -1363,11 +1627,11 @@ export class Operaciones implements OnDestroy {
   }
 
   puedeEditarOperacion(op: OperacionAgrupada): boolean {
-    return !this.isVentaOperacion(op) && !this.isDevolucionOperacion(op);
+    return !op.anulado && op.tipo !== 'conversion' && !this.isVentaOperacion(op) && !this.isDevolucionOperacion(op);
   }
 
   puedeAnularOperacion(op: OperacionAgrupada): boolean {
-    return this.puedeEditarOperacion(op) && !op.anulado;
+    return !op.anulado && !this.isVentaOperacion(op) && !this.isDevolucionOperacion(op);
   }
 
   abrirAnularHistorial(op: OperacionAgrupada) {
@@ -1438,7 +1702,8 @@ export class Operaciones implements OnDestroy {
   buscarProductoEditar() {
     const q = this.editarBusqueda.toLowerCase().trim();
     if (!q) return [];
-    return this.productos().filter(p => p.esta_activo !== false && this.productoMatchesSearch(p, q)).slice(0, 5);
+    return this.productos().filter(p => p.esta_activo !== false && this.productoMatchesSearch(p, q))
+      .sort((a, b) => this.puntajeProducto(a, q) - this.puntajeProducto(b, q)).slice(0, 5);
   }
 
   agregarProductoEditar(producto: any) {
@@ -1479,13 +1744,14 @@ export class Operaciones implements OnDestroy {
   }
 
   exportarHistorialExcel() {
-    const ops = this.operacionesHist();
+    const ops = this.operacionesHistFiltradas();
     if (ops.length === 0) { this.toast('No hay datos para exportar', 'error'); return; }
     const header: DocHeader = {
       title: 'Historial de Operaciones',
       subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
+        { label: 'Estado', value: this.filtroHistEstado() },
       ]
     }
     const columns = [
@@ -1494,6 +1760,9 @@ export class Operaciones implements OnDestroy {
       { key: 'fecha', header: 'Fecha' },
       { key: 'items', header: 'Cant. Items' },
       { key: 'total', header: 'Total' },
+      { key: 'usuario', header: 'Usuario' },
+      { key: 'estado', header: 'Estado' },
+      { key: 'auditoria', header: 'Auditoría' },
       { key: 'nota', header: 'Nota' },
     ]
     const data = ops.map(op => ({
@@ -1502,6 +1771,11 @@ export class Operaciones implements OnDestroy {
       fecha: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       items: op.cantidad_total,
       total: op.total ? `Bs ${Number(op.total).toFixed(2)}` : '-',
+      usuario: op.usuario_nombre || '-',
+      estado: op.anulado ? 'Anulada' : 'Vigente',
+      auditoria: op.anulado
+        ? `Anuló: ${op.anulado_por_nombre || '-'} · ${op.anulado_motivo || '-'}`
+        : (op.editado_por_nombre ? `Editó: ${op.editado_por_nombre}` : '-'),
       nota: op.nota || '-',
     }))
     this.reportingService.generarExcel(header, columns, data, `historial_operaciones_${this.formatDate(new Date())}.xlsx`)
@@ -1515,6 +1789,7 @@ export class Operaciones implements OnDestroy {
       subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
+        { label: 'Estado', value: this.filtroHistEstado() },
       ]
     };
     const columns = [
@@ -1523,6 +1798,8 @@ export class Operaciones implements OnDestroy {
       { header: 'Fecha', width: 38 },
       { header: 'Items', width: 20 },
       { header: 'Total', width: 24 },
+      { header: 'Usuario', width: 32 },
+      { header: 'Estado', width: 20 },
       { header: 'Nota', width: 48 },
     ];
     const data = ops.map(op => ({
@@ -1531,19 +1808,22 @@ export class Operaciones implements OnDestroy {
       fecha: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       items: String(op.cantidad_total),
       total: op.total ? `Bs ${Number(op.total).toFixed(2)}` : '-',
+      usuario: op.usuario_nombre || '-',
+      estado: op.anulado ? 'Anulada' : (op.editado_por_nombre ? 'Editada' : 'Vigente'),
       nota: (op.nota || '-').substring(0, 30),
     }));
     this.reportingService.generarPdf(header, columns, data, `historial_operaciones_${this.formatDate(new Date())}.pdf`);
   }
 
   imprimirHistorial() {
-    const ops = this.operacionesHist();
+    const ops = this.operacionesHistFiltradas();
     if (ops.length === 0) { this.toast('No hay operaciones para imprimir', 'error'); return; }
     const header: DocHeader = {
       title: 'Historial de Operaciones',
       subtitle: 'Ferretería Unión — Inventario',
       filters: [
         { label: 'Tipo', value: this.filtroHistTipo() || 'Todos' },
+        { label: 'Estado', value: this.filtroHistEstado() },
       ]
     };
     const columns = [
@@ -1552,6 +1832,8 @@ export class Operaciones implements OnDestroy {
       { header: 'Fecha', width: 38 },
       { header: 'Items', width: 20 },
       { header: 'Total', width: 24 },
+      { header: 'Usuario', width: 32 },
+      { header: 'Estado', width: 20 },
       { header: 'Nota', width: 48 },
     ];
     const data = ops.map(op => ({
@@ -1560,6 +1842,8 @@ export class Operaciones implements OnDestroy {
       fecha: new Date(op.fecha).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }),
       items: String(op.cantidad_total),
       total: op.total ? `Bs ${Number(op.total).toFixed(2)}` : '-',
+      usuario: op.usuario_nombre || '-',
+      estado: op.anulado ? 'Anulada' : (op.editado_por_nombre ? 'Editada' : 'Vigente'),
       nota: (op.nota || '-').substring(0, 30),
     }));
     this.reportingService.imprimirPdf(header, columns, data, `historial_operaciones_${this.formatDate(new Date())}.pdf`);
@@ -1567,7 +1851,7 @@ export class Operaciones implements OnDestroy {
 
 imprimirOperacion(op: OperacionAgrupada) {
     const subtotal = op.detalles.reduce((sum: number, d: any) => sum + (d.cantidad * (d.precio_compra || 0)), 0);
-    const tipoLabel = op.tipo === 'entrada' ? 'Entrada' : op.tipo === 'salida' ? 'Salida' : 'Transferencia';
+    const tipoLabel = op.tipo === 'conversion' ? 'Conversión' : op.tipo === 'entrada' ? 'Entrada' : op.tipo === 'salida' ? 'Salida' : 'Transferencia';
     const header: DocHeader = {
       title: `Nota de ${tipoLabel}`,
       subtitle: op.numero_operacion || '',
@@ -1577,11 +1861,21 @@ imprimirOperacion(op: OperacionAgrupada) {
         ...(op.nota ? [{ label: 'Nota', value: op.nota }] : []),
       ]
     };
-    const colWidths = op.tipo === 'entrada'
+    const colWidths = op.tipo === 'conversion'
+      ? [{ header: 'Movimiento', width: 28 }, { header: 'Código', width: 30 }, { header: 'Producto', width: 80 }, { header: 'Cantidad', width: 25 }, { header: 'Costo Unit.', width: 30 }]
+      : op.tipo === 'entrada'
       ? [{ header: 'Código', width: 30 }, { header: 'Producto', width: 80 }, { header: 'Cantidad', width: 25 }, { header: 'Costo Unit.', width: 35 }, { header: 'Subtotal', width: 35 }]
       : [{ header: 'Código', width: 30 }, { header: 'Producto', width: 100 }, { header: 'Cantidad', width: 30 }];
     const data = op.detalles.map((d: any) => {
-      if (op.tipo === 'entrada') {
+      if (op.tipo === 'conversion') {
+        return {
+          0: d.tipo_linea || 'Movimiento',
+          1: this.getProductoCodigo(d.producto_id),
+          2: this.getProductoNombre(d.producto_id),
+          3: d.cantidad,
+          4: `Bs ${Number(d.precio_compra || 0).toFixed(2)}`,
+        };
+      } else if (op.tipo === 'entrada') {
         return {
           0: this.getProductoCodigo(d.producto_id),
           1: this.getProductoNombre(d.producto_id),
@@ -1599,6 +1893,8 @@ imprimirOperacion(op: OperacionAgrupada) {
     });
     if (op.tipo === 'entrada') {
       data.push({ 0: '', 1: '', 2: '', 3: 'TOTAL:', 4: `Bs ${subtotal.toFixed(2)}` } as any);
+    } else if (op.tipo === 'conversion') {
+      data.push({ 0: '', 1: '', 2: 'Costo total FIFO:', 3: '', 4: `Bs ${Number(op.total || 0).toFixed(2)}` } as any);
     }
     this.reportingService.imprimirPdf(header, colWidths, data, `${op.numero_operacion || 'operacion'}.pdf`);
   }

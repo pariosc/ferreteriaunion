@@ -51,7 +51,7 @@ class BackupSettingsTests(unittest.TestCase):
     def test_automatic_backup_requires_encryption_key_even_without_drive(self):
         with tempfile.TemporaryDirectory() as temp_name, patch.object(
             settings, "BACKUP_ALLOWED_ROOTS", str(Path(temp_name))
-        ), patch.object(settings, "BACKUP_ENCRYPTION_KEY", ""):
+        ), patch.object(settings, "BACKUP_ENCRYPTION_KEY", ""), patch.object(settings, "BACKUP_ENCRYPTION_KEY_FILE", ""):
             request = BackupSettingsRequest(enabled=True, directory=temp_name, google_drive_enabled=False)
             with self.assertRaises(HTTPException) as raised:
                 _validate_backup_settings(request)
@@ -60,7 +60,7 @@ class BackupSettingsTests(unittest.TestCase):
     def test_disabled_backup_can_be_saved_without_encryption_key(self):
         with tempfile.TemporaryDirectory() as temp_name, patch.object(
             settings, "BACKUP_ALLOWED_ROOTS", str(Path(temp_name))
-        ), patch.object(settings, "BACKUP_ENCRYPTION_KEY", ""):
+        ), patch.object(settings, "BACKUP_ENCRYPTION_KEY", ""), patch.object(settings, "BACKUP_ENCRYPTION_KEY_FILE", ""):
             request = BackupSettingsRequest(enabled=False, directory=temp_name, google_drive_enabled=False)
             validated = _validate_backup_settings(request)
             self.assertEqual(validated.time, "22:00")

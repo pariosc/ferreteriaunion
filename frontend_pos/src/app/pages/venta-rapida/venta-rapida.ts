@@ -25,11 +25,21 @@ import { WebSocketService } from '../../services/websocket.service';
 import { BarcodeScannerSession, listScannerCameras, refocusScannerCamera, startBarcodeScanner } from '../../utils/barcode-camera';
 import { ScannerWedgeService } from '../../services/scanner-wedge.service';
 import { getErrorMessage } from '../../utils/http-error';
-import { normalizarTexto } from '../../utils/normalizar-texto';
+import { coincideTodosLosTerminos, normalizarTexto, puntajeRelevanciaBusqueda } from '../../utils/normalizar-texto';
 import { AutoSelectDirective } from '../../directives/auto-select.directive';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
+import { PosCategorySelectorComponent } from './pos-category-selector.component';
+import {
+  POS_ALL_CATEGORIES,
+  POS_UNCATEGORIZED,
+  PosCategoryOption,
+  countPosCategories,
+  posCategoryIdsForSelection,
+  posCategoryPath,
+  sortPosProductsByAvailability,
+} from './pos-category.utils';
 import { forkJoin, Subscription, of } from 'rxjs';
-import { debounceTime, switchMap, map } from 'rxjs/operators';
+import { catchError, debounceTime, switchMap, map } from 'rxjs/operators';
 
 interface Producto {
   id: string;
@@ -96,7 +106,7 @@ interface CarritoItem {
   ubicacionId?: string | null;
 }
 
-interface Categoria {
+interface Categoria extends PosCategoryOption {
   id: string;
   nombre: string;
   padre_id?: string | null;
@@ -123,6 +133,7 @@ interface NumericPadTarget {
 export interface OrdenEnEspera {
   id: string;
   fecha: string;
+  sucursal_id?: string;
   cliente: { id: string; nombre_completo: string; nit?: string; telefono?: string } | null;
   items: {
     producto: Producto;
@@ -143,7 +154,7 @@ export interface OrdenEnEspera {
 @Component({
   selector: 'app-venta-rapida',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatIconModule, MatButtonModule, MatDividerModule, MatTooltipModule, MatBadgeModule, MatFormFieldModule, MatInputModule, MatDialogModule, MatAutocompleteModule, AutoSelectDirective],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, MatIconModule, MatButtonModule, MatDividerModule, MatTooltipModule, MatBadgeModule, MatFormFieldModule, MatInputModule, MatDialogModule, MatAutocompleteModule, AutoSelectDirective, PosCategorySelectorComponent],
   template: `
 
 <!-- ═══ FASE 1: SELECTOR DE CLIENTE MÓVIL ═══ -->
@@ -272,27 +283,14 @@ export interface OrdenEnEspera {
       </button>
     </header>
 
-    <!-- Categorías -->
-    <div class="categories-bar" *ngIf="!isMobileView || !mobileScannerEnabled">
-      <button *ngFor="let cat of categoriasVisibles"
-        class="cat-chip"
-        [class.active]="categoriaSeleccionada === cat.id"
-        [style.--cat-bg]="cat.color"
-        (click)="selectCategoria(cat.id)">
-        <span class="cat-name">{{ cat.nombre }}</span>
-        <span class="cat-badge">{{ cat.cantidad }}</span>
-      </button>
-    </div>
-
-    <!-- Breadcrumb -->
-    <div class="breadcrumb" *ngIf="(!isMobileView || !mobileScannerEnabled) && categoriaSeleccionada !== 'todos'">
-      <button class="bc-link" (click)="volverCategoria()">
-        <mat-icon>grid_view</mat-icon> {{ esSubcategoriaSeleccionada() ? 'Volver' : 'Todos' }}
-      </button>
-      <mat-icon class="bc-sep">chevron_right</mat-icon>
-      <span class="bc-current">{{ categoriaActualNombre }}</span>
-      <span class="bc-count">({{ productosFiltrados.length }})</span>
-    </div>
+    <!-- Selector híbrido de categorías -->
+    <app-pos-category-selector *ngIf="!isMobileView || !mobileScannerEnabled"
+      [categories]="categoriasSelector"
+      [selectedId]="categoriaSeleccionada"
+      [uncategorizedCount]="productosSinCategoria"
+      [storageKey]="categoriaStorageKey"
+      (selectedIdChange)="selectCategoria($event)">
+    </app-pos-category-selector>
 
     <!-- Grid de productos -->
     <div class="products-scroll" *ngIf="!isMobileView || !mobileScannerEnabled">
@@ -1000,11 +998,11 @@ export interface OrdenEnEspera {
 </div>
 
 <!-- ═══ MODAL COBRAR ═══ -->
-<div class="modal-overlay" *ngIf="showCobrarModal" (click)="showCobrarModal = false">
+<div class="modal-overlay" *ngIf="showCobrarModal" (click)="cerrarCobrarModal()">
   <div class="modal-box cobrar-modal" (click)="$event.stopPropagation()">
     <div class="modal-header">
       <h3>Cobrar Venta</h3>
-      <button class="modal-close" (click)="showCobrarModal = false">×</button>
+      <button class="modal-close" (click)="cerrarCobrarModal()">×</button>
     </div>
 
     <div class="cobrar-body">
@@ -1101,10 +1099,10 @@ export interface OrdenEnEspera {
             <mat-icon>close</mat-icon>
           </button>
         </div>
-        <div class="pago-saldo" [class.completo]="saldoPendiente() === 0" [class.excedido]="totalPagado() > total + 0.01">
+        <div class="pago-saldo" [class.completo]="saldoPendiente() === 0 && !pagosExcedenTotal()" [class.excedido]="pagosExcedenTotal()">
           <span *ngIf="saldoPendiente() > 0">Falta cubrir: Bs {{ saldoPendiente() | number:'1.2-2' }}</span>
-          <span *ngIf="saldoPendiente() === 0 && totalPagado() <= total + 0.01">Total cubierto</span>
-          <span *ngIf="totalPagado() > total + 0.01">Los pagos superan el total</span>
+          <span *ngIf="saldoPendiente() === 0 && !pagosExcedenTotal()">Total cubierto</span>
+          <span *ngIf="pagosExcedenTotal()">Los pagos superan el total por Bs {{ (totalPagado() - total) | number:'1.2-2' }}</span>
         </div>
         <button type="button" class="split-toggle-link" (click)="desactivarModoDividido()">
           <mat-icon>call_merge</mat-icon> Volver a un solo método
@@ -1146,9 +1144,9 @@ export interface OrdenEnEspera {
     </div>
 
     <div class="modal-footer cobrar-footer">
-      <button class="btn-cancel" (click)="showCobrarModal = false">Cancelar</button>
+      <button class="btn-cancel" (click)="cerrarCobrarModal()">Cancelar</button>
       <button class="btn-confirmar-cobro"
-        [disabled]="!canVender() || carrito.length === 0 || saldoPendiente() > 0 || (montoEfectivoTotal() > 0 && (montoRecibido ?? 0) < montoEfectivoTotal())"
+        [disabled]="!canVender() || carrito.length === 0 || saldoPendiente() > 0 || pagosExcedenTotal() || (montoEfectivoTotal() > 0 && (montoRecibido ?? 0) < montoEfectivoTotal())"
         (click)="confirmarCobro()">
         <mat-icon>check_circle</mat-icon>
         COBRAR Bs {{ total | number:'1.2-2' }}
@@ -1505,6 +1503,7 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
   }
 
   toggleDescuentoTipo() {
+    const totalAnterior = this.total;
     if (this.descuentoTipo === 'bs') {
       this.descuentoTipo = '%';
       if (this.descuento && this.descuento > 100) this.descuento = 100;
@@ -1516,10 +1515,13 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
       }
     }
     this.sincronizarDescuentoInput();
+    this.sincronizarPagoSimpleTrasCambioTotal(totalAnterior);
+    this.guardarEstadoCarrito();
     this.actualizarMetaPosSession();
   }
 
   setDescuentoTipo(tipo: 'bs' | '%') {
+    const totalAnterior = this.total;
     this.descuentoTipo = tipo;
     if (tipo === '%' && this.descuento && this.descuento > 100) this.descuento = 100;
     if (tipo === '%' && this.descuentoMaximoPorcentaje > 0 && this.descuento && this.descuento > this.descuentoMaximoPorcentaje) this.descuento = this.descuentoMaximoPorcentaje;
@@ -1527,10 +1529,13 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
       this.descuento = +(this.subtotal * this.descuentoMaximoPorcentaje / 100).toFixed(2);
     }
     this.sincronizarDescuentoInput();
+    this.sincronizarPagoSimpleTrasCambioTotal(totalAnterior);
+    this.guardarEstadoCarrito();
     this.actualizarMetaPosSession();
   }
 
   onDescuentoChange(value: any) {
+    const totalAnterior = this.total;
     const raw = String(value ?? '');
     this.descuentoInput = raw;
     const normalized = raw.replace(',', '.').trim();
@@ -1546,7 +1551,25 @@ export class VentaRapida implements AfterViewInit, OnDestroy {
     } else {
       this.descuento = num;
     }
+    this.sincronizarPagoSimpleTrasCambioTotal(totalAnterior);
+    this.guardarEstadoCarrito();
     this.programarActualizarMetaPosSession();
+  }
+
+  /** En modo simple el método cubre el total, así que debe acompañar cualquier cambio del descuento. */
+  private sincronizarPagoSimpleTrasCambioTotal(totalAnterior: number) {
+    if (this.modoDividido || this.pagos.length !== 1) return;
+    const pago = this.pagos[0];
+    const totalActual = Number(this.total.toFixed(2));
+    pago.monto = totalActual;
+
+    // Si el efectivo estaba precargado exactamente por el total anterior, también era un valor sugerido.
+    // Si se ingresó un monto mayor, se conserva como efectivo realmente recibido para calcular el vuelto.
+    if (pago.metodo === 'efectivo' && (
+      this.montoRecibido == null || Math.abs(this.montoRecibido - totalAnterior) <= 0.01
+    )) {
+      this.montoRecibido = totalActual;
+    }
   }
 
   onDescuentoBlur() {
@@ -1973,18 +1996,23 @@ productos = signal<Producto[]>([]);
         this.cargarUbicacionesAlmacen();
         forkJoin({
           categorias: this.ventasService.getCategorias(),
+          categoriaVentas: this.ventasService.getPosCategoriaVentas(this.sucursalContext.id).pipe(
+            catchError(() => of({ periodo_dias: 90, fuente: '', categorias: [] })),
+          ),
           catalogo: this.ventasService.getPosCatalogo(this.sucursalContext.id),
           clientes: this.ventasService.getClientes(),
         }).subscribe({
-          next: ({ categorias, catalogo, clientes }) => {
+          next: ({ categorias, categoriaVentas, catalogo, clientes }) => {
+            const ventasCategoria = new Map((categoriaVentas?.categorias || []).map(row => [row.categoria_id, Number(row.ventas_90d) || 0]));
             const cats = (categorias || []).map((c: any) => ({
               id: c.id,
               nombre: c.nombre,
               padre_id: c.padre_id || null,
               es_raiz: c.es_raiz !== false && !c.padre_id,
               nivel: c.nivel ?? (c.padre_id ? 1 : 0),
-              color: c.color || '#E5E7EB',
+              color: c.color_pastel || c.color || '#FD7B41',
               cantidad: 0,
+              ventas_90d: ventasCategoria.get(c.id) || 0,
             }));
             this.categorias.set([{ id: 'todos', nombre: 'Todos', color: '#E5E7EB', cantidad: 0 }, ...cats]);
 
@@ -2157,6 +2185,7 @@ productos = signal<Producto[]>([]);
       descuento: this.descuento,
       descuentoTipo: this.descuentoTipo,
       metodoPago: this.metodoPago,
+      sucursal_id: this.sucursalContext.id || undefined,
       selectedAlmacen: this.selectedAlmacen,
       sucursalId: this.sucursalContext.id,
       mobileClientConfirmed: this.mobileClientConfirmed,
@@ -2301,6 +2330,7 @@ return {
   private aplicarPosSession(session: PosSession) {
     this.posSessionSyncing = true;
     const esCargaInicial = !this.posSession;
+    const totalAnterior = this.total;
     this.posSession = session;
     this.metodoPago = session.metodo_pago || 'efectivo';
     this.descuento = session.descuento ?? null;
@@ -2364,6 +2394,7 @@ return {
       } as CarritoItem;
     }));
     this.posSessionSyncing = false;
+    this.sincronizarPagoSimpleTrasCambioTotal(totalAnterior);
     this.guardarEstadoCarrito();
   }
 
@@ -2568,104 +2599,74 @@ return {
     this.reemplazarPosSessionConCarritoActual('Carrito enviado a tus dispositivos');
   }
 
-  /** Bug 4: Actualiza el conteo de productos por categoría */
+  get categoriasSelector(): PosCategoryOption[] {
+    return this.categorias().filter(category => category.id !== POS_ALL_CATEGORIES);
+  }
+
+  get productosSinCategoria(): number {
+    return this.productos().filter(product => !product.categoria_id).length;
+  }
+
+  get categoriaStorageKey(): string {
+    return `${this.authService.getUser()?.id || 'usuario'}_${this.sucursalContext.id || 'sin-sucursal'}`;
+  }
+
+  /** Recalcula los conteos usando solamente el catálogo disponible en la sucursal activa. */
   actualizarConteoCategorias(prods: any[]) {
-    const cats = this.categorias().map(c => ({ ...c, cantidad: 0 }));
-    for (const p of prods) {
-      const asignada = cats.find(c => c.id === p.categoria_id);
-      if (!asignada) continue;
-      const idx = cats.findIndex(c => c.id === asignada.id);
-      if (idx >= 0) cats[idx].cantidad++;
-      if (asignada.padre_id) {
-        const padreIdx = cats.findIndex(c => c.id === asignada.padre_id);
-        if (padreIdx >= 0) cats[padreIdx].cantidad++;
-      }
-    }
-    // Actualizar también la categoría "Todos"
-    const todosIdx = cats.findIndex(c => c.id === 'todos');
-    if (todosIdx >= 0) cats[todosIdx].cantidad = prods.length;
-    this.categorias.set(cats);
+    const current = this.categorias();
+    const selectable = current.filter(category => category.id !== POS_ALL_CATEGORIES);
+    const { counts } = countPosCategories(selectable, prods.map(product => product.categoria_id));
+    this.categorias.set(current.map(category => ({
+      ...category,
+      cantidad: category.id === POS_ALL_CATEGORIES ? prods.length : counts.get(category.id) || 0,
+    })));
+    this.restaurarCategoriaSeleccionada();
   }
 
   get productosFiltrados() {
     let lista = this.productos();
-    if (this.categoriaSeleccionada !== 'todos') {
-      const categoria = this.categorias().find(c => c.id === this.categoriaSeleccionada);
-      const ids = new Set<string>([this.categoriaSeleccionada]);
-      if (categoria && !categoria.padre_id) {
-        this.categorias().filter(c => c.padre_id === categoria.id).forEach(c => ids.add(c.id));
-      }
-      lista = lista.filter(p => !!p.categoria_id && ids.has(p.categoria_id));
+    if (this.categoriaSeleccionada === POS_UNCATEGORIZED) {
+      lista = lista.filter(product => !product.categoria_id);
+    } else if (this.categoriaSeleccionada !== POS_ALL_CATEGORIES) {
+      const ids = posCategoryIdsForSelection(this.categoriasSelector, this.categoriaSeleccionada);
+      lista = lista.filter(product => !!product.categoria_id && !!ids?.has(product.categoria_id));
     }
     const b = normalizarTexto(this.busqueda.trim());
     if (b) {
-      lista = lista
-        .filter(p =>
-          normalizarTexto(p.nombre).includes(b) ||
-          normalizarTexto(p.codigo).includes(b) ||
-          normalizarTexto(p.codigo_barras).includes(b) ||
-          normalizarTexto(p.marca).includes(b)
-        )
-        // Ordenar por relevancia: código/barras exacto primero, luego prefijos,
-        // luego coincidencia dentro del nombre. Así productosFiltrados[0] es
-        // realmente "el de mayor coincidencia" (Enter agrega ése).
-        .sort((x, y) => {
-          const rx = this.puntajeRelevancia(x, b);
-          const ry = this.puntajeRelevancia(y, b);
-          if (rx !== ry) return rx - ry;
-          return x.nombre.length - y.nombre.length || x.nombre.localeCompare(y.nombre);
-        });
+      lista = lista.filter(p => coincideTodosLosTerminos(b, [
+        p.nombre, p.codigo, p.codigo_barras, p.marca,
+        posCategoryPath(this.categoriasSelector, p.categoria_id),
+        ...(p.presentaciones || []).flatMap(presentacion => [presentacion.nombre, presentacion.codigo_barras]),
+      ]));
     }
-    return lista;
+    // Primero disponibles; dentro de cada grupo se mantiene la relevancia
+    // (código exacto/prefijo y después coincidencias en nombre/categoría).
+    return sortPosProductsByAvailability(lista, b ? p => this.puntajeRelevancia(p, b) : undefined);
   }
 
   private puntajeRelevancia(p: Producto, b: string): number {
-    const cod = normalizarTexto(p.codigo);
-    const bar = normalizarTexto(p.codigo_barras);
-    const nom = normalizarTexto(p.nombre);
-    const marca = normalizarTexto(p.marca);
-    if (cod === b || bar === b) return 0;
-    if (cod.startsWith(b) || bar.startsWith(b)) return 1;
-    if (nom.startsWith(b)) return 2;
-    if (marca === b || marca.startsWith(b)) return 3;
-    if (nom.split(/[\s\-/]+/).some(w => w.startsWith(b))) return 3;
-    if (nom.includes(b) || marca.includes(b)) return 4;
-    return 5;
-  }
-
-  get categoriaActualNombre(): string {
-    return this.categoriaRuta;
-  }
-
-  get categoriaRuta(): string {
-    const cat = this.categorias().find(c => c.id === this.categoriaSeleccionada);
-    if (!cat) return 'Todos';
-    const padre = cat.padre_id ? this.categorias().find(c => c.id === cat.padre_id) : null;
-    return padre ? `${padre.nombre} / ${cat.nombre}` : cat.nombre;
-  }
-
-  esSubcategoriaSeleccionada(): boolean {
-    return !!this.categorias().find(c => c.id === this.categoriaSeleccionada)?.padre_id;
-  }
-
-  volverCategoria() {
-    const seleccionada = this.categorias().find(c => c.id === this.categoriaSeleccionada);
-    this.selectCategoria(seleccionada?.padre_id || 'todos');
-  }
-
-  get categoriasVisibles(): Categoria[] {
-    const todos = this.categorias().find(c => c.id === 'todos');
-    const seleccionada = this.categorias().find(c => c.id === this.categoriaSeleccionada);
-    if (seleccionada && !seleccionada.padre_id) {
-      const hijos = this.categorias().filter(c => c.padre_id === seleccionada.id);
-      if (hijos.length) return [todos, ...hijos].filter(Boolean) as Categoria[];
-    }
-    return [todos, ...this.categorias().filter(c => c.id !== 'todos' && !c.padre_id)]
-      .filter(Boolean) as Categoria[];
+    const codigo = [p.codigo, p.codigo_barras, ...(p.presentaciones || []).map(pres => pres.codigo_barras)];
+    const nombre = [p.nombre, ...(p.presentaciones || []).map(pres => pres.nombre)];
+    const categoriaMarca = [p.marca, posCategoryPath(this.categoriasSelector, p.categoria_id)];
+    return puntajeRelevanciaBusqueda(b, [codigo, nombre, categoriaMarca]);
   }
 
   selectCategoria(id: string) {
-    this.categoriaSeleccionada = this.categoriaSeleccionada === id ? 'todos' : id;
+    this.categoriaSeleccionada = id || POS_ALL_CATEGORIES;
+    try {
+      sessionStorage.setItem(`pos_category_selection_${this.categoriaStorageKey}`, this.categoriaSeleccionada);
+    } catch { /* almacenamiento no disponible */ }
+  }
+
+  private restaurarCategoriaSeleccionada() {
+    let saved = this.categoriaSeleccionada;
+    try {
+      saved = sessionStorage.getItem(`pos_category_selection_${this.categoriaStorageKey}`) || saved;
+    } catch { /* almacenamiento no disponible */ }
+    const valid = saved === POS_ALL_CATEGORIES
+      || (saved === POS_UNCATEGORIZED && this.productosSinCategoria > 0)
+      || this.categoriasSelector.some(category => category.id === saved && category.cantidad > 0);
+    this.categoriaSeleccionada = valid ? saved : POS_ALL_CATEGORIES;
   }
 
   getCantidadEnCarrito(p: Producto): number {
@@ -3017,6 +3018,10 @@ return {
   // ── Líneas de pago (pago dividido) ──
   totalPagado(): number {
     return Number(this.pagos.reduce((s, p) => s + (p.monto || 0), 0).toFixed(2));
+  }
+
+  pagosExcedenTotal(): boolean {
+    return this.totalPagado() > this.total + 0.01;
   }
 
   saldoPendiente(): number {
@@ -3535,7 +3540,7 @@ return {
     if (this.pagos.length === 0) return 'Selecciona al menos un método de pago';
     const pendiente = this.saldoPendiente();
     if (pendiente > 0) return `Falta cubrir Bs ${pendiente.toFixed(2)}`;
-    if (this.totalPagado() > this.total + 0.01) return 'Los pagos superan el total a cobrar';
+    if (this.pagosExcedenTotal()) return 'Los pagos superan el total a cobrar';
     const montoEfectivo = this.montoEfectivoTotal();
     if (montoEfectivo > 0 && (this.montoRecibido ?? 0) < montoEfectivo) return 'Monto recibido insuficiente';
     return null;
@@ -3603,6 +3608,48 @@ return {
       this.montoRecibido = this.total;
     }
     this.showCobrarModal = true;
+  }
+
+  cerrarCobrarModal() {
+    const totalAnterior = this.total;
+    this.showCobrarModal = false;
+    if (this.descuentoMetaTimer) {
+      clearTimeout(this.descuentoMetaTimer);
+      this.descuentoMetaTimer = null;
+    }
+    this.descuento = null;
+    this.descuentoInput = '';
+    this.descuentoInputFocused = false;
+    this.descuentoTipo = 'bs';
+    this.sincronizarPagoSimpleTrasCambioTotal(totalAnterior);
+    this.guardarEstadoCarrito();
+    this.sincronizarDescuentoReiniciado();
+  }
+
+  private sincronizarDescuentoReiniciado(reintentar = true) {
+    const session = this.posSession;
+    if (!session) return;
+    this.posSessionService.updateSession(session.id, {
+      cliente_id: this.clienteSeleccionado?.id || null,
+      metodo_pago: this.metodoPago,
+      descuento: null,
+      descuento_tipo: 'bs',
+      version: session.version,
+    } as any).subscribe({
+      next: actualizada => this.aplicarPosSession(actualizada),
+      error: err => {
+        if (err?.status !== 409 || !reintentar || !this.sucursalContext.id || !this.selectedAlmacen) return;
+        this.posSessionService.getActive(this.sucursalContext.id, this.selectedAlmacen).subscribe({
+          next: actualizada => {
+            this.posSession = actualizada;
+            this.descuento = null;
+            this.descuentoInput = '';
+            this.descuentoTipo = 'bs';
+            this.sincronizarDescuentoReiniciado(false);
+          },
+        });
+      },
+    });
   }
 
   enviarACaja() {
@@ -3754,6 +3801,10 @@ return {
   }
 
   imprimirProforma(orden: OrdenEnEspera) {
+    if (this.reportingService.getFormatoPreferido() === 'ticket') {
+      this.imprimirProformaTicket(orden);
+      return;
+    }
     const items = orden.items || [];
     const subtotal = items.reduce((s: number, i: any) => s + Number(i.subtotal || 0), 0);
     const descuentoTipo = orden.descuentoTipo || 'bs';
@@ -3854,8 +3905,7 @@ ${cliente ? `
   <div class="doc-footer">FERRETERÍA UNIÓN — Proforma emitida el ${new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</div>
 </div>
 </body></html>`;
-    const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300); }
+    this.abrirVentanaImpresionProforma(html);
   }
 
   imprimirProformaTicket(orden: OrdenEnEspera) {
@@ -3919,8 +3969,45 @@ ${cliente ? `
   <div class="notice">Cotizacion sin compromiso. Los precios pueden variar segun disponibilidad y lista vigente al momento de la venta.</div>
 </body></html>`;
 
+    this.abrirVentanaImpresionProforma(html);
+  }
+
+  private abrirVentanaImpresionProforma(html: string): boolean {
     const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300); }
+    if (!w) {
+      this.mostrarToast('El navegador bloqueó la ventana de impresión. Permite ventanas emergentes para imprimir la proforma.', 'warning');
+      return false;
+    }
+
+    let impresionIniciada = false;
+    let ventanaPerdioFoco = false;
+    let impresionFinalizada = false;
+    const devolverFocoAlPos = () => {
+      if (impresionFinalizada) return;
+      impresionFinalizada = true;
+      try {
+        w.close();
+        window.focus();
+        this.focusSearchInput(150);
+      } catch {
+        // El navegador puede impedir el cambio de foco entre ventanas.
+      }
+    };
+    w.onafterprint = devolverFocoAlPos;
+    w.onblur = () => { ventanaPerdioFoco = true; };
+    w.onfocus = () => {
+      if (impresionIniciada && ventanaPerdioFoco) setTimeout(devolverFocoAlPos, 250);
+    };
+    w.onload = () => {
+      if (impresionIniciada || w.closed) return;
+      impresionIniciada = true;
+      w.focus();
+      w.print();
+    };
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
   }
 
   imprimirCotizacionCarrito() {
@@ -3974,7 +4061,7 @@ ${cliente ? `
   }
 
   ordenesFiltradas(): OrdenEnEspera[] {
-    const q = this.proformaBusqueda.trim().toLowerCase();
+    const q = normalizarTexto(this.proformaBusqueda.trim());
     if (!q) return this.ordenesEnEspera();
     return this.ordenesEnEspera().filter(orden => {
       const cliente = orden.cliente?.nombre_completo || 'Consumidor Final';
@@ -3982,11 +4069,15 @@ ${cliente ? `
       const productos = (orden.items || [])
         .map(item => `${item.producto?.nombre || ''} ${item.producto?.codigo || ''}`)
         .join(' ');
-      return `${cliente} ${total} ${productos}`.toLowerCase().includes(q);
+      return coincideTodosLosTerminos(q, [cliente, total, productos]);
     });
   }
 
   abrirEnviarOrden(orden: OrdenEnEspera) {
+    if (!orden.sucursal_id) {
+      this.mostrarToast('Esta proforma no tiene sucursal asignada y no se puede enviar', 'warning');
+      return;
+    }
     this.ordenParaEnviar = orden;
     this.enviarTipo = 'vendedor';
     this.enviarUsuarioId = '';
@@ -3994,7 +4085,7 @@ ${cliente ? `
     this.enviarPrioridad = 'normal';
     this.enviarDireccion = '';
     this.showEnviarOrdenModal = true;
-    this.ventasService.getOrdenDestinatarios().subscribe({
+    this.ventasService.getOrdenDestinatarios(orden.id).subscribe({
       next: data => this.destinatariosOrden.set(data || []),
       error: err => this.mostrarToast(getErrorMessage(err, 'Error al cargar destinatarios'), 'error')
     });
@@ -4054,6 +4145,7 @@ ${cliente ? `
       descuento: orden.descuento,
       descuentoTipo: orden.descuento_tipo,
       metodoPago: orden.metodo_pago,
+      sucursal_id: orden.sucursal_id,
     };
   }
 
@@ -4143,11 +4235,8 @@ ${cliente ? `
 
   clientesFiltrados(): Cliente[] {
     if (!this.clienteBusqueda || this.clienteBusqueda.length < 2) return [];
-    const q = this.clienteBusqueda.toLowerCase();
-    return this.clientes().filter(c =>
-      c.nombre_completo.toLowerCase().includes(q) ||
-      (c.nit && c.nit.toLowerCase().includes(q))
-    );
+    const q = normalizarTexto(this.clienteBusqueda);
+    return this.clientes().filter(c => coincideTodosLosTerminos(q, [c.nombre_completo, c.nit, c.telefono]));
   }
 
   mostrarToast(msg: string, icon = 'check_circle') {
@@ -4425,17 +4514,20 @@ ${cliente ? `
         this.ventasService.getVentaCompleta(res.id).subscribe({
           next: (detalle) => {
             this.lastVentaResultado = detalle;
+            this.filterPersistence.clear(this.carritoStorageKey());
+            this.resetVenta(!usarCheckoutCompartido && !!this.posSession);
+            if (usarCheckoutCompartido) this.recargarPosSession();
+
             if (impresion === 'auto_ticket') {
-              this.imprimirTicketVenta(detalle);
+              const ventanaAbierta = this.imprimirTicketVenta(detalle);
+              if (!ventanaAbierta) this.focusSearchInput(150);
             } else if (impresion === 'auto_nota') {
               this.imprimirNotaVenta(detalle);
             } else if (impresion === 'preguntar') {
               this.showPostVentaModal.set(true);
+            } else {
+              this.focusSearchInput(150);
             }
-            this.filterPersistence.clear(this.carritoStorageKey());
-            this.resetVenta(!usarCheckoutCompartido && !!this.posSession);
-            if (usarCheckoutCompartido) this.recargarPosSession();
-            this.focusSearchInput(150);
           },
           error: () => {
             this.filterPersistence.clear(this.carritoStorageKey());
@@ -4519,7 +4611,7 @@ ${cliente ? `
     this.lastVentaResultado = null;
   }
 
-imprimirTicketVenta(detalle: any) {
+imprimirTicketVenta(detalle: any): boolean {
     const items = detalle.detalles || [];
     const subtotal = Number(detalle.subtotal || items.reduce((s: number, i: any) => s + Number(i.subtotal || 0), 0));
     const descuentoVal = detalle.descuento_tipo === '%'
@@ -4590,15 +4682,41 @@ ${items.map((i: any) => `
 </div>
 </body></html>`;
     const w = window.open('', '_blank');
-    if (w) {
-      w.document.write(html);
-      w.document.close();
-      w.focus();
-      w.onload = () => {
-        w.print();
-        w.onafterprint = () => w.close();
-      };
+    if (!w) {
+      this.mostrarToast('El navegador bloqueó la ventana del ticket. Puedes reimprimirlo desde el historial.', 'warning');
+      return false;
     }
+
+    let impresionIniciada = false;
+    let ventanaPerdioFoco = false;
+    let impresionFinalizada = false;
+    const devolverFocoAlPos = () => {
+      if (impresionFinalizada) return;
+      impresionFinalizada = true;
+      try {
+        w.close();
+        window.focus();
+        this.focusSearchInput(150);
+      } catch {
+        // El navegador puede impedir el cambio de foco entre ventanas.
+      }
+    };
+    w.onafterprint = devolverFocoAlPos;
+    w.onblur = () => { ventanaPerdioFoco = true; };
+    w.onfocus = () => {
+      // Respaldo para navegadores que no emiten afterprint al cerrar/cancelar el diálogo.
+      if (impresionIniciada && ventanaPerdioFoco) setTimeout(devolverFocoAlPos, 250);
+    };
+    w.onload = () => {
+      if (impresionIniciada || w.closed) return;
+      impresionIniciada = true;
+      w.focus();
+      w.print();
+    };
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
   }
 
   imprimirNotaVenta(detalle: any) {

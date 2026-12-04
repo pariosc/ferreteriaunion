@@ -215,6 +215,13 @@ export class VentasService {
     return this.http.get<PosProductoCatalogo[]>(`${this.apiUrl}/pos/catalogo`, { params });
   }
 
+  getPosCategoriaVentas(sucursalId: string): Observable<{ periodo_dias: number; fuente: string; categorias: Array<{ categoria_id: string; ventas_90d: number }> }> {
+    const params = new HttpParams().set('sucursal_id', sucursalId);
+    return this.http.get<{ periodo_dias: number; fuente: string; categorias: Array<{ categoria_id: string; ventas_90d: number }> }>(
+      `${this.apiUrl}/pos/categorias-ventas`, { params },
+    );
+  }
+
   resolverPosBarcode(sucursalId: string, barcode: string): Observable<PosProductoCatalogo> {
     const params = new HttpParams().set('sucursal_id', sucursalId);
     return this.http.get<PosProductoCatalogo>(`${this.apiUrl}/pos/barcode/${encodeURIComponent(barcode)}`, { params });
@@ -335,8 +342,9 @@ export class VentasService {
     return this.http.delete<void>(`${this.apiUrl}/ordenes-espera/${id}`).pipe(tap(() => this.invalidateOrdenesEnEspera()));
   }
 
-  getOrdenDestinatarios(): Observable<OrdenDestinatario[]> {
-    return this.http.get<OrdenDestinatario[]>(`${this.apiUrl}/ordenes-espera/destinatarios`);
+  getOrdenDestinatarios(ordenId: string): Observable<OrdenDestinatario[]> {
+    const params = new HttpParams().set('orden_id', ordenId);
+    return this.http.get<OrdenDestinatario[]>(`${this.apiUrl}/ordenes-espera/destinatarios`, { params });
   }
 
   enviarOrdenEnEspera(id: string, data: EnviarOrdenRequest): Observable<{ success: boolean; tipo_destino: string; orden_id?: string; proforma_id?: string }> {

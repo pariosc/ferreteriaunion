@@ -141,6 +141,7 @@ Helpers clave en `app.core.scope`:
 - El refresh token se guarda cifrado con `SECRET_KEY`; `BACKUP_ENCRYPTION_KEY` debe conservarse fuera del servidor o las copias no podran recuperarse.
 - Configuracion y recuperacion: `backend_pos/docs/backup_google_drive.md`.
 - La restauracion permanece deshabilitada por defecto; al habilitarla crea backup preventivo, activa mantenimiento, valida el archivo, usa bloqueo exclusivo y ejecuta `pg_restore` en una sola transaccion.
+- En desarrollo local la clave de `.fubackup` puede montarse desde `BACKUP_ENCRYPTION_KEY_FILE_HOST` a `/run/secrets/ferreteria-backup-key`; el host path debe quedar fuera de Git y `ENABLE_DB_RESTORE=true` solo en el `.env` local.
 
 ## Imágenes De Productos
 

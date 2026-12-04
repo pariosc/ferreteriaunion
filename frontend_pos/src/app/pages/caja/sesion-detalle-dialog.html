@@ -8,6 +8,7 @@
         <h2>Reporte de Turno</h2>
         <div class="meta-info">
           <span class="meta-item"><mat-icon>person</mat-icon> {{ sesion.usuario_nombre || 'Usuario' }}</span>
+          <span class="meta-item"><mat-icon>confirmation_number</mat-icon> Sesión {{ rz.sesion_id }}</span>
           <span class="meta-item"><mat-icon>calendar_today</mat-icon> {{ formatDate(rz.apertura_en) }}</span>
           <span class="status-badge" [class.cerrada]="rz.estado === 'cerrada'">
             {{ rz.estado | uppercase }}
@@ -59,9 +60,10 @@
               </tbody>
               <tfoot>
                 <tr>
-                  <td class="bold">TOTAL CONSOLIDADO</td>
+                  <td class="bold">TOTAL PRODUCTOS (neto de devoluciones)</td>
                   <td></td>
-                  <td class="right bold text-red">Bs {{ formatMoney(rz.resumen_ventas.total_general) }}</td>
+                  <td></td>
+                  <td class="right bold text-red">Bs {{ formatMoney(totalProductosNeto) }}</td>
                 </tr>
               </tfoot>
             </table>
@@ -118,6 +120,7 @@
                             <th>Producto</th>
                             <th class="right">P. Unit.</th>
                             <th class="right">Subtotal</th>
+                            <th class="right">Devuelto</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -127,9 +130,14 @@
                             <td>{{ det.producto_nombre }}</td>
                             <td class="right mono">Bs {{ getPrecioUnitario(det) }}</td>
                             <td class="right bold">Bs {{ formatMoney(det.subtotal) }}</td>
+                            <td class="right" *ngIf="det.monto_devuelto">Bs {{ formatMoney(det.monto_devuelto) }}</td>
+                            <td class="right" *ngIf="!det.monto_devuelto">—</td>
                           </tr>
                         </tbody>
                       </table>
+                      <p class="text-muted" *ngIf="element.total_devuelto">
+                        Devuelto: Bs {{ formatMoney(element.total_devuelto) }} · Neto: Bs {{ formatMoney(element.total_neto) }}
+                      </p>
                       <div *ngIf="!element.detalles || element.detalles.length === 0" class="empty-state-small">
                         No hay detalles de productos para esta nota.
                       </div>
@@ -151,6 +159,85 @@
             <mat-icon>receipt_long</mat-icon>
             <p>No hay notas de venta en esta sesión</p>
           </div>
+        </div>
+      </mat-tab>
+
+      <mat-tab label="Caja y auditoría">
+        <div class="tab-content-box">
+          <div class="table-scroll">
+            <table class="simple-table">
+              <thead><tr><th>Flujo</th><th class="right">Monto</th></tr></thead>
+              <tbody>
+                <tr><td>Ventas (pagos registrados)</td><td class="right">Bs {{ formatMoney(rz.resumen_ventas.efectivo + rz.resumen_ventas.qr + rz.resumen_ventas.transferencia + rz.resumen_ventas.tarjeta) }}</td></tr>
+                <tr><td>Ingresos manuales</td><td class="right">Bs {{ formatMoney(rz.resumen_movimientos_caja?.ingresos_manuales || 0) }}</td></tr>
+                <tr><td>Egresos de caja</td><td class="right">Bs {{ formatMoney(rz.resumen_movimientos_caja?.egresos || 0) }}</td></tr>
+                <tr><td class="bold">Efectivo esperado del turno</td><td class="right bold">Bs {{ formatMoney(rz.efectivo_esperado) }}</td></tr>
+                <tr><td>Devoluciones informativas (atribuida a la sesión de venta)</td><td class="right">Bs {{ formatMoney(rz.resumen_devoluciones?.total || 0) }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Movimientos manuales</h3>
+          <div class="table-scroll" *ngIf="rz.movimientos.length; else sinMovimientos">
+            <table class="simple-table">
+              <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Comprobante</th><th class="right">Monto</th><th>Registro / auditoría</th><th *ngIf="canEditCashMovements()">Acción</th></tr></thead>
+              <tbody>
+                <ng-container *ngFor="let mov of rz.movimientos">
+                  <tr>
+                    <td>{{ formatDate(mov.created_at) }}</td>
+                    <td>{{ mov.tipo | uppercase }}</td>
+                    <td>{{ mov.concepto }}</td>
+                    <td>{{ mov.comprobante || '—' }}</td>
+                    <td class="right bold">Bs {{ formatMoney(mov.monto) }}</td>
+                    <td>
+                      <span>{{ mov.usuario_nombre || '—' }}</span>
+                      <details *ngIf="mov.auditorias?.length">
+                        <summary>{{ mov.auditorias?.length || 0 }} corrección(es)</summary>
+                        <div *ngFor="let audit of mov.auditorias">
+                          <small>{{ formatDate(audit.creado_en) }} · {{ audit.usuario_nombre || audit.usuario_id }} · {{ audit.motivo }}<br>
+                            Antes: {{ audit.valores_anteriores.tipo }} Bs {{ audit.valores_anteriores.monto }} · {{ audit.valores_anteriores.concepto }}<br>
+                            Después: {{ audit.valores_nuevos.tipo }} Bs {{ audit.valores_nuevos.monto }} · {{ audit.valores_nuevos.concepto }}</small>
+                        </div>
+                      </details>
+                    </td>
+                    <td *ngIf="canEditCashMovements()"><button class="btn-secondary" type="button" (click)="iniciarEdicion(mov)">Corregir</button></td>
+                  </tr>
+                  <tr *ngIf="editingMovementId === mov.id">
+                    <td colspan="7">
+                      <div class="edit-cash-movement">
+                        <label>Tipo <select [(ngModel)]="editMovement.tipo"><option value="ingreso">Ingreso</option><option value="egreso">Egreso</option></select></label>
+                        <label>Monto <input type="number" min="0.01" step="0.01" [(ngModel)]="editMovement.monto"></label>
+                        <label>Concepto <input maxlength="200" [(ngModel)]="editMovement.concepto"></label>
+                        <label>Comprobante <input maxlength="100" [(ngModel)]="editMovement.comprobante"></label>
+                        <label>Motivo obligatorio <input maxlength="500" [(ngModel)]="editMovement.motivo"></label>
+                        <button class="btn-primary" type="button" [disabled]="savingMovement || !editMovement.motivo.trim()" (click)="guardarEdicion(mov)">Guardar corrección</button>
+                        <button class="btn-secondary" type="button" (click)="cancelarEdicion()">Cancelar</button>
+                      </div>
+                    </td>
+                  </tr>
+                </ng-container>
+              </tbody>
+            </table>
+          </div>
+          <ng-template #sinMovimientos><p class="empty-state-small">No hay ingresos ni egresos manuales en esta sesión.</p></ng-template>
+
+          <h3 *ngIf="rz.devoluciones?.length">Devoluciones</h3>
+          <table class="simple-table" *ngIf="rz.devoluciones?.length">
+            <thead><tr><th>Devolución</th><th>Venta original</th><th>Fecha</th><th>Reembolso</th><th>Motivo</th><th class="right">Monto</th></tr></thead>
+            <tbody><tr *ngFor="let dev of rz.devoluciones">
+              <td>#{{ dev.numero_nota }}</td><td>#{{ dev.numero_venta_original || '—' }}</td><td>{{ formatDate(dev.creado_en) }}</td>
+              <td>{{ dev.tipo_reembolso }}</td><td>{{ dev.motivo }}</td><td class="right">Bs {{ formatMoney(dev.total) }}</td>
+            </tr></tbody>
+          </table>
+
+          <h3 *ngIf="rz.anulaciones?.length">Anulaciones y correcciones de ventas</h3>
+          <table class="simple-table" *ngIf="rz.anulaciones?.length">
+            <thead><tr><th>Ticket</th><th>Tipo</th><th>Ticket corregido</th><th>Fecha</th><th>Responsable / motivo</th><th class="right">Monto original</th></tr></thead>
+            <tbody><tr *ngFor="let rev of rz.anulaciones">
+              <td>#{{ rev.numero_nota || '—' }}</td><td>{{ rev.tipo }}</td><td>{{ rev.numero_nota_corregida ? '#' + rev.numero_nota_corregida : '—' }}</td>
+              <td>{{ formatDate(rev.creado_en) }}</td><td>{{ rev.usuario_nombre || '—' }} · {{ rev.motivo }}</td><td class="right">Bs {{ formatMoney(rev.monto) }}</td>
+            </tr></tbody>
+          </table>
         </div>
       </mat-tab>
 

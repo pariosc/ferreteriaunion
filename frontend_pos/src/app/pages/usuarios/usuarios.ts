@@ -24,6 +24,7 @@ import { getErrorMessage } from '../../utils/http-error';
 import { ConfirmDialog } from '../../components/shared/confirm-dialog/confirm-dialog';
 import { LiveRefreshService } from '../../services/live-refresh.service';
 import { Subscription } from 'rxjs';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 @Component({
   selector: 'app-usuarios',
@@ -229,6 +230,7 @@ export class Usuarios implements OnInit, OnDestroy {
   ) {}
 
   ngOnInit() {
+    this.dataSource.filterPredicate = (usuario, filter) => coincideTodosLosTerminos(filter, [JSON.stringify(usuario)]);
     this.loadUsuarios();
     this.loadRoles();
     this.liveSub = this.liveRefresh.register({
@@ -272,7 +274,7 @@ export class Usuarios implements OnInit, OnDestroy {
 
   applyFilter(event: Event) {
     const filterValue = (event.target as HTMLInputElement).value;
-    this.dataSource.filter = filterValue.trim().toLowerCase();
+    this.dataSource.filter = normalizarTexto(filterValue.trim());
     this.applyFilters();
   }
 

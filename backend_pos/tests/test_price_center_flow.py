@@ -374,6 +374,45 @@ class PriceCenterFlowTests(unittest.TestCase):
             sucursal_id=self.branch_b.id, presentacion_id=self.secret_unit.id,
         ).one().precio_venta, Decimal("99.00"))
 
+    def test_center_ignores_active_lot_from_annulled_entry(self):
+        headers = self._login(self.admin)
+        movement = models.MovimientoStock(
+            operacion_id=uuid4(), tipo="entrada", producto_id=self.paint.id,
+            almacen_id=self.warehouses[0].id, cantidad=Decimal("50"),
+            precio_compra=Decimal("1"), usuario_id=self.admin.id,
+            anulado=True, anulado_en=datetime.now(timezone.utc),
+            anulado_por=self.admin.id, anulado_motivo="QA: anulación",
+            numero_operacion=f"{self.prefix}-ANULADA",
+        )
+        self.db.add(movement)
+        self.db.flush()
+        lot = models.Lote(
+            almacen_id=self.warehouses[0].id, numero_lote=f"{self.prefix}-ANULADA",
+            movimiento_id=movement.id, nota="Debe ignorarse", esta_activo=True,
+        )
+        self.db.add(lot)
+        self.db.flush()
+        item = models.LoteItem(
+            lote_id=lot.id, producto_id=self.paint.id, costo_unitario=Decimal("1"),
+            cantidad_original=Decimal("50"), cantidad_restante=Decimal("50"),
+        )
+        self.db.add(item)
+        movement.lote_item_id = item.id
+        self.db.commit()
+
+        response = self.client.get(
+            f"/inventory/precios/centro/lotes?sucursal_id={self.branch_a.id}&producto_id={self.paint.id}",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertNotIn(f"{self.prefix}-ANULADA", {row["numero_lote"] for row in data["items"]})
+        self.assertEqual(data["resumen"]["stock_en_lotes"], 12.0)
+        center = self._center(headers)
+        self.assertEqual(center.status_code, 200, center.text)
+        paint_box = next(row for row in center.json()["items"] if row["presentacion_id"] == str(self.paint_box.id))
+        self.assertEqual(paint_box["costo_fifo"], 80)
+
         # El editor individual usa la misma fuente canónica que el Centro y el POS.
         direct_invalid = self.client.post(
             "/inventory/sucursal-presentacion-precios",

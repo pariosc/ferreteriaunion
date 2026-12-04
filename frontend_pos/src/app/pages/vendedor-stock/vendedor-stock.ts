@@ -7,6 +7,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { InventarioService, Almacen, Categoria } from '../../services/inventario.service';
 import { WebSocketService } from '../../services/websocket.service';
 import { Subscription } from 'rxjs';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../utils/normalizar-texto';
 
 interface StockVista {
   producto_id: string;
@@ -182,13 +183,9 @@ export class VendedorStock implements OnDestroy {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   stockFiltrado = computed(() => {
-    const q = this.busqueda().toLowerCase().trim();
+    const q = normalizarTexto(this.busqueda().trim());
     return this.stock().filter(s => {
-      const okSearch = !q ||
-        s.producto.toLowerCase().includes(q) ||
-        s.codigo.toLowerCase().includes(q) ||
-        (s.codigo_barras || '').toLowerCase().includes(q) ||
-        s.almacen.toLowerCase().includes(q);
+      const okSearch = !q || coincideTodosLosTerminos(q, [s.producto, s.codigo, s.codigo_barras, s.almacen]);
       const okAlmacen = this.almacenFiltro() === 'todos' || s.almacen_id === this.almacenFiltro();
       const okCategoria = this.categoriaFiltro() === 'todas' || s.categoria_id === this.categoriaFiltro();
       return okSearch && okAlmacen && okCategoria;

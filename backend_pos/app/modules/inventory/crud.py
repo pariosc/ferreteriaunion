@@ -1,4 +1,5 @@
 from sqlalchemy.orm import Session
+from fastapi import HTTPException
 from uuid import UUID
 
 from app.modules.inventory import models, schemas
@@ -194,12 +195,34 @@ def get_movimiento_stock(db: Session, movimiento_id: UUID):
 from decimal import Decimal
 from app.core.timezone import utc_now
 
-def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo: str):
-    mov = get_movimiento_stock(db, movimiento_id)
+def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo: str, *, commit: bool = True):
+    mov = db.query(models.MovimientoStock).filter(
+        models.MovimientoStock.id == movimiento_id
+    ).with_for_update().first()
     if not mov:
         return None
     if mov.anulado:
         return None
+
+    lot_items = []
+    if mov.tipo == "entrada":
+        if mov.lote_item_id:
+            item = db.query(models.LoteItem).filter(
+                models.LoteItem.id == mov.lote_item_id
+            ).with_for_update().first()
+            if item:
+                lot_items = [item]
+        if not lot_items:
+            lot_items = db.query(models.LoteItem).join(models.Lote).filter(
+                models.Lote.movimiento_id == mov.id,
+                models.LoteItem.producto_id == mov.producto_id,
+            ).with_for_update().all()
+        for item in lot_items:
+            if Decimal(str(item.cantidad_restante or 0)) != Decimal(str(item.cantidad_original or 0)):
+                raise HTTPException(
+                    status_code=409,
+                    detail="No se puede anular esta entrada: el lote ya tuvo consumos o transferencias. Corrija primero esos movimientos.",
+                )
     
     stock = db.query(models.Stock).filter(
         models.Stock.producto_id == mov.producto_id,
@@ -212,7 +235,7 @@ def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo
         diff = Decimal(str(float(mov.cantidad)))
     elif mov.tipo in ('transferencia_out', 'transferencia_in'):
         if mov.tipo == 'transferencia_out':
-            diff = Decimal(str(float(mov.cantidad)))
+            diff = Decimal(str(-float(mov.cantidad)))
         else:
             diff = Decimal(str(-float(mov.cantidad)))
     elif mov.tipo == 'ajuste':
@@ -221,8 +244,13 @@ def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo
         return None
     
     if stock:
-        stock.cantidad += diff
+        nuevo_stock = Decimal(str(stock.cantidad or 0)) + diff
+        if nuevo_stock < 0:
+            raise HTTPException(status_code=409, detail="No se puede anular el movimiento porque el stock ya fue consumido")
+        stock.cantidad = nuevo_stock
     else:
+        if diff < 0:
+            raise HTTPException(status_code=409, detail="No se puede anular el movimiento porque no existe stock disponible")
         stock = models.Stock(
             producto_id=mov.producto_id,
             almacen_id=mov.almacen_id,
@@ -234,9 +262,37 @@ def anular_movimiento(db: Session, movimiento_id: UUID, usuario_id: UUID, motivo
     mov.anulado_en = utc_now()
     mov.anulado_por = usuario_id
     mov.anulado_motivo = motivo
-    
-    db.commit()
-    db.refresh(mov)
+
+    for item in lot_items:
+        item.cantidad_restante = Decimal("0")
+        lote = db.query(models.Lote).filter(models.Lote.id == item.lote_id).with_for_update().first()
+        if lote:
+            otros_vigentes = db.query(models.LoteItem.id).filter(
+                models.LoteItem.lote_id == lote.id,
+                models.LoteItem.id != item.id,
+                models.LoteItem.cantidad_restante > 0,
+            ).all()
+            if not otros_vigentes:
+                lote.esta_activo = False
+            else:
+                movimiento_vigente = db.query(models.MovimientoStock.id).filter(
+                    models.MovimientoStock.lote_item_id.in_([row[0] for row in otros_vigentes]),
+                    models.MovimientoStock.anulado == False,
+                ).order_by(models.MovimientoStock.creado_en.asc(), models.MovimientoStock.id.asc()).first()
+                if movimiento_vigente:
+                    lote.movimiento_id = movimiento_vigente[0]
+
+    if mov.tipo == "entrada":
+        # El desglose por ubicación acompaña el stock agregado y no debe quedar
+        # positivo cuando la entrada se anula.
+        from app.modules.inventory import crud as inventory_crud
+        inventory_crud.sincronizar_stock_ubicacion(db, mov.producto_id, mov.almacen_id, diff)
+
+    if commit:
+        db.commit()
+        db.refresh(mov)
+    else:
+        db.flush()
     return mov
 
 def get_compra(db: Session, compra_id: UUID) -> models.Compra | None:

@@ -13,6 +13,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatChipsModule } from '@angular/material/chips';
 import { MatSelectModule } from '@angular/material/select';
 import { FormsModule } from '@angular/forms';
+import { coincideTodosLosTerminos, normalizarTexto } from '../../../utils/normalizar-texto';
 
 export interface ColumnDef {
   key: string;
@@ -339,6 +340,7 @@ export class CrudTable implements OnInit, AfterViewInit {
 
   ngOnInit() {
     this.displayedColumns = this.columns.map(col => col.key);
+    this.dataSource.filterPredicate = (row, filter) => coincideTodosLosTerminos(filter, [JSON.stringify(row)]);
   }
 
   ngAfterViewInit() {
@@ -351,7 +353,7 @@ export class CrudTable implements OnInit, AfterViewInit {
 
   applyFilter(event: Event) {
     const filterValue = (event.target as HTMLInputElement).value;
-    this.dataSource.filter = filterValue.trim().toLowerCase();
+    this.dataSource.filter = normalizarTexto(filterValue.trim());
   }
 
   getCellValue(row: any, col: ColumnDef): any {

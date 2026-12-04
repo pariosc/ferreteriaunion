@@ -87,6 +87,26 @@ class MovimientoCaja(Base):
     sesion = relationship("SesionCaja", back_populates="movimientos")
     usuario = relationship("Usuario")
 
+    auditorias = relationship("MovimientoCajaAuditoria", back_populates="movimiento", order_by="MovimientoCajaAuditoria.creado_en.asc()")
+
+
+class MovimientoCajaAuditoria(Base):
+    __tablename__ = "movimientos_caja_auditoria"
+    __table_args__ = (
+        Index("ix_movimientos_caja_auditoria_movimiento_id", "movimiento_caja_id"),
+        Index("ix_movimientos_caja_auditoria_creado_en", "creado_en"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    movimiento_caja_id = Column(UUID(as_uuid=True), ForeignKey("movimientos_caja.id", ondelete="RESTRICT"), nullable=False)
+    usuario_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id", ondelete="RESTRICT"), nullable=False)
+    motivo = Column(String(500), nullable=False)
+    valores_anteriores = Column(JSONB, nullable=False)
+    valores_nuevos = Column(JSONB, nullable=False)
+    creado_en = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    movimiento = relationship("MovimientoCaja", back_populates="auditorias")
+    usuario = relationship("Usuario")
+
 class Venta(Base):
     __tablename__ = "ventas"
     __table_args__ = (

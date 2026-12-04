@@ -5,7 +5,7 @@
       <div class="header-icon"><mat-icon>swap_horiz</mat-icon></div>
       <div>
         <h1 class="page-title">Operaciones de Inventario</h1>
-        <p class="page-sub">Entradas, salidas y transferencias</p>
+        <p class="page-sub">Entradas, salidas, transferencias y conversiones</p>
       </div>
     </div>
   </div>
@@ -24,7 +24,11 @@
       <mat-icon>local_shipping</mat-icon>
       <span>Transferencias</span>
     </button>
-    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===3" (click)="setTabHistorial(3)">
+    <button class="tab-btn" *ngIf="canVerConversiones()" [class.active]="activeTab()===3" (click)="activeTab.set(3)">
+      <mat-icon>autorenew</mat-icon>
+      <span>Conversiones</span>
+    </button>
+    <button class="tab-btn" *ngIf="canVerHistorial()" [class.active]="activeTab()===4" (click)="setTabHistorial(4)">
       <mat-icon>history</mat-icon>
       <span>Historial</span>
     </button>
@@ -63,7 +67,7 @@
   </div>
 
   <!--main-card -->
-  <div class="main-card">
+  <div class="main-card" [class.has-open-product-suggestions]="activeTab() === 0 && mostrarSugerencias() && sugerencias().length > 0">
     
     <!-- ==================== ENTRADAS ==================== -->
     <div *ngIf="activeTab()===0 && canVerEntradas()">
@@ -118,7 +122,7 @@
               placeholder="Buscar nombre, código o barras..."
               (input)="onBuscarInput(activeTab())"
               (keyup.enter)="buscarYAgregar(activeTab())"
-              (blur)="cerrarSugerencias()"
+              (blur)="cerrarSugerencias(activeTab())"
               (focus)="onBuscarInput(activeTab())"
             >
             <button type="button" class="scanner-btn" (click)="abrirScannerProducto(activeTab())" matTooltip="Escanear QR o barras">
@@ -129,12 +133,41 @@
             </button>
           </div>
           <div class="sugerencias-dropdown" *ngIf="mostrarSugerencias() && sugerencias().length > 0"
-            (pointerdown)="seleccionarSugerenciaDesdeEvento($event, activeTab())"
-            (click)="seleccionarSugerenciaDesdeEvento($event, activeTab())">
-            <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()" 
-              [attr.data-product-id]="p.id">
-              <span class="sug-codigo">{{ p.codigo }}</span>
-              <span class="sug-nombre">{{ p.nombre }}<small *ngIf="p.esta_activo === false"> · Inactivo (regularización)</small></span>
+            [class.sugerencias-entrada-bulk]="activeTab() === 0"
+            (pointerdown)="activeTab() === 0 ? $event.stopPropagation() : seleccionarSugerenciaDesdeEvento($event, activeTab())"
+            (click)="activeTab() === 0 ? $event.stopPropagation() : seleccionarSugerenciaDesdeEvento($event, activeTab())">
+            <ng-container *ngIf="activeTab() === 0; else sugerenciasIndividuales">
+              <div class="sugerencias-bulk-toolbar">
+                <span>{{ sugerencias().length }} coincidencia(s)</span>
+                <button type="button" (pointerdown)="$event.preventDefault()" (click)="toggleSeleccionTodosResultadosEntrada($event)">
+                  {{ todosResultadosEntradaSeleccionados() ? 'Quitar selección' : 'Marcar disponibles' }}
+                </button>
+              </div>
+              <label class="sugerencia-item entrada-sugerencia" *ngFor="let p of sugerencias()"
+                [class.ya-agregado]="entradaTieneProducto(p)" [class.producto-servicio]="p.controlar_stock === false">
+                <input type="checkbox" [checked]="productoEntradaSeleccionado(p.id)"
+                  [disabled]="entradaTieneProducto(p) || p.controlar_stock === false"
+                  (change)="toggleProductoEntrada(p.id, $any($event.target).checked)">
+                <span class="sug-codigo">{{ p.codigo }}</span>
+                <span class="sug-nombre">{{ p.nombre }}
+                  <small *ngIf="entradaTieneProducto(p)"> · Ya agregado</small>
+                  <small *ngIf="p.controlar_stock === false"> · Servicio</small>
+                </span>
+              </label>
+            </ng-container>
+            <ng-template #sugerenciasIndividuales>
+              <button type="button" class="sugerencia-item" *ngFor="let p of sugerencias()"
+                [attr.data-product-id]="p.id">
+                <span class="sug-codigo">{{ p.codigo }}</span>
+                <span class="sug-nombre">{{ p.nombre }}<small *ngIf="p.esta_activo === false"> · Inactivo (regularización)</small></span>
+              </button>
+            </ng-template>
+          </div>
+          <div class="entrada-seleccion-actions" *ngIf="activeTab() === 0 && productosEntradaSeleccionados().length > 0">
+            <span>{{ productosEntradaSeleccionados().length }} producto(s) seleccionado(s)</span>
+            <button type="button" class="btn-primary btn-sm" (pointerdown)="$event.preventDefault()"
+              (click)="cargarProductosSeleccionadosEntrada()">
+              <mat-icon>playlist_add</mat-icon> Cargar seleccionados
             </button>
           </div>
         </div>
@@ -189,6 +222,7 @@
               <th class="col-qty">Cantidad</th>
               <th class="col-price">Costo (Bs)</th>
               <th class="col-price">Venta (Bs)</th>
+              <th class="col-price">Mínimo (Bs)</th>
               <th class="col-price">Subtotal</th>
               <th class="col-actions"></th>
             </tr>
@@ -200,8 +234,8 @@
                 {{ item.nombre }}
                 <span class="servicio-badge" *ngIf="item.controlar_stock === false">∞ Servicio</span>
               </td>
-              <td>
-                <select class="form-input" [ngModel]="item.presentacion_id" (ngModelChange)="onEntradaPresentacionChange(item.id, $event)">
+              <td class="presentation-cell">
+                <select class="form-input presentation-select" [ngModel]="item.presentacion_id" (ngModelChange)="onEntradaPresentacionChange(item.id, $event)">
                   <option *ngFor="let pres of presentacionesCompra(item.producto_id)" [value]="pres.id">
                     {{ pres.nombre }} x{{ pres.factor_unidad_base | number:'1.0-6' }}
                   </option>
@@ -225,6 +259,12 @@
                   [ngModel]="item.precio_venta"
                   (ngModelChange)="actualizarPrecio(0, item.id, 'venta', $event)"
                   min="0" step="0.5" [disabled]="!entradaActualizarPrecios()">
+              </td>
+              <td>
+                <input type="number" class="table-input"
+                  [ngModel]="item.precio_venta_minimo"
+                  (ngModelChange)="actualizarPrecio(0, item.id, 'minimo', $event)"
+                  min="0" step="0.01" placeholder="Sin mínimo" [disabled]="!entradaActualizarPrecios()">
               </td>
               <td class="mono font-bold text-green">{{ (item.cantidad * item.precio_compra) | number:'1.2-2' }}</td>
               <td class="col-actions">
@@ -565,8 +605,94 @@
       </div>
     </div>
 
+    <!-- ==================== CONVERSIONES ==================== -->
+    <div *ngIf="activeTab()===3 && canVerConversiones()" class="conversion-panel">
+      <div class="form-card">
+        <div class="conversion-heading">
+          <div><h2>Convertir productos</h2><p>Registra una salida y la entrada resultante en una sola operación.</p></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group full">
+            <label>Almacén *</label>
+            <select class="form-input" [ngModel]="conversionAlmacen()" (ngModelChange)="conversionAlmacen.set($event)">
+              <option value="">Seleccionar almacén...</option>
+              <option *ngFor="let a of almacenes()" [value]="a.id">{{ a.nombre }}</option>
+            </select>
+          </div>
+        </div>
+        <div class="conversion-flow">
+          <section class="conversion-side">
+            <div class="conversion-side-title"><span class="conversion-step">1</span><div><strong>Producto de origen</strong><small>Se descontará del stock</small></div></div>
+            <div class="conversion-product-picker" (focusout)="cerrarBuscadorConversion('origen')">
+              <input class="form-input" [ngModel]="conversionOrigenBusqueda()" (ngModelChange)="buscarProductoConversion('origen', $event)"
+                (focus)="mostrarConversionOrigen.set(true)" placeholder="Buscar producto por nombre o código..." autocomplete="off">
+              <div class="conversion-product-options" *ngIf="mostrarConversionOrigen()">
+                <button type="button" *ngFor="let p of productosConversionFiltrados('origen')"
+                  (mousedown)="$event.preventDefault()" (click)="seleccionarProductoConversion('origen', p)">
+                  <span class="mono">{{ p.codigo }}</span><span>{{ p.nombre }}</span>
+                  <small>Stock: {{ conversionAlmacen() ? getStock(p.id, conversionAlmacen()) : '—' }}</small>
+                </button>
+                <div class="conversion-search-hint" *ngIf="conversionOrigenBusqueda().length < 2">Escribe al menos 2 caracteres</div>
+                <div class="conversion-search-hint" *ngIf="conversionOrigenBusqueda().length >= 2 && productosConversionFiltrados('origen').length === 0">Sin coincidencias</div>
+              </div>
+            </div>
+            <div class="conversion-stock-hint" *ngIf="conversionOrigenId() && conversionAlmacen()">
+              Stock disponible: <strong>{{ getStock(conversionOrigenId(), conversionAlmacen()) | number:'1.0-6' }}</strong>
+            </div>
+            <label class="form-group"><span>Cantidad que se consume *</span>
+              <input class="form-input" type="number" min="0.000001" step="any" [ngModel]="conversionCantidadOrigen()" (ngModelChange)="conversionCantidadOrigen.set($event)">
+            </label>
+          </section>
+          <div class="conversion-arrow"><mat-icon>arrow_forward</mat-icon></div>
+          <section class="conversion-side">
+            <div class="conversion-side-title"><span class="conversion-step">2</span><div><strong>Producto resultante</strong><small>Se sumará al stock</small></div></div>
+            <div class="conversion-product-picker" (focusout)="cerrarBuscadorConversion('resultado')">
+              <input class="form-input" [ngModel]="conversionResultadoBusqueda()" (ngModelChange)="buscarProductoConversion('resultado', $event)"
+                (focus)="mostrarConversionResultado.set(true)" placeholder="Buscar producto por nombre o código..." autocomplete="off">
+              <div class="conversion-product-options" *ngIf="mostrarConversionResultado()">
+                <button type="button" *ngFor="let p of productosConversionFiltrados('resultado')"
+                  (mousedown)="$event.preventDefault()" (click)="seleccionarProductoConversion('resultado', p)">
+                  <span class="mono">{{ p.codigo }}</span><span>{{ p.nombre }}</span>
+                  <small>Stock actual: {{ conversionAlmacen() ? getStock(p.id, conversionAlmacen()) : '—' }}</small>
+                </button>
+                <div class="conversion-search-hint" *ngIf="conversionResultadoBusqueda().length < 2">Escribe al menos 2 caracteres</div>
+                <div class="conversion-search-hint" *ngIf="conversionResultadoBusqueda().length >= 2 && productosConversionFiltrados('resultado').length === 0">Sin coincidencias</div>
+              </div>
+            </div>
+            <label class="form-group"><span>Cantidad obtenida *</span>
+              <input class="form-input" type="number" min="0.000001" step="any" [ngModel]="conversionCantidadResultado()" (ngModelChange)="conversionCantidadResultado.set($event)">
+            </label>
+          </section>
+        </div>
+        <div class="form-row conversion-extra">
+          <div class="form-group full">
+            <label>Observación</label>
+            <textarea class="form-input" rows="2" [ngModel]="conversionNota()" (ngModelChange)="conversionNota.set($event)" placeholder="Ej.: 1 rollo dividido en 25 amarros"></textarea>
+          </div>
+          <div class="form-group full">
+            <label class="conversion-price-toggle"><input type="checkbox" [checked]="conversionActualizarPrecios()" (change)="conversionActualizarPrecios.set($any($event.target).checked)"> Actualizar precios de la presentación base en esta sucursal</label>
+          </div>
+          <div class="form-group" *ngIf="conversionActualizarPrecios()">
+            <label>Precio de venta (Bs) *</label>
+            <input class="form-input" type="number" min="0.01" step="0.01" [ngModel]="conversionPrecioVenta()" (ngModelChange)="conversionPrecioVenta.set($event)">
+          </div>
+          <div class="form-group" *ngIf="conversionActualizarPrecios()">
+            <label>Precio mínimo (Bs)</label>
+            <input class="form-input" type="number" min="0" step="0.01" placeholder="Sin mínimo" [ngModel]="conversionPrecioMinimo()" (ngModelChange)="conversionPrecioMinimo.set($event)">
+          </div>
+        </div>
+        <div class="conversion-footer">
+          <span class="conversion-footnote">El costo del producto resultante se calcula desde las capas FIFO consumidas.</span>
+          <div>
+            <button class="btn-secondary" type="button" (click)="limpiarConversion()" [disabled]="loading()">Limpiar</button>
+            <button class="btn-primary" type="button" (click)="procesarConversion()" [disabled]="loading()"><mat-icon>{{ loading() ? 'hourglass_top' : 'autorenew' }}</mat-icon> {{ loading() ? 'Procesando...' : 'Registrar conversión' }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- ==================== HISTORIAL ==================== -->
-    <div *ngIf="activeTab()===3 && canVerHistorial()">
+    <div *ngIf="activeTab()===4 && canVerHistorial()">
       <div class="toolbar">
         <div class="toolbar-left">
           <div class="search-box">
@@ -598,6 +724,14 @@
               <mat-option value="devolucion">Devoluciones</mat-option>
               <mat-option value="salida">Salidas</mat-option>
               <mat-option value="transferencia">Transferencias</mat-option>
+              <mat-option value="conversion">Conversiones</mat-option>
+            </mat-select>
+          </mat-form-field>
+          <mat-form-field appearance="outline" class="tipo-filter-select">
+            <mat-select [value]="filtroHistEstado()" (selectionChange)="filtroHistEstado.set($event.value)">
+              <mat-option value="todos">Todos los estados</mat-option>
+              <mat-option value="vigentes">Vigentes</mat-option>
+              <mat-option value="anulados">Anulados</mat-option>
             </mat-select>
           </mat-form-field>
           <button mat-icon-button (click)="loadHistorial()" matTooltip="Recargar">
@@ -631,6 +765,7 @@
                 </th>
                 <th>Items</th>
                 <th>Total</th>
+                <th>Usuario</th>
                 <th class="th-sort" (click)="ordenarHistorial('nota')">Nota
                   <span class="sort-icon" *ngIf="historialOrdenar()==='nota'">{{ historialOrdenDir()==='asc' ? '↑' : '↓' }}</span>
                 </th>
@@ -643,10 +778,11 @@
                   {{ op.numero_operacion }}
                   <span class="badge-anulado" *ngIf="op.anulado">ANULADO</span>
                 </td>
-                <td data-label="Tipo"><span class="historial-tipo" [ngClass]="'tipo-' + op.tipo_operacion">{{ op.tipo_operacion === 'devolucion' ? 'Devolución venta' : (op.tipo_operacion | titlecase) }}</span></td>
+                <td data-label="Tipo"><span class="historial-tipo" [ngClass]="'tipo-' + op.tipo_operacion">{{ op.tipo_operacion === 'devolucion' ? 'Devolución venta' : (op.tipo_operacion === 'conversion' ? 'Conversión' : (op.tipo_operacion | titlecase)) }}</span></td>
                 <td class="cell-fecha" data-label="Fecha">{{ op.fecha | date:'dd/MM/yyyy HH:mm' }}</td>
                 <td class="mono" data-label="Items">{{ op.cantidad_total | number:'1.0-3' }}</td>
                 <td class="mono" data-label="Total">{{ op.total ? ('Bs ' + (op.total | number:'1.2-2')) : '—' }}</td>
+                <td data-label="Usuario">{{ op.usuario_nombre || '—' }}</td>
                 <td class="cell-nota" data-label="Nota">{{ op.nota || '—' }}</td>
                 <td class="col-actions" data-label="Acciones">
                   <button class="action-btn" matTooltip="Ver detalle" (click)="abrirDetalleHistorial(op)">
@@ -700,7 +836,10 @@
         <div class="info-tag" *ngIf="op.proveedor_nombre"><mat-icon>business</mat-icon> {{ op.proveedor_nombre }}</div>
         <div class="info-tag" *ngIf="op.numero_factura"><mat-icon>receipt</mat-icon> Factura: {{ op.numero_factura }}</div>
         <div class="info-tag"><mat-icon>calendar_today</mat-icon> {{ op.fecha | date:'dd/MM/yyyy HH:mm' }}</div>
+        <div class="info-tag" *ngIf="op.editado_por_nombre"><mat-icon>edit</mat-icon> Editado por {{ op.editado_por_nombre }} · {{ op.editado_en | date:'dd/MM/yyyy HH:mm' }}</div>
+        <div class="info-tag" *ngIf="op.anulado"><mat-icon>cancel</mat-icon> Anulado por {{ op.anulado_por_nombre || '—' }} · {{ op.anulado_en | date:'dd/MM/yyyy HH:mm' }}</div>
       </div>
+      <div class="historial-nota" *ngIf="op.anulado_motivo"><mat-icon>report</mat-icon> Motivo de anulación: {{ op.anulado_motivo }}</div>
 
       <table class="data-table data-table-sm">
         <thead>
@@ -710,7 +849,8 @@
             <th>Presentación</th>
             <th>Cantidad</th>
             <th>Base</th>
-            <th *ngIf="op.tipo === 'entrada'">Costo Unit.</th>
+            <th *ngIf="op.tipo === 'conversion'">Componente</th>
+            <th *ngIf="op.tipo === 'entrada' || op.tipo === 'conversion'">Costo Unit.</th>
             <th *ngIf="op.tipo === 'entrada'">Subtotal</th>
           </tr>
         </thead>
@@ -726,7 +866,8 @@
             </td>
             <td class="mono">{{ d.cantidad }}</td>
             <td class="mono">{{ d.cantidad_base ?? d.cantidad | number:'1.0-6' }}</td>
-            <td class="mono" *ngIf="op.tipo === 'entrada'">{{ d.precio_compra | number:'1.2-2' }}</td>
+            <td *ngIf="op.tipo === 'conversion'"><span class="conversion-line-type" [class.resultado]="d.tipo_linea === 'Resultado'">{{ d.tipo_linea }}</span></td>
+            <td class="mono" *ngIf="op.tipo === 'entrada' || op.tipo === 'conversion'">{{ d.precio_compra | number:'1.2-2' }}</td>
             <td class="mono" *ngIf="op.tipo === 'entrada'">{{ d.cantidad * d.precio_compra | number:'1.2-2' }}</td>
           </tr>
         </tbody>
@@ -810,7 +951,7 @@
 
 <!-- MODAL: Editar Operación Historial -->
 <div class="modal-overlay" *ngIf="showModalEditarHist()" (click)="showModalEditarHist.set(false)">
-  <div class="modal-box" (click)="$event.stopPropagation()">
+  <div class="modal-box modal-editar-operacion" (click)="$event.stopPropagation()">
     <div class="modal-header">
       <div class="modal-title">
         <mat-icon>edit</mat-icon> Editar Operación
