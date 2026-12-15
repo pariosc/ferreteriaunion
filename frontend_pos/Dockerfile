@@ -17,6 +17,9 @@ RUN apk add --no-cache openssl \
       -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:${HTTPS_LOCAL_IP}"
 COPY --from=build /app/dist/frontend_pos/browser /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+ARG API_UPSTREAM
+COPY configure-nginx-upstream.sh /tmp/configure-nginx-upstream.sh
+RUN sh /tmp/configure-nginx-upstream.sh "$API_UPSTREAM" && rm /tmp/configure-nginx-upstream.sh
 COPY security-headers.conf /etc/nginx/snippets/security-headers.conf
 EXPOSE 80
 EXPOSE 443

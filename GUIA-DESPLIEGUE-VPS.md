@@ -1,5 +1,30 @@
 # Guía de despliegue en VPS — Ferretería Unión y proxy central
 
+## Imagen del frontend para el VPS compartido
+
+```bash
+docker build --build-arg API_UPSTREAM=ferreteria_union_backend:8000 -t ferreteria-union-frontend:VERSION frontend_pos
+```
+
+Si usas `frontend_pos/Dockerfile.prebuilt`, pasa el mismo `--build-arg API_UPSTREAM=ferreteria_union_backend:8000` junto con el contexto del frontend compilado.
+
+Incluye `frontend_pos/verificar-frontend-vps.sh` como `verificar-frontend-vps.sh` en el paquete. En el actualizador, llama al verificador con la imagen candidata después de `docker load` y antes de modificar `.env` o ejecutar migraciones. Cuando el paquete completo trae una nueva versión, actualiza `FRONTEND_IMAGE` junto con `APP_VERSION` si ya existe esa variable. Conserva las etiquetas `rollback-upstream-*` durante la limpieza de imágenes.
+
+Para comprobar manualmente la imagen candidata, usa este comando.
+
+```bash
+sh frontend_pos/verificar-frontend-vps.sh ferreteria-union-frontend:VERSION
+```
+
+Para reemplazar únicamente el frontend, configura `FRONTEND_IMAGE` con la etiqueta candidata y conserva `APP_VERSION` para el backend y el trabajador de respaldo. Si regeneras el paquete del VPS, conserva esta referencia en el servicio `frontend`.
+
+```yaml
+image: ${FRONTEND_IMAGE:-ferreteria-union-frontend:${APP_VERSION}}
+```
+
+Desde la carpeta de producción, con el respaldo y la imagen anterior disponibles, aplica el cambio con `docker compose --env-file .env -f docker-compose.prod.yml up -d --no-deps --no-build --pull never --wait frontend`.
+
+
 Fecha de preparación y despliegue: **2026-09-15**.
 
 Esta guía documenta la arquitectura acordada para alojar inicialmente tres sistemas en un solo VPS:
