@@ -8,7 +8,9 @@ docker build --build-arg API_UPSTREAM=ferreteria_union_backend:8000 -t ferreteri
 
 Si usas `frontend_pos/Dockerfile.prebuilt`, pasa el mismo `--build-arg API_UPSTREAM=ferreteria_union_backend:8000` junto con el contexto del frontend compilado.
 
-Antes de actualizar el VPS, valida la configuración de la imagen candidata.
+Incluye `frontend_pos/verificar-frontend-vps.sh` como `verificar-frontend-vps.sh` en el paquete. En el actualizador, llama al verificador con la imagen candidata después de `docker load` y antes de modificar `.env` o ejecutar migraciones. Cuando el paquete completo trae una nueva versión, actualiza `FRONTEND_IMAGE` junto con `APP_VERSION` si ya existe esa variable. Conserva las etiquetas `rollback-upstream-*` durante la limpieza de imágenes.
+
+Para comprobar manualmente la imagen candidata, usa este comando.
 
 ```bash
 sh frontend_pos/verificar-frontend-vps.sh ferreteria-union-frontend:VERSION
